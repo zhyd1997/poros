@@ -43,11 +43,16 @@ export {
 export {
   classifyCandidate,
   DEFAULT_WEB_SEARCH_SCOPES,
+  planWebDiscoveryExecution,
+  resolvePerScopeDiscoveryPlans,
   SCOPE_DOMAINS,
   webSearchScopeSchema,
+  webSearchScopeStrategySchema,
   type CandidateClassification,
   type CandidateKind,
+  type DiscoveryPlan,
   type WebSearchScope,
+  type WebSearchScopeStrategy,
 } from "./web-discovery.js";
 export {
   environmentCredentialResolver,

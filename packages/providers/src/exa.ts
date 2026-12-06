@@ -16,9 +16,13 @@ import {
   classifyCandidate,
   domainPatternSchema,
   isUrlAllowedByPlan,
+  planWebDiscoveryExecution,
   resolveDiscoveryPlan,
+  resolvePerScopeDiscoveryPlans,
   shapeScopedQuery,
   webSearchScopeSchema,
+  webSearchScopeStrategySchema,
+  type WebSearchScope,
 } from "./web-discovery.js";
 
 export {
@@ -30,6 +34,7 @@ const isoTimestamp = z.iso.datetime({ offset: true });
 
 const exaConfigSchema = z
   .strictObject({
+    scopeStrategy: webSearchScopeStrategySchema.default("combined"),
     scopes: z.array(webSearchScopeSchema).min(1).optional(),
     includeDomains: z.array(domainPatternSchema).min(1).max(100).optional(),
     excludeDomains: z.array(domainPatternSchema).min(1).max(100).optional(),
@@ -116,17 +121,31 @@ export function createExaProvider(
   const parsedConfig = exaConfigSchema.safeParse(config);
   if (!parsedConfig.success) throw new TypeError("Invalid Exa configuration");
   const cfg = parsedConfig.data;
-  const plan = resolveDiscoveryPlan({
+  const planInput = {
     scopes: cfg.scopes,
     includeDomains: cfg.includeDomains,
     excludeDomains: cfg.excludeDomains,
     includeUncertainCandidates: cfg.includeUncertainCandidates,
-  });
+  };
+  const combinedPlan = resolveDiscoveryPlan(planInput);
+  const perScopePlans =
+    cfg.scopeStrategy === "per-scope"
+      ? resolvePerScopeDiscoveryPlans(planInput).scopePlans
+      : new Map<WebSearchScope, typeof combinedPlan>();
   const contentsParam = buildContentsParam(cfg);
 
   return {
     id: "exa",
     capabilities: structuredClone(exaCapabilities),
+    planExecution({ queries, maxUnits }) {
+      return planWebDiscoveryExecution({
+        strategy: cfg.scopeStrategy,
+        combinedPlan,
+        scopePlans: perScopePlans,
+        queries,
+        maxUnits,
+      });
+    },
     async searchPage(query, ctx) {
       const page = newPage();
       if (
@@ -139,6 +158,16 @@ export function createExaProvider(
       const key = await resolveApiKey(deps, ["EXA_API_KEY"]);
       if (!key) return fail(page, "exa", "unauthorized");
 
+      const requestedScope =
+        cfg.scopeStrategy === "per-scope" &&
+        ctx.unit?.group &&
+        perScopePlans.has(ctx.unit.group as WebSearchScope)
+          ? (ctx.unit.group as WebSearchScope)
+          : undefined;
+      const activePlan = requestedScope
+        ? perScopePlans.get(requestedScope)!
+        : combinedPlan;
+
       // 1. Discovery request (strictly one bounded upstream request per searchPage).
       const numResults = Math.min(
         ctx.limit,
@@ -146,15 +175,15 @@ export function createExaProvider(
         100,
       );
       const body: Record<string, unknown> = {
-        query: shapeScopedQuery(query.text, plan),
+        query: shapeScopedQuery(query.text, activePlan),
         type: cfg.searchType,
         numResults,
       };
-      if (plan.includeDomains && plan.includeDomains.length > 0) {
-        body.includeDomains = plan.includeDomains;
+      if (activePlan.includeDomains && activePlan.includeDomains.length > 0) {
+        body.includeDomains = activePlan.includeDomains;
       }
-      if (plan.excludeDomains.length > 0) {
-        body.excludeDomains = plan.excludeDomains;
+      if (activePlan.excludeDomains.length > 0) {
+        body.excludeDomains = activePlan.excludeDomains;
       }
       if (cfg.startPublishedDate) {
         body.startPublishedDate = cfg.startPublishedDate;
@@ -206,7 +235,7 @@ export function createExaProvider(
           publishedDate,
         } = item.data;
         const url = publicUrl(rawUrl);
-        if (!url || !isUrlAllowedByPlan(url, plan)) continue;
+        if (!url || !isUrlAllowedByPlan(url, activePlan)) continue;
 
         const title = cleanText(rawTitle ?? "");
         const excerpt = cleanText(
@@ -219,7 +248,7 @@ export function createExaProvider(
 
         // 2. Deterministic candidate classification (no LLM required).
         const classification = classifyCandidate({ url, title, text: excerpt });
-        if (!candidateMatchesPlan(classification, plan)) continue;
+        if (!candidateMatchesPlan(classification, activePlan)) continue;
 
         // 3 & 4. Content normalization and conservative opportunity extraction.
         // Preserve page published/indexed date only as source evidence, never as confirmed job publishedAt.
@@ -240,6 +269,7 @@ export function createExaProvider(
           excerpt,
           retrievedAt,
           classification,
+          ...(requestedScope ? { discoveryScope: requestedScope } : {}),
           extraEvidence,
         });
         if (containsSecret(job, key)) {
