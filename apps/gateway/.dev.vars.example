@@ -1,0 +1,4 @@
+# Local development Worker secret (copy to .dev.vars; never commit .dev.vars).
+# Generate a token + SHA-256 digest with: pnpm --filter @workspace/gateway token:generate
+GATEWAY_PRINCIPALS_JSON='{"schemaVersion":1,"principals":[{"id":"local-dev","enabled":true,"tokenSha256":"<REPLACE_WITH_64_CHAR_HEX_SHA256>","allowedProviders":["mock","greenhouse","exa","firecrawl","jobspipe"],"allowedOperations":["search"],"rateLimitTier":"standard","dailyQuotaUnits":500}]}'
+GATEWAY_ENABLE_MOCK_PROVIDER=true

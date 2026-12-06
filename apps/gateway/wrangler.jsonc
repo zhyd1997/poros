@@ -1,0 +1,218 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "poros-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-06",
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "QUOTA_COORDINATOR",
+        "class_name": "QuotaCoordinator"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["QuotaCoordinator"]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RL_UNAUTHENTICATED",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    },
+    {
+      "name": "RL_PRINCIPAL_STANDARD",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    },
+    {
+      "name": "RL_PRINCIPAL_EXPENSIVE",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
+    }
+  ],
+  "secrets_store_secrets": [
+    {
+      "binding": "SECRET_EXA_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_EXA_API_KEY"
+    },
+    {
+      "binding": "SECRET_FIRECRAWL_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_FIRECRAWL_API_KEY"
+    },
+    {
+      "binding": "SECRET_HEADCOUNTLABS_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_HEADCOUNTLABS_API_KEY"
+    },
+    {
+      "binding": "SECRET_JOBO_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_JOBO_API_KEY"
+    },
+    {
+      "binding": "SECRET_JOBPOSTINGS_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_JOBPOSTINGS_API_KEY"
+    },
+    {
+      "binding": "SECRET_JOBSPIPE_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_JOBSPIPE_API_KEY"
+    },
+    {
+      "binding": "SECRET_SERPAPI_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_SERPAPI_API_KEY"
+    },
+    {
+      "binding": "SECRET_THEIRSTACK_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_THEIRSTACK_API_KEY"
+    },
+    {
+      "binding": "SECRET_OPENAI_API_KEY",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "POROS_OPENAI_API_KEY"
+    }
+  ],
+  "vars": {
+    "GATEWAY_ENV": "local",
+    "GATEWAY_ENABLE_MOCK_PROVIDER": "false",
+    "GATEWAY_MAX_TIMEOUT_MS": "10000",
+    "GATEWAY_DEFAULT_PROVIDER_DAILY_QUOTA": "5000",
+    "GATEWAY_PROVIDER_DAILY_QUOTAS_JSON": "{\"exa\":1000,\"firecrawl\":500,\"serpapi\":500,\"openai-compatible\":500}",
+    "GATEWAY_OPERATION_QUOTA_UNITS_JSON": "{\"search\":1,\"expand\":2}"
+  },
+  "env": {
+    "production": {
+      "name": "poros-gateway-production",
+      "observability": {
+        "enabled": true,
+        "logs": {
+          "enabled": true,
+          "head_sampling_rate": 1
+        },
+        "traces": {
+          "enabled": true,
+          "head_sampling_rate": 0.1
+        }
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "QUOTA_COORDINATOR",
+            "class_name": "QuotaCoordinator"
+          }
+        ]
+      },
+      "ratelimits": [
+        {
+          "name": "RL_UNAUTHENTICATED",
+          "namespace_id": "2001",
+          "simple": {
+            "limit": 30,
+            "period": 60
+          }
+        },
+        {
+          "name": "RL_PRINCIPAL_STANDARD",
+          "namespace_id": "2002",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        },
+        {
+          "name": "RL_PRINCIPAL_EXPENSIVE",
+          "namespace_id": "2003",
+          "simple": {
+            "limit": 20,
+            "period": 60
+          }
+        }
+      ],
+      "secrets_store_secrets": [
+        {
+          "binding": "SECRET_EXA_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_EXA_API_KEY"
+        },
+        {
+          "binding": "SECRET_FIRECRAWL_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_FIRECRAWL_API_KEY"
+        },
+        {
+          "binding": "SECRET_HEADCOUNTLABS_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_HEADCOUNTLABS_API_KEY"
+        },
+        {
+          "binding": "SECRET_JOBO_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_JOBO_API_KEY"
+        },
+        {
+          "binding": "SECRET_JOBPOSTINGS_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_JOBPOSTINGS_API_KEY"
+        },
+        {
+          "binding": "SECRET_JOBSPIPE_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_JOBSPIPE_API_KEY"
+        },
+        {
+          "binding": "SECRET_SERPAPI_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_SERPAPI_API_KEY"
+        },
+        {
+          "binding": "SECRET_THEIRSTACK_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_THEIRSTACK_API_KEY"
+        },
+        {
+          "binding": "SECRET_OPENAI_API_KEY",
+          "store_id": "00000000000000000000000000000000",
+          "secret_name": "POROS_OPENAI_API_KEY"
+        }
+      ],
+      "vars": {
+        "GATEWAY_ENV": "production",
+        "GATEWAY_ENABLE_MOCK_PROVIDER": "false",
+        "GATEWAY_MAX_TIMEOUT_MS": "10000",
+        "GATEWAY_DEFAULT_PROVIDER_DAILY_QUOTA": "5000",
+        "GATEWAY_PROVIDER_DAILY_QUOTAS_JSON": "{\"exa\":1000,\"firecrawl\":500,\"serpapi\":500,\"openai-compatible\":500}",
+        "GATEWAY_OPERATION_QUOTA_UNITS_JSON": "{\"search\":1,\"expand\":2}"
+      }
+    }
+  }
+}
