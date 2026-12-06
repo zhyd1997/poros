@@ -48,3 +48,50 @@ jobs:
           pnpm poros --version
           pnpm poros providers list --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (d.schemaVersion !== 1 || !Array.isArray(d.providers) || d.providers.length < 10) process.exit(1);'
           pnpm poros search "Frontend" --providers mock --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (d.schemaVersion !== 1 || d.metadata.status !== "complete" || d.opportunities.length !== 2) process.exit(1);'
+
+  gateway:
+    name: Trusted Provider Gateway (Offline)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install pnpm
+        uses: pnpm/setup@v3
+        with:
+          install: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22.21.1
+          cache: "pnpm"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Gateway dependencies and validate Worker bundle (dry run)
+        run: |
+          pnpm --filter poros-cli... build
+          pnpm --filter @workspace/gateway build
+
+      - name: Typecheck Gateway and shared contracts
+        run: |
+          pnpm --filter @workspace/gateway-client... typecheck
+          pnpm --filter @workspace/gateway typecheck
+
+      - name: Lint Gateway and shared contracts
+        run: |
+          pnpm --filter @workspace/gateway-client... lint
+          pnpm --filter @workspace/gateway lint
+
+      - name: Run offline Gateway contract, client, and Workers Vitest suites
+        run: |
+          pnpm --filter @workspace/gateway-contracts test
+          pnpm --filter @workspace/gateway-client test
+          pnpm --filter @workspace/gateway test
+
+      - name: Run offline CLI-to-local-Worker E2E parity check
+        run: pnpm --filter @workspace/gateway test:e2e
+

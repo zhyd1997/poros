@@ -26,6 +26,7 @@ export type {
 } from "./request.js";
 export * from "./result.js";
 export * from "./provider.js";
+export * from "./executor.js";
 export {
   SearchEngine,
   type SearchOptions,

@@ -1,0 +1,32 @@
+{
+  "name": "@workspace/gateway",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "cf-typegen": "wrangler types --env-interface CloudflareBindings worker-configuration.d.ts",
+    "typecheck": "tsc --noEmit && tsc -p test/tsconfig.json --noEmit",
+    "lint": "oxlint src test scripts --max-warnings 0",
+    "test": "vitest run",
+    "test:e2e": "node scripts/e2e-cli-worker.mjs",
+    "token:generate": "node scripts/generate-token.mjs"
+  },
+  "dependencies": {
+    "@workspace/core": "workspace:*",
+    "@workspace/gateway-contracts": "workspace:*",
+    "@workspace/llm": "workspace:*",
+    "@workspace/providers": "workspace:*",
+    "hono": "^4.13.23",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@workspace/gateway-client": "workspace:*",
+    "@workspace/typescript-config": "workspace:*",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  }
+}

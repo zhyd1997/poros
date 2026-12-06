@@ -5,12 +5,15 @@
 ## Package boundaries
 
 ```text
-apps/cli → @workspace/core
-         → @workspace/providers → @workspace/core
-         → @workspace/llm       → @workspace/core
+apps/cli     → @workspace/core
+             → @workspace/providers         → @workspace/core
+             → @workspace/llm               → @workspace/core
+             → @workspace/gateway-contracts → @workspace/core
+             → @workspace/gateway-client    → @workspace/core, @workspace/gateway-contracts
+apps/gateway → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-contracts
 ```
 
-Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, and the web/database workspaces. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts (such as the CLI or a future Gateway) can discover and validate adapters without hardcoded branching.
+Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, the Gateway runtime, and the web/database workspaces. `ProviderExecutor` (`createDirectProviderExecutor` / `createExecutorBackedProvider`) separates direct and Gateway execution cleanly without duplicating provider adapters. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts (such as the CLI and `apps/gateway`) discover and validate adapters without hardcoded branching. See [Gateway Architecture](gateway/architecture.md).
 
 ## Request, opportunity, and result schemas
 

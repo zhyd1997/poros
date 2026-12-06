@@ -1,0 +1,68 @@
+// Copy relevant values into wrangler.jsonc for your Cloudflare account.
+// Never commit real Secrets Store IDs or secret values unless intentionally public.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "poros-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-06",
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "QUOTA_COORDINATOR",
+        "class_name": "QuotaCoordinator"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["QuotaCoordinator"]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RL_UNAUTHENTICATED",
+      "namespace_id": "1001",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "RL_PRINCIPAL_STANDARD",
+      "namespace_id": "1002",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_PRINCIPAL_EXPENSIVE",
+      "namespace_id": "1003",
+      "simple": { "limit": 20, "period": 60 }
+    }
+  ],
+  "secrets_store_secrets": [
+    {
+      "binding": "SECRET_EXA_API_KEY",
+      "store_id": "<REPLACE_WITH_YOUR_CLOUDFLARE_SECRETS_STORE_ID>",
+      "secret_name": "POROS_EXA_API_KEY"
+    }
+  ],
+  "vars": {
+    "GATEWAY_ENV": "production",
+    "GATEWAY_ENABLE_MOCK_PROVIDER": "false",
+    "GATEWAY_MAX_TIMEOUT_MS": "10000",
+    "GATEWAY_DEFAULT_PROVIDER_DAILY_QUOTA": "5000",
+    "GATEWAY_PROVIDER_DAILY_QUOTAS_JSON": "{\"exa\":1000,\"firecrawl\":500}",
+    "GATEWAY_OPERATION_QUOTA_UNITS_JSON": "{\"search\":1,\"expand\":2}"
+    // Optional opt-in LLM expansion policy (disabled when omitted):
+    // "GATEWAY_LLM_POLICY_JSON": "{\"enabled\":true,\"baseUrl\":\"https://api.openai.com/v1\",\"allowedModels\":[\"gpt-4o-mini\"]}"
+  }
+}

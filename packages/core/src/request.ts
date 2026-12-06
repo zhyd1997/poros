@@ -22,28 +22,27 @@ export const unknownPolicySchema = z.enum([
   "include",
 ]);
 export type UnknownPolicy = z.infer<typeof unknownPolicySchema>;
-export const filterSchema = z
-  .strictObject({
-    locations: terms.optional(),
-    geoRestrictions: terms.optional(),
-    employmentTypes: z.array(employmentType).min(1).max(6).optional(),
-    remote: z.boolean().optional(),
-    visaSponsorship: z.boolean().optional(),
-    language: text.max(32).optional(),
-    includeKeywords: terms.optional(),
-    excludeKeywords: terms.optional(),
-    publishedFrom: timestamp.optional(),
-    publishedUntil: timestamp.optional(),
-    unknownPolicy: unknownPolicySchema.optional(),
-  })
-  .refine(
-    ({ publishedFrom, publishedUntil }) =>
-      !publishedFrom ||
-      !publishedUntil ||
-      Date.parse(publishedFrom) <= Date.parse(publishedUntil),
-    "Publication range must be ordered",
-  );
-export const upstreamFilterKeySchema = filterSchema
+const baseFilterSchema = z.strictObject({
+  locations: terms.optional(),
+  geoRestrictions: terms.optional(),
+  employmentTypes: z.array(employmentType).min(1).max(6).optional(),
+  remote: z.boolean().optional(),
+  visaSponsorship: z.boolean().optional(),
+  language: text.max(32).optional(),
+  includeKeywords: terms.optional(),
+  excludeKeywords: terms.optional(),
+  publishedFrom: timestamp.optional(),
+  publishedUntil: timestamp.optional(),
+  unknownPolicy: unknownPolicySchema.optional(),
+});
+export const filterSchema = baseFilterSchema.refine(
+  ({ publishedFrom, publishedUntil }) =>
+    !publishedFrom ||
+    !publishedUntil ||
+    Date.parse(publishedFrom) <= Date.parse(publishedUntil),
+  "Publication range must be ordered",
+);
+export const upstreamFilterKeySchema = baseFilterSchema
   .omit({ unknownPolicy: true })
   .keyof();
 export type UpstreamFilterKey = z.infer<typeof upstreamFilterKeySchema>;
