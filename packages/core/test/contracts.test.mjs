@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  searchRequestSchema,
+  analyzeSourceCorroboration,
+  canonicalPostingUrl,
   executionPolicySchema,
+  jobOpportunitySchema,
+  planFilterPushdown,
   ProviderRegistry,
   ProviderRegistryError,
+  searchRequestSchema,
   supportedFilters,
 } from "@workspace/core";
 
@@ -37,11 +41,24 @@ for (const [label, input] of Object.entries({
     assert.equal(searchRequestSchema.safeParse(input).success, false),
   );
 
-test("execution policy validates bounded integer settings and provider budgets", () => {
+test("execution policy validates bounded integer settings, candidate limits, and provider budgets", () => {
   assert.equal(executionPolicySchema.parse({}).requestBudget, 3);
+  const full = executionPolicySchema.parse({
+    maxResults: 5,
+    maxCandidates: 40,
+    providerPageSize: 20,
+    maxCandidatesPerProvider: 15,
+  });
+  assert.equal(full.maxResults, 5);
+  assert.equal(full.maxCandidates, 40);
+  assert.equal(full.providerPageSize, 20);
+  assert.equal(full.maxCandidatesPerProvider, 15);
   for (const invalid of [
     { concurrency: 0 },
     { maxResults: -1 },
+    { maxCandidates: 0 },
+    { providerPageSize: -5 },
+    { maxCandidatesPerProvider: 1.5 },
     { retries: 0.5 },
     { providerBudgets: { exa: 0 } },
     { deadlineMs: Infinity },
@@ -78,23 +95,58 @@ test("registry accepts independent providers and reports lookup and registration
       capabilities: { pagination: true, filters: ["made-up"] },
     }),
   );
+  assert.throws(() =>
+    registry.register({
+      ...provider,
+      id: "bad-inclusive",
+      capabilities: {
+        pagination: false,
+        filters: ["remote"],
+        inclusiveSafeFilters: ["language"],
+      },
+    }),
+  );
   assert.equal(registry.list().length, 1);
 });
-test("capability selection only forwards supported filters and preserves original request", () => {
+test("capability-aware filter pushdown withholds unsafe upstream filters under unknownPolicy=include", () => {
   const filters = { remote: false, locations: ["London"] };
   assert.deepEqual(
     supportedFilters(filters, { pagination: false, filters: ["remote"] }),
     { remote: false },
   );
   assert.deepEqual(filters.locations, ["London"]);
+
+  const inclusiveFilters = {
+    remote: true,
+    language: "en",
+    locations: ["London"],
+    unknownPolicy: "include",
+  };
+  const plan = planFilterPushdown(inclusiveFilters, {
+    pagination: true,
+    filters: ["remote", "language"],
+    inclusiveSafeFilters: ["language"],
+  });
+  assert.deepEqual(plan.upstream, { language: "en" });
+  assert.deepEqual(plan.withheldForRecall, ["remote"]);
+  assert.deepEqual(plan.localOnly.sort(), ["locations", "remote"]);
+
+  // Without inclusiveSafeFilters, no filters are pushed under unknownPolicy=include.
+  assert.deepEqual(
+    supportedFilters(inclusiveFilters, {
+      pagination: true,
+      filters: ["remote", "language"],
+    }),
+    {},
+  );
 });
-test("new filters, ranking weights, totalRequestBudget, and retryJitterRatio validate cleanly", () => {
+test("new filters, confirmed-only policy, ranking weights, totalRequestBudget, and retryJitterRatio validate cleanly", () => {
   const req = searchRequestSchema.parse({
     query: "TypeScript Engineer",
     filters: {
       geoRestrictions: ["CN", "US"],
       visaSponsorship: true,
-      unknownPolicy: "include",
+      unknownPolicy: "confirmed-only",
     },
     preferences: {
       geoRestrictions: ["Worldwide"],
@@ -103,10 +155,16 @@ test("new filters, ranking weights, totalRequestBudget, and retryJitterRatio val
       preferQueryRelevance: true,
       preferEvidenceQuality: true,
       preferSourceReliability: true,
-      weights: { skills: 3, recency: 2, queryRelevance: 1.5 },
+      weights: {
+        skills: 3,
+        recency: 2,
+        queryRelevance: 1.5,
+        titleRelevance: 2,
+        eligibilityCertainty: 1,
+      },
     },
   });
-  assert.equal(req.filters.unknownPolicy, "include");
+  assert.equal(req.filters.unknownPolicy, "confirmed-only");
   assert.equal(req.preferences.weights.skills, 3);
   assert.equal(
     searchRequestSchema.safeParse({
@@ -138,5 +196,377 @@ test("new filters, ranking weights, totalRequestBudget, and retryJitterRatio val
         throw Error("unused");
       },
     }),
+  );
+});
+
+test("jobOpportunitySchema rejects contradictory fieldStates on null or empty fields", () => {
+  const base = {
+    title: "Engineer",
+    company: null,
+    excerpt: null,
+    locations: null,
+    remoteEligible: null,
+    employmentTypes: null,
+    salary: null,
+    requiredSkills: null,
+    publishedAt: null,
+    applicationUrl: null,
+    visaSponsorship: null,
+    timezones: null,
+    seniority: null,
+    sources: [
+      {
+        provider: "mock",
+        url: "https://example.org/jobs/1",
+        postingId: "1",
+        retrievedAt: "2026-06-01T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  };
+  assert.equal(
+    jobOpportunitySchema.safeParse({
+      ...base,
+      fieldStates: { remoteEligible: "confirmed" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    jobOpportunitySchema.safeParse({
+      ...base,
+      locations: [],
+      fieldStates: { locations: "inferred" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    jobOpportunitySchema.safeParse({
+      ...base,
+      fieldStates: { remoteEligible: "unknown", salary: "conflicting" },
+    }).success,
+    true,
+  );
+});
+
+test("canonicalPostingUrl preserves functional params, strips tracking params, and rejects generic landing pages", () => {
+  assert.equal(
+    canonicalPostingUrl(
+      "https://job-boards.greenhouse.io/acme/jobs/42?utm_source=x&gh_src=y",
+    ),
+    "https://boards.greenhouse.io/acme/jobs/42",
+  );
+  assert.equal(
+    canonicalPostingUrl(
+      "https://boards.eu.greenhouse.io/acme/jobs/42?utm_medium=web",
+    ),
+    "https://boards.eu.greenhouse.io/acme/jobs/42",
+  );
+  assert.equal(
+    canonicalPostingUrl(
+      "https://news.ycombinator.com/item?id=12345&utm_source=rss",
+    ),
+    "https://news.ycombinator.com/item?id=12345",
+  );
+  assert.equal(
+    canonicalPostingUrl(
+      "https://careers.acme.com/jobs/eng?req=R-42&utm_campaign=q2",
+    ),
+    "https://careers.acme.com/jobs/eng?req=R-42",
+  );
+  assert.equal(
+    canonicalPostingUrl("https://www.v2ex.com/t/999999?p=2"),
+    "https://v2ex.com/t/999999",
+  );
+  assert.equal(canonicalPostingUrl("https://acme.com/careers"), null);
+  assert.equal(canonicalPostingUrl("https://acme.com/jobs/apply"), null);
+});
+
+test("analyzeSourceCorroboration distinguishes repeated variants and same-URL retrieval from independent corroboration", () => {
+  const base = jobOpportunitySchema.parse({
+    title: "Engineer",
+    company: "Acme",
+    excerpt: null,
+    locations: null,
+    remoteEligible: null,
+    employmentTypes: null,
+    salary: null,
+    requiredSkills: null,
+    publishedAt: null,
+    applicationUrl: null,
+    visaSponsorship: null,
+    timezones: null,
+    seniority: null,
+    sources: [
+      {
+        provider: "exa",
+        url: "https://boards.greenhouse.io/acme/jobs/42",
+        postingId: "gh-42",
+        retrievedAt: "2026-06-01T00:00:00Z",
+        evidence: [],
+      },
+      {
+        provider: "exa",
+        url: "https://boards.greenhouse.io/acme/jobs/42?utm_source=v2",
+        postingId: "gh-42",
+        retrievedAt: "2026-06-01T00:01:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const repeated = analyzeSourceCorroboration(base);
+  assert.equal(repeated.uniqueProviders, 1);
+  assert.equal(repeated.repeatedObservations, 1);
+  assert.equal(repeated.hasIndependentCorroboration, false);
+
+  const sameAtsTwoSearchEngines = analyzeSourceCorroboration({
+    ...base,
+    sources: [
+      base.sources[0],
+      {
+        provider: "firecrawl",
+        url: "https://job-boards.greenhouse.io/acme/jobs/42",
+        postingId: "fc-42",
+        retrievedAt: "2026-06-01T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  assert.equal(sameAtsTwoSearchEngines.uniqueProviders, 2);
+  assert.equal(sameAtsTwoSearchEngines.uniqueOriginIdentities, 1);
+  assert.equal(sameAtsTwoSearchEngines.hasIndependentCorroboration, false);
+
+  const independent = analyzeSourceCorroboration({
+    ...base,
+    sources: [
+      base.sources[0],
+      {
+        provider: "jobo",
+        url: "https://connect.jobo.world/jobs/acme-42",
+        postingId: "jobo-42",
+        retrievedAt: "2026-06-01T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  assert.equal(independent.uniqueProviders, 2);
+  assert.equal(independent.uniqueOriginIdentities, 2);
+  assert.equal(independent.hasIndependentCorroboration, true);
+});
+
+test("ATS URL canonicalization regression covers Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, Recruitee, and Teamtailor", () => {
+  assert.equal(
+    canonicalPostingUrl(
+      "https://jobs.lever.co/acme/12345678-1234-1234-1234-123456789abc/apply?lever-origin=applied",
+    ),
+    "https://jobs.lever.co/acme/12345678-1234-1234-1234-123456789abc",
+  );
+  assert.equal(
+    canonicalPostingUrl(
+      "https://jobs.ashbyhq.com/acme/12345678-1234-1234-1234-123456789abc/application?utm_source=x",
+    ),
+    "https://jobs.ashbyhq.com/acme/12345678-1234-1234-1234-123456789abc",
+  );
+  assert.equal(
+    canonicalPostingUrl(
+      "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/London/Engineer_R123/apply",
+    ),
+    "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/London/Engineer_R123",
+  );
+  assert.equal(
+    canonicalPostingUrl("https://jobs.smartrecruiters.com/Acme/743999123456"),
+    "https://jobs.smartrecruiters.com/Acme/743999123456",
+  );
+  assert.equal(
+    canonicalPostingUrl("https://apply.workable.com/acme/j/ABC123DEF0/"),
+    "https://apply.workable.com/acme/j/ABC123DEF0",
+  );
+  assert.equal(
+    canonicalPostingUrl("https://acme.recruitee.com/o/senior-engineer"),
+    "https://acme.recruitee.com/o/senior-engineer",
+  );
+  assert.equal(
+    canonicalPostingUrl("https://acme.teamtailor.com/jobs/123456-engineer"),
+    "https://acme.teamtailor.com/jobs/123456-engineer",
+  );
+});
+
+test("temporal helpers preserve date-only intervals and relative phrases against fixed referenceTime", async () => {
+  const {
+    createDateOnlyPublicationWindow,
+    deriveRelativeTemporalWindow,
+    evaluatePublicationWindow,
+  } = await import("@workspace/core");
+
+  const ref = Date.parse("2026-06-02T12:00:00Z");
+  const dateWin = createDateOnlyPublicationWindow("2026-05-31");
+  assert.deepEqual(dateWin, {
+    precision: "date-only",
+    earliest: "2026-05-31T00:00:00Z",
+    latest: "2026-05-31T23:59:59.999Z",
+    originalText: "2026-05-31",
+  });
+  // 48h window from 2026-06-02T12:00:00Z starts at 2026-05-31T12:00:00Z -> overlaps 2026-05-31 partially -> unknown!
+  assert.equal(
+    evaluatePublicationWindow(
+      dateWin,
+      "confirmed",
+      Date.parse("2026-05-31T12:00:00Z"),
+      null,
+    ),
+    "unknown",
+  );
+  // Fully inside window (2026-06-01 >= 2026-05-31T12:00:00Z) -> confirmed-match!
+  assert.equal(
+    evaluatePublicationWindow(
+      createDateOnlyPublicationWindow("2026-06-01"),
+      "confirmed",
+      Date.parse("2026-05-31T12:00:00Z"),
+      null,
+    ),
+    "confirmed-match",
+  );
+  // Fully before window (2026-05-30 < 2026-05-31T12:00:00Z) -> confirmed-mismatch!
+  assert.equal(
+    evaluatePublicationWindow(
+      createDateOnlyPublicationWindow("2026-05-30"),
+      "confirmed",
+      Date.parse("2026-05-31T12:00:00Z"),
+      null,
+    ),
+    "confirmed-mismatch",
+  );
+
+  // Relative phrases derived strictly against fixed ref:
+  const rel14h = deriveRelativeTemporalWindow("14 hours ago", ref);
+  assert.equal(rel14h.precision, "relative");
+  assert.equal(
+    evaluatePublicationWindow(rel14h, "inferred", ref - 24 * 3600_000, null),
+    "inferred-match",
+  );
+  const rel30plus = deriveRelativeTemporalWindow("30+ days ago", ref);
+  assert.equal(rel30plus.precision, "approximate");
+  assert.equal(rel30plus.earliest, null);
+  assert.equal(
+    evaluatePublicationWindow(rel30plus, "inferred", ref - 7 * 86400_000, null),
+    "inferred-mismatch",
+  );
+  const relZh = deriveRelativeTemporalWindow("6小时前", ref);
+  assert.equal(relZh.precision, "relative");
+  const relInvalid = deriveRelativeTemporalWindow("sometime last spring", ref);
+  assert.equal(relInvalid.precision, "unknown");
+  assert.equal(createDateOnlyPublicationWindow("not-a-date"), null);
+});
+
+test("geographic normalization maps jurisdiction aliases without collapsing distinct territories", async () => {
+  const { normalizeCountryCode, evaluateGeoOutcome } =
+    await import("@workspace/core");
+  for (const alias of ["CN", "China", "Mainland China", "中国大陆"]) {
+    assert.equal(normalizeCountryCode(alias), "CN");
+  }
+  assert.equal(normalizeCountryCode("Hong Kong"), "HK");
+  assert.equal(normalizeCountryCode("Taiwan"), "TW");
+  assert.notEqual(normalizeCountryCode("HK"), normalizeCountryCode("CN"));
+  assert.notEqual(normalizeCountryCode("TW"), normalizeCountryCode("CN"));
+  assert.equal(normalizeCountryCode("UK"), "UK");
+
+  // Worldwide excluding China excludes CN while matching DE.
+  const excludedJob = {
+    geoRestrictions: ["Worldwide"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: ["CN"],
+      originalWording: ["Worldwide except China"],
+    },
+  };
+  assert.equal(evaluateGeoOutcome(["CN"], excludedJob), "mismatch");
+  assert.equal(evaluateGeoOutcome(["中国大陆"], excludedJob), "mismatch");
+  assert.equal(evaluateGeoOutcome(["DE"], excludedJob), "match");
+
+  // APAC is uncertain for CN, mismatch for US, match for APAC.
+  const apacJob = { geoRestrictions: ["APAC"], geoEligibility: undefined };
+  assert.equal(evaluateGeoOutcome(["CN"], apacJob), "uncertain");
+  assert.equal(evaluateGeoOutcome(["US"], apacJob), "mismatch");
+  assert.equal(evaluateGeoOutcome(["APAC"], apacJob), "match");
+});
+
+test("technical-symbol-aware keyword matcher avoids substring false positives and handles C++, C#, Go, Next.js, and Chinese", async () => {
+  const { matchesKeyword } = await import("@workspace/core");
+  assert.equal(matchesKeyword("building services in go and c++", "Go"), true);
+  assert.equal(matchesKeyword("building services in golang", "Go"), true);
+  assert.equal(matchesKeyword("building services in c++ and c#", "C++"), true);
+  assert.equal(matchesKeyword("building services in c++ and c#", "C#"), true);
+  assert.equal(
+    matchesKeyword("experience with nextjs and nodejs", "Next.js"),
+    true,
+  );
+  assert.equal(
+    matchesKeyword("experience with nextjs and nodejs", "Node.js"),
+    true,
+  );
+  assert.equal(matchesKeyword("招聘高级前端工程师", "前端"), true);
+  // False-positive guards:
+  assert.equal(matchesKeyword("google cloud going forward", "Go"), false);
+  assert.equal(matchesKeyword("javascript developer", "Java"), false);
+  assert.equal(matchesKeyword("css and html", "C"), false);
+});
+
+test("resource bounds reject oversized queries/arrays/weights and enforceExecutionPolicyBounds clamps hosted policies", async () => {
+  const { enforceExecutionPolicyBounds, HOSTED_EXECUTION_BOUNDS } =
+    await import("@workspace/core");
+  assert.equal(
+    searchRequestSchema.safeParse({ query: "a".repeat(513) }).success,
+    false,
+  );
+  assert.equal(
+    searchRequestSchema.safeParse({
+      query: "dev",
+      filters: {
+        includeKeywords: Array.from({ length: 26 }, (_, i) => `k${i}`),
+      },
+    }).success,
+    false,
+  );
+  assert.equal(
+    searchRequestSchema.safeParse({
+      query: "dev",
+      preferences: { weights: { skills: 1_000_001 } },
+    }).success,
+    false,
+  );
+  assert.equal(
+    executionPolicySchema.safeParse({ concurrency: 33 }).success,
+    false,
+  );
+  assert.equal(executionPolicySchema.safeParse({ retries: 6 }).success, false);
+
+  const localPolicy = executionPolicySchema.parse({
+    concurrency: 20,
+    maxResults: 250,
+    maxCandidates: 2000,
+    providerPageSize: 100,
+    requestBudget: 20,
+    totalRequestBudget: 100,
+    retries: 4,
+    timeoutMs: 30_000,
+    deadlineMs: 120_000,
+    providerBudgets: { exa: 15 },
+  });
+  const clamped = enforceExecutionPolicyBounds(
+    localPolicy,
+    HOSTED_EXECUTION_BOUNDS,
+  );
+  assert.equal(clamped.concurrency, HOSTED_EXECUTION_BOUNDS.maxConcurrency);
+  assert.equal(clamped.maxResults, HOSTED_EXECUTION_BOUNDS.maxResults);
+  assert.equal(clamped.maxCandidates, HOSTED_EXECUTION_BOUNDS.maxCandidates);
+  assert.equal(clamped.requestBudget, HOSTED_EXECUTION_BOUNDS.maxRequestBudget);
+  assert.equal(
+    clamped.providerBudgets.exa,
+    HOSTED_EXECUTION_BOUNDS.maxRequestBudget,
+  );
+  assert.equal(
+    clamped.totalRequestBudget,
+    HOSTED_EXECUTION_BOUNDS.maxTotalRequestBudget,
   );
 });
