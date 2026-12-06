@@ -33,13 +33,24 @@ function searchText(result: SearchResult) {
   ];
   if (result.metadata.providers.some((p) => p.provider === "mock"))
     lines.push("Mock fixture provider selected.");
-  for (const { job, score, matchStatus } of result.opportunities) {
+  for (const {
+    job,
+    score,
+    matchStatus,
+    uncertainFields,
+  } of result.opportunities) {
     const sources = [...new Set(job.sources.map((s) => s.provider))].join(", ");
     const tags: string[] = [];
     if (job.remoteEligible === true) tags.push("remote");
     if (job.geoRestrictions?.length)
       tags.push("geo: " + job.geoRestrictions.join(", "));
-    if (matchStatus === "uncertain") tags.push("uncertain");
+    if (matchStatus === "uncertain") {
+      tags.push(
+        uncertainFields?.length
+          ? "uncertain (" + uncertainFields.join(", ") + ")"
+          : "uncertain",
+      );
+    }
     lines.push(
       terminal(
         [job.title, job.company, ...(job.locations ?? [])]

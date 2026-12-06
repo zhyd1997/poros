@@ -770,6 +770,33 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
     }
   }
 
+  // Candidate classification confidence: preserve uncertainty unless corroborated by a confirmed job source.
+  {
+    const anyExplicitCls = records.some(
+      (r) =>
+        r.fieldStates?.candidateClassification !== undefined ||
+        r.sources.some((s) =>
+          s.evidence.some((e) => e.field === "candidate_kind"),
+        ),
+    );
+    if (anyExplicitCls) {
+      const states = records.map((r) => {
+        const cls = effectiveCandidateClassificationState(r);
+        // Structured job/ATS adapters without candidateClassification are confirmed job sources.
+        return cls ?? "confirmed";
+      });
+      if (states.includes("confirmed")) {
+        mergedStates.candidateClassification = "confirmed";
+      } else if (states.includes("inferred")) {
+        mergedStates.candidateClassification = "inferred";
+      } else if (states.includes("conflicting")) {
+        mergedStates.candidateClassification = "conflicting";
+      } else {
+        mergedStates.candidateClassification = "unknown";
+      }
+    }
+  }
+
   // Ensure fieldStates never contradicts merged values (strip stale confirmed/inferred on null).
   for (const [field, state] of Object.entries(mergedStates)) {
     if (
@@ -945,6 +972,36 @@ function applyPolicy(
   }
 }
 
+function effectiveCandidateClassificationState(
+  job: JobOpportunity,
+): FieldState | null {
+  const explicit = job.fieldStates?.candidateClassification;
+  if (explicit) return explicit;
+  let sawInferred = false;
+  let sawUnknown = false;
+  let sawConflicting = false;
+  let sawConfirmed = false;
+  for (const source of job.sources) {
+    for (const ev of source.evidence) {
+      if (ev.field !== "candidate_kind") continue;
+      if (ev.excerpt === "uncertain" || ev.status === "unknown") {
+        sawUnknown = true;
+      } else if (ev.status === "conflicting") {
+        sawConflicting = true;
+      } else if (ev.status === "inferred") {
+        sawInferred = true;
+      } else if (ev.status === "confirmed") {
+        sawConfirmed = true;
+      }
+    }
+  }
+  if (sawConfirmed) return "confirmed";
+  if (sawInferred) return "inferred";
+  if (sawConflicting) return "conflicting";
+  if (sawUnknown) return "unknown";
+  return null;
+}
+
 function evaluateFilters(
   job: JobOpportunity,
   filters: NonNullable<SearchRequest["filters"]>,
@@ -961,6 +1018,17 @@ function evaluateFilters(
     matchStatus: "confirmed" as const,
     uncertainFields,
   });
+
+  // Preserve candidate classification uncertainty even when no eligibility filters are requested.
+  const clsState = effectiveCandidateClassificationState(job);
+  if (
+    clsState === "inferred" ||
+    clsState === "unknown" ||
+    clsState === "conflicting"
+  ) {
+    if (policy === "confirmed-only") return reject();
+    uncertainFields.push("candidateClassification");
+  }
 
   if (filters.remote !== undefined) {
     const evalResult = evaluateField(
@@ -1214,11 +1282,17 @@ function recencyScore(
 }
 
 function eligibilityCertaintyScore(
+  job: JobOpportunity,
   matchStatus: "confirmed" | "uncertain",
   uncertainFields: string[],
 ): number {
   if (matchStatus === "confirmed") return 1;
-  return clamp01(0.7 - 0.1 * Math.max(0, uncertainFields.length - 1));
+  const clsState = effectiveCandidateClassificationState(job);
+  const clsPenalty =
+    clsState === "unknown" || clsState === "conflicting" ? 0.25 : 0;
+  return clamp01(
+    0.7 - clsPenalty - 0.1 * Math.max(0, uncertainFields.length - 1),
+  );
 }
 
 function weightedAverage(
@@ -1447,7 +1521,7 @@ function rank(
   ) {
     add(
       "eligibilityCertainty",
-      eligibilityCertaintyScore(matchStatus, uncertainFields),
+      eligibilityCertaintyScore(job, matchStatus, uncertainFields),
       DEFAULT_RANKING_WEIGHTS.eligibilityCertainty,
     );
   }
@@ -1492,7 +1566,7 @@ function rank(
     if (!eligibilityCertaintyDisabled) {
       add(
         "eligibilityCertainty",
-        eligibilityCertaintyScore(matchStatus, uncertainFields),
+        eligibilityCertaintyScore(job, matchStatus, uncertainFields),
         DEFAULT_RANKING_WEIGHTS.eligibilityCertainty,
       );
     }
