@@ -15,6 +15,7 @@ export const GATEWAY_LIMITS = {
   maxTimeoutMs: HOSTED_EXECUTION_BOUNDS.maxTimeoutMs,
   maxSearchableContentChars: 32_768,
   maxGreenhouseBoards: 10,
+  maxAuthorizationHeaderBytes: 600,
 } as const;
 
 export const FORBIDDEN_CLIENT_OPTION_KEYS = new Set([
@@ -40,6 +41,9 @@ export const FORBIDDEN_CLIENT_OPTION_KEYS = new Set([
   "origin",
   "headers",
   "authorization",
+  "__proto__",
+  "constructor",
+  "prototype",
 ]);
 
 export const gatewayProviderIdSchema = z
@@ -78,7 +82,11 @@ export const gatewayProviderCapabilitySchema = z.strictObject({
   category: gatewayProviderCategorySchema,
   operations: z.array(gatewayOperationSchema).min(1),
   capabilities: providerCapabilitiesSummarySchema.optional(),
-  available: z.boolean(),
+  available: z
+    .boolean()
+    .describe(
+      "Server-configured provider availability for this environment; does not verify live upstream connectivity.",
+    ),
   unavailableReason: z.string().trim().min(1).max(200).optional(),
   requiresConfig: z.boolean().default(false),
   fixture: z.boolean().default(false),
@@ -112,14 +120,60 @@ const executionUnitPayloadSchema = z.strictObject({
   group: z.string().trim().min(1).max(64).optional(),
 });
 
+function hasSafeOptionStructure(
+  value: unknown,
+  depth = 0,
+  budget = { keys: 0 },
+): boolean {
+  if (depth > 4) return false;
+  if (value === null || value === undefined) return true;
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 100) return false;
+    return value.every((item) =>
+      hasSafeOptionStructure(item, depth + 1, budget),
+    );
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    for (const [key, nested] of entries) {
+      budget.keys++;
+      if (budget.keys > 64) return false;
+      if (
+        key.length === 0 ||
+        key.length > 64 ||
+        FORBIDDEN_CLIENT_OPTION_KEYS.has(key.toLowerCase())
+      ) {
+        return false;
+      }
+      if (!hasSafeOptionStructure(nested, depth + 1, budget)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
 const safeClientOptionsSchema = z
   .record(z.string().min(1).max(64), z.unknown())
-  .refine(
-    (record) =>
-      Object.keys(record).every(
-        (key) => !FORBIDDEN_CLIENT_OPTION_KEYS.has(key.toLowerCase()),
+  .and(
+    z
+      .unknown()
+      .refine(
+        (record) =>
+          record !== null &&
+          typeof record === "object" &&
+          !Array.isArray(record) &&
+          hasSafeOptionStructure(record),
+        "Options must not specify upstream endpoints, headers, credentials, or unsafe nested structures",
       ),
-    "Options must not specify upstream endpoints, headers, or credentials",
   );
 
 export const searchExecuteInputSchema = z.strictObject({

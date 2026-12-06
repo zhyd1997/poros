@@ -37,6 +37,12 @@
 - **CLI Gateway execution (`poros-cli`)**: `--execution-mode direct|gateway` and `POROS_EXECUTION_MODE` / `POROS_GATEWAY_URL` / `POROS_GATEWAY_TOKEN` support with zero silent fallback and equivalent normalized `SearchResult` parity. See [Gateway Architecture](gateway/architecture.md), [Gateway API](gateway/api.md), and [Gateway Operations](gateway/operations.md).
 - **Pending operator-controlled validation**: Provisioning production Cloudflare Secrets Store entries, live deployment (`wrangler deploy --env production`), and live paid upstream API verification.
 
+## Phase 2.1 — Completed (`v0.2.1` — Gateway Security & Correctness)
+
+- **Gateway Client full-lifecycle timeout & cancellation (`@workspace/gateway-client`)**: Single bounded deadline spanning connection, headers, error bodies, and streamed success bodies with abort-signal racing (safe against non-cooperative transports), reliable timer/reader cleanup, and strict separation of caller cancellation from Gateway timeout.
+- **Principal tiers & pre-authentication abuse protection (`apps/gateway`)**: Enforced `RL_PRINCIPAL_RESTRICTED` (`15/60s`) alongside `RL_PRINCIPAL_STANDARD` (`60/60s`) and `RL_PRINCIPAL_EXPENSIVE` (`20/60s`) with fail-closed binding checks; added coarse `RL_PREAUTH` (`300/60s`) before auth, path-independent `RL_UNAUTHENTICATED` keyed strictly on trusted `cf-connecting-ip` (`unknown-caller` fallback, ignoring spoofable forwarding headers), early `Authorization` header size/syntax bounds, and unique `tokenSha256` principal validation.
+- **Authorization-accurate capabilities, error/usage fidelity & quota/boundary hardening**: Excluded providers with zero permitted operations from `/v1/capabilities`; preserved upstream error semantics (`UPSTREAM_RATE_LIMITED`, `UPSTREAM_CREDIT_EXHAUSTED`, `UPSTREAM_INVALID_RESPONSE`, `UPSTREAM_UNAVAILABLE`, `UPSTREAM_INVALID_REQUEST`, `REQUEST_CANCELLED`) and exact/conservative usage metadata; added duplicate `reservationId` parameter-mismatch conflict rejection, continuous `principal_provider` tracking, conservative quota units for cost-amplifying options (`exa` deep, `firecrawl` markdown), pre-quota cursor/unit/option validation, full-envelope output validation & redaction for both `search` and `expand`, and offline parity coverage across all 10 built-in providers plus Exa/Firecrawl v0.1.3 scope-aware execution.
+
 ## Phase 3+ — Ecosystem & Product Surfaces (Planned)
 
 - External agent runtime compatibility (`v0.3`): MCP server and external agent clients targeting the trusted Gateway.

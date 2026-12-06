@@ -23,9 +23,9 @@ const cliVersion = (() => {
     const pkg = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "0.2.0";
+    return pkg.version ?? "0.2.1";
   } catch {
-    return "0.2.0";
+    return "0.2.1";
   }
 })();
 
@@ -174,6 +174,7 @@ async function main(argv: string[]) {
               ? { unavailableReason: p.unavailableReason }
               : {}),
             quotaUnits: p.quotaUnits,
+            ...(p.allowedModels ? { allowedModels: p.allowedModels } : {}),
           };
         });
         emit(
@@ -187,7 +188,7 @@ async function main(argv: string[]) {
           gatewayProviders
             .map(
               (p) =>
-                `${p.id}${p.fixture ? " (fixture)" : ""} [${p.category}] · gateway · ${p.available ? "available" : "unavailable"} · ops ${p.operations.join(", ")} · pagination ${p.capabilities.pagination ? "yes" : "no"} · filters ${p.capabilities.filters.join(", ") || "none"}`,
+                `${p.id}${p.fixture ? " (fixture)" : ""} [${p.category}] · gateway · ${p.available ? "configured" : "unavailable"} · ops ${p.operations.join(", ")}${p.allowedModels ? ` · models ${p.allowedModels.join(", ")}` : ""} · pagination ${p.capabilities.pagination ? "yes" : "no"} · filters ${p.capabilities.filters.join(", ") || "none"}`,
             )
             .join("\n"),
         );

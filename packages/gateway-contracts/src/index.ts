@@ -4,10 +4,14 @@ export {
   gatewayErrorDetailSchema,
   gatewayErrorEnvelopeSchema,
   gatewayErrorHttpStatus,
+  gatewayErrorSourceSchema,
+  gatewayErrorUsageSchema,
   mapGatewayErrorToSearchError,
   type GatewayErrorCode,
   type GatewayErrorDetail,
   type GatewayErrorEnvelope,
+  type GatewayErrorSource,
+  type GatewayErrorUsage,
 } from "./errors.js";
 
 export {

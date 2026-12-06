@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  attachSearchableContent,
-  jobOpportunitySchema,
-} from "@workspace/core";
+import { attachSearchableContent, jobOpportunitySchema } from "@workspace/core";
 import {
   GATEWAY_API_VERSION,
   GATEWAY_ERROR_CODES,
@@ -74,6 +71,11 @@ test("gatewayExecuteRequestSchema validates search and expand operations and rej
     { apiKey: "secret-1234" },
     { credentialBinding: "SECRET_EXA_API_KEY" },
     { credentialEnvVar: "EXA_API_KEY" },
+    { nested: { baseUrl: "https://attacker.invalid" } },
+    { list: [{ apiKey: "secret-nested" }] },
+    { nested: { headers: { "x-api-key": "stolen" } } },
+    JSON.parse('{"__proto__":{"polluted":true}}'),
+    { constructor: { prototype: {} } },
   ]) {
     const rejected = gatewayExecuteRequestSchema.safeParse({
       operation: "search",
@@ -88,6 +90,18 @@ test("gatewayExecuteRequestSchema validates search and expand operations and rej
       "Expected forbidden option to be rejected: " + JSON.stringify(forbidden),
     );
   }
+
+  // Deeply nested option structures are rejected
+  assert.equal(
+    gatewayExecuteRequestSchema.safeParse({
+      operation: "search",
+      input: {
+        query: { text: "React" },
+        options: { a: { b: { c: { d: { e: "too-deep" } } } } },
+      },
+    }).success,
+    false,
+  );
 
   // Strict top-level and unit schemas reject arbitrary extra fields
   assert.equal(
@@ -110,7 +124,7 @@ test("gatewayExecuteRequestSchema validates search and expand operations and rej
   );
 });
 
-test("error codes map cleanly to HTTP statuses and Core SearchError codes", () => {
+test("error codes map cleanly to HTTP statuses and preserve Core SearchError semantics and metadata", () => {
   for (const code of GATEWAY_ERROR_CODES) {
     const status = gatewayErrorHttpStatus(code);
     assert.ok(status >= 400 && status < 600);
@@ -119,14 +133,96 @@ test("error codes map cleanly to HTTP statuses and Core SearchError codes", () =
       error: {
         code,
         message: "Normalized failure",
-        retryable: code === "RATE_LIMIT_EXCEEDED",
-        ...(code === "RATE_LIMIT_EXCEEDED" ? { retryAfterMs: 10000 } : {}),
+        retryable:
+          code === "RATE_LIMIT_EXCEEDED" || code === "UPSTREAM_RATE_LIMITED",
+        ...(code === "RATE_LIMIT_EXCEEDED" || code === "UPSTREAM_RATE_LIMITED"
+          ? { retryAfterMs: 10000 }
+          : {}),
+        source: "upstream",
+        provider: "exa",
+        scope: "ats",
+        usage: { upstreamDispatched: true, requests: 1, retries: 0 },
       },
     });
     const mapped = mapGatewayErrorToSearchError("exa", envelope.error);
     assert.equal(mapped.provider, "exa");
+    assert.equal(mapped.scope, "ats");
     assert.ok(mapped.code);
   }
+
+  assert.deepEqual(
+    mapGatewayErrorToSearchError("exa", {
+      code: "UPSTREAM_RATE_LIMITED",
+      message: "Upstream rate limit",
+      retryable: true,
+      retryAfterMs: 5000,
+      scope: "ats",
+    }),
+    {
+      provider: "exa",
+      scope: "ats",
+      code: "rate-limited",
+      message: "Provider rate-limited",
+      retryable: true,
+      retryAfterMs: 5000,
+    },
+  );
+  assert.equal(
+    mapGatewayErrorToSearchError("exa", {
+      code: "UPSTREAM_CREDIT_EXHAUSTED",
+      message: "Credits exhausted",
+      retryable: true, // forced false for credit exhaustion
+    }).retryable,
+    false,
+  );
+  assert.equal(
+    mapGatewayErrorToSearchError("exa", {
+      code: "UPSTREAM_CREDIT_EXHAUSTED",
+      message: "Credits exhausted",
+      retryable: false,
+    }).code,
+    "rate-limited",
+  );
+  assert.equal(
+    mapGatewayErrorToSearchError("exa", {
+      code: "UPSTREAM_INVALID_RESPONSE",
+      message: "Invalid JSON",
+      retryable: false,
+    }).code,
+    "invalid-response",
+  );
+  assert.equal(
+    mapGatewayErrorToSearchError("exa", {
+      code: "UPSTREAM_INVALID_REQUEST",
+      message: "Bad upstream params",
+      retryable: false,
+    }).code,
+    "invalid-request",
+  );
+  assert.equal(
+    mapGatewayErrorToSearchError("exa", {
+      code: "REQUEST_CANCELLED",
+      message: "Cancelled",
+      retryable: false,
+    }).code,
+    "cancelled",
+  );
+  assert.equal(
+    mapGatewayErrorToSearchError("exa", {
+      code: "UPSTREAM_UNAVAILABLE",
+      message: "Upstream 503",
+      retryable: true,
+    }).code,
+    "unavailable",
+  );
+  assert.equal(
+    mapGatewayErrorToSearchError("exa", {
+      code: "UPSTREAM_UNAVAILABLE",
+      message: "Upstream 501",
+      retryable: false,
+    }).retryable,
+    false,
+  );
   assert.equal(
     mapGatewayErrorToSearchError("exa", {
       code: "QUOTA_EXCEEDED",
@@ -146,10 +242,13 @@ test("error codes map cleanly to HTTP statuses and Core SearchError codes", () =
   );
 });
 
-test("sanitizeOpportunitiesForGateway redacts opportunities leaking secrets in fields or searchableContent", () => {
+test("sanitizeOpportunitiesForGateway redacts secrets and sanitizes/bounds searchableContent", () => {
   const secret = "sk-test-super-secret-value";
   const cleanJob = makeJob();
-  attachSearchableContent(cleanJob, "Full job description mentioning GraphQL.");
+  attachSearchableContent(
+    cleanJob,
+    "Full job\x00description\x1b[31m mentioning GraphQL.",
+  );
 
   const leakedInTitle = makeJob({ title: "Engineer " + secret });
   const leakedInSearchable = makeJob({ title: "Backend Engineer" });
@@ -166,7 +265,7 @@ test("sanitizeOpportunitiesForGateway redacts opportunities leaking secrets in f
   assert.equal(sanitized.redactedCount, 2);
   assert.equal(
     sanitized.searchableContents["0"],
-    "Full job description mentioning GraphQL.",
+    "Full job description [31m mentioning GraphQL.",
   );
   assert.equal(containsAnySecret(sanitized.opportunities, [secret]), false);
   assert.equal(

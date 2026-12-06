@@ -100,19 +100,24 @@ export function toPublicCapability(
   entry: RegisteredGatewayProvider,
   config: GatewayRuntimeConfig,
   allowedOperations: readonly GatewayOperation[],
-): GatewayProviderCapability {
+): GatewayProviderCapability | null {
   const permittedOps = entry.operations.filter((op) =>
     allowedOperations.includes(op),
   );
+  if (permittedOps.length === 0) {
+    return null;
+  }
+
   const quotaUnits: Partial<Record<GatewayOperation, number>> = {};
   for (const op of permittedOps) {
     quotaUnits[op] = quotaUnitsForOperation(config, op);
   }
+
   return {
     id: entry.id,
     category: entry.category,
-    operations: permittedOps.length > 0 ? permittedOps : [...entry.operations],
-    ...(entry.descriptor
+    operations: permittedOps,
+    ...(entry.descriptor && permittedOps.includes("search")
       ? { capabilities: entry.descriptor.capabilities }
       : {}),
     available: entry.available,
@@ -122,10 +127,220 @@ export function toPublicCapability(
     requiresConfig: entry.descriptor?.requiresConfig ?? false,
     fixture: entry.descriptor?.fixture ?? false,
     quotaUnits,
-    ...(entry.id === "openai-compatible" && config.llmPolicy
+    ...(entry.id === "openai-compatible" &&
+    permittedOps.includes("expand") &&
+    config.llmPolicy
       ? { allowedModels: [...config.llmPolicy.allowedModels] }
       : {}),
   };
+}
+
+const MAX_PROVIDER_SOURCES_OPTION = 20;
+const MAX_THEIRSTACK_COUNTRY_CODES = 50;
+const MAX_PAGE_CURSOR_NUMBER = 10_000;
+const CONTROL_CHAR_PATTERN = /\p{Cc}/u;
+
+const VALID_WEB_DISCOVERY_SCOPES = new Set([
+  "ats",
+  "career-sites",
+  "job-boards",
+  "community",
+  "open-source",
+  "web",
+  "custom",
+]);
+
+function enforceProviderOptionBounds(
+  providerId: string,
+  options: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!options) return undefined;
+  const sanitized = { ...options };
+
+  if (providerId === "greenhouse") {
+    if (
+      Array.isArray(sanitized.boards) &&
+      sanitized.boards.length > GATEWAY_LIMITS.maxGreenhouseBoards
+    ) {
+      throw new TypeError(
+        `Greenhouse boards option exceeds maximum limit (${GATEWAY_LIMITS.maxGreenhouseBoards}).`,
+      );
+    }
+  }
+
+  if (providerId === "jobo" || providerId === "jobspipe") {
+    if (
+      Array.isArray(sanitized.sources) &&
+      sanitized.sources.length > MAX_PROVIDER_SOURCES_OPTION
+    ) {
+      throw new TypeError(
+        `Provider sources option exceeds maximum limit (${MAX_PROVIDER_SOURCES_OPTION}).`,
+      );
+    }
+  }
+
+  if (providerId === "theirstack") {
+    if (
+      Array.isArray(sanitized.countryCodes) &&
+      sanitized.countryCodes.length > MAX_THEIRSTACK_COUNTRY_CODES
+    ) {
+      throw new TypeError(
+        `TheirStack countryCodes option exceeds maximum limit (${MAX_THEIRSTACK_COUNTRY_CODES}).`,
+      );
+    }
+  }
+
+  if (providerId === "mock") {
+    if (
+      typeof sanitized.pageSize === "number" &&
+      sanitized.pageSize > HOSTED_EXECUTION_BOUNDS.maxProviderPageSize
+    ) {
+      throw new TypeError("Mock pageSize exceeds hosted page size limit.");
+    }
+  }
+
+  if (
+    (providerId === "exa" || providerId === "firecrawl") &&
+    typeof sanitized.maxResultsPerQuery === "number" &&
+    sanitized.maxResultsPerQuery > HOSTED_EXECUTION_BOUNDS.maxProviderPageSize
+  ) {
+    sanitized.maxResultsPerQuery = HOSTED_EXECUTION_BOUNDS.maxProviderPageSize;
+  }
+
+  return sanitized;
+}
+
+/**
+ * Validate provider options, pagination cursor, and execution unit against
+ * strict provider-specific rules BEFORE secret resolution or quota reservation.
+ */
+export function validateGatewaySearchInput(params: {
+  providerId: string;
+  input: {
+    readonly cursor: string | null;
+    readonly limit: number;
+    readonly unit?: { readonly id: string; readonly group?: string };
+    readonly options?: Record<string, unknown>;
+  };
+  fetchImpl: typeof fetch;
+  now: () => Date;
+}): void {
+  // 1. Validate provider-specific option schema + hosted ceilings via strict adapter factory.
+  const adapter = instantiateGatewaySearchProvider({
+    providerId: params.providerId,
+    options: params.input.options,
+    credentials: { kind: "none", values: {} },
+    fetchImpl: params.fetchImpl,
+    now: params.now,
+  });
+
+  // 2. Validate pagination cursor per provider constraints.
+  const cursor = params.input.cursor;
+  if (cursor !== null) {
+    if (CONTROL_CHAR_PATTERN.test(cursor)) {
+      throw new TypeError("Pagination cursor contains invalid characters.");
+    }
+    if (!adapter.capabilities.pagination) {
+      throw new TypeError("Provider does not support pagination cursors.");
+    }
+    if (params.providerId === "greenhouse") {
+      const boards = Array.isArray(params.input.options?.boards)
+        ? (params.input.options.boards as string[])
+        : [];
+      const [token, after, extra] = cursor.split(":");
+      if (extra !== undefined || !token || !boards.includes(token)) {
+        throw new TypeError("Invalid Greenhouse pagination cursor.");
+      }
+      if (after !== undefined) {
+        const afterId = Number(after);
+        if (
+          !Number.isSafeInteger(afterId) ||
+          afterId <= 0 ||
+          cursor !== `${token}:${afterId}`
+        ) {
+          throw new TypeError("Invalid Greenhouse pagination cursor.");
+        }
+      }
+    } else if (params.providerId === "jobo") {
+      const pageNum = Number(cursor);
+      if (
+        !Number.isSafeInteger(pageNum) ||
+        pageNum < 1 ||
+        pageNum > MAX_PAGE_CURSOR_NUMBER ||
+        String(pageNum) !== cursor
+      ) {
+        throw new TypeError("Invalid Jobo pagination cursor.");
+      }
+    } else if (
+      params.providerId === "theirstack" ||
+      params.providerId === "mock"
+    ) {
+      const pageNum = Number(cursor);
+      if (
+        !Number.isSafeInteger(pageNum) ||
+        pageNum < 0 ||
+        pageNum > MAX_PAGE_CURSOR_NUMBER ||
+        String(pageNum) !== cursor
+      ) {
+        throw new TypeError("Invalid numeric pagination cursor.");
+      }
+    }
+  }
+
+  // 3. Validate execution unit scope constraints so units cannot bypass provider scope config.
+  const unit = params.input.unit;
+  if (unit?.group !== undefined) {
+    if (params.providerId !== "exa" && params.providerId !== "firecrawl") {
+      throw new TypeError(
+        "Execution unit groups are not supported by this provider.",
+      );
+    }
+    if (!VALID_WEB_DISCOVERY_SCOPES.has(unit.group)) {
+      throw new TypeError("Invalid web discovery execution unit scope.");
+    }
+    const configuredScopes = Array.isArray(params.input.options?.scopes)
+      ? (params.input.options.scopes as string[])
+      : undefined;
+    if (configuredScopes && !configuredScopes.includes(unit.group)) {
+      throw new TypeError(
+        "Execution unit scope is not permitted by configured provider scopes.",
+      );
+    }
+  }
+}
+
+/**
+ * Compute conservative authoritative quota units for one Gateway execution.
+ * Accounts for documented provider-specific cost-amplifying options so clients
+ * cannot multiply upstream provider spend for a single quota unit.
+ */
+export function resolveExecutionQuotaUnits(params: {
+  config: GatewayRuntimeConfig;
+  providerId: string;
+  operation: GatewayOperation;
+  options?: Record<string, unknown>;
+  limit?: number;
+}): number {
+  const baseUnits = quotaUnitsForOperation(params.config, params.operation);
+  if (params.operation !== "search") {
+    return baseUnits;
+  }
+  if (params.providerId === "exa") {
+    const searchType = params.options?.searchType;
+    if (searchType === "deep") return baseUnits * 3;
+    if (searchType === "deep-lite") return baseUnits * 2;
+  }
+  if (
+    params.providerId === "firecrawl" &&
+    params.options?.contentMode === "markdown"
+  ) {
+    const boundedLimit = Math.min(
+      Math.max(1, params.limit ?? 25),
+      GATEWAY_LIMITS.maxPageSize,
+    );
+    return baseUnits + Math.ceil(boundedLimit / 10);
+  }
+  return baseUnits;
 }
 
 /**
@@ -144,28 +359,10 @@ export function instantiateGatewaySearchProvider(params: {
     throw new TypeError("Unknown search provider.");
   }
 
-  const sanitizedOptions = params.options ? { ...params.options } : undefined;
-
-  if (
-    params.providerId === "greenhouse" &&
-    sanitizedOptions &&
-    Array.isArray(sanitizedOptions.boards) &&
-    sanitizedOptions.boards.length > GATEWAY_LIMITS.maxGreenhouseBoards
-  ) {
-    throw new TypeError(
-      `Greenhouse boards option exceeds maximum limit (${GATEWAY_LIMITS.maxGreenhouseBoards}).`,
-    );
-  }
-
-  if (
-    sanitizedOptions &&
-    typeof sanitizedOptions.maxResultsPerQuery === "number" &&
-    sanitizedOptions.maxResultsPerQuery >
-      HOSTED_EXECUTION_BOUNDS.maxProviderPageSize
-  ) {
-    sanitizedOptions.maxResultsPerQuery =
-      HOSTED_EXECUTION_BOUNDS.maxProviderPageSize;
-  }
+  const sanitizedOptions = enforceProviderOptionBounds(
+    params.providerId,
+    params.options,
+  );
 
   const deps: ProviderRuntimeDependencies = {
     fetch: params.fetchImpl,

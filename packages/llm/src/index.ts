@@ -1,9 +1,11 @@
 import type { QueryExpander } from "@workspace/core";
 
 export {
+  LlmUpstreamError,
   createOpenAICompatibleQueryExpander,
   environmentLlmCredentialResolver,
   type LlmCredentialResolver,
+  type LlmUpstreamErrorKind,
   type OpenAICompatibleConfig,
   type OpenAICompatibleDependencies,
   type OpenAICompatibleHostPolicy,

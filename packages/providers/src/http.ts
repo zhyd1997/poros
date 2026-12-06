@@ -124,18 +124,50 @@ function resolveResponseByteLimit(configured?: number): number {
   return DEFAULT_MAX_RESPONSE_BYTES;
 }
 
+async function readChunkWithSignal(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (!signal) {
+    return reader.read();
+  }
+  if (signal.aborted) {
+    throw signal.reason ?? new Error("Aborted");
+  }
+  return new Promise<ReadableStreamReadResult<Uint8Array>>(
+    (resolve, reject) => {
+      const onAbort = () => {
+        reject(signal.reason ?? new Error("Aborted"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      reader.read().then(
+        (result) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(result);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    },
+  );
+}
+
 async function readJson(
   response: Response,
   byteLimit: number,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   if (!response.body) throw Error();
   const reader = response.body.getReader();
   let bytes = 0,
     text = "";
   const decoder = new TextDecoder("utf-8", { fatal: true });
+  let deferredRelease = false;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readChunkWithSignal(reader, signal);
       if (done) break;
       bytes += value.byteLength;
       if (bytes > byteLimit) throw Error();
@@ -143,10 +175,30 @@ async function readJson(
     }
     return JSON.parse(text + decoder.decode());
   } catch (error) {
-    await reader.cancel().catch(() => {});
+    if (signal?.aborted) {
+      deferredRelease = true;
+      void reader
+        .cancel()
+        .catch(() => {})
+        .finally(() => {
+          try {
+            reader.releaseLock();
+          } catch {
+            // Stream lock already released.
+          }
+        });
+    } else {
+      await reader.cancel().catch(() => {});
+    }
     throw error;
   } finally {
-    reader.releaseLock();
+    if (!deferredRelease) {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Stream lock already released.
+      }
+    }
   }
 }
 
@@ -219,6 +271,7 @@ export async function requestJson(
     return await readJson(
       response,
       resolveResponseByteLimit(deps.maxResponseBytes),
+      ctx.signal,
     );
   } catch {
     fail(page, provider, ctx.signal.aborted ? "cancelled" : "invalid-response");

@@ -75,6 +75,7 @@ jobs:
         run: |
           pnpm --filter poros-cli... build
           pnpm --filter @workspace/gateway build
+          pnpm --filter @workspace/gateway exec wrangler deploy --dry-run --env production --outdir dist
 
       - name: Typecheck Gateway and shared contracts
         run: |

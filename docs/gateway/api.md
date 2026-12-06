@@ -21,7 +21,7 @@ Tokens must never be passed in URL query parameters; requests containing credent
 
 ## `GET /health`
 
-Returns minimal liveness metadata with zero secrets, configuration, stack traces, or infrastructure identifiers:
+Returns minimal liveness metadata with zero secrets, configuration, stack traces, or infrastructure identifiers. Kept intentionally lightweight and exempt from strict API abuse counters (`RL_PREAUTH` / `RL_UNAUTHENTICATED`) so health probes are never disrupted; zone-level Cloudflare WAF/DDoS controls protect the origin in production.
 
 ```json
 {
@@ -32,7 +32,7 @@ Returns minimal liveness metadata with zero secrets, configuration, stack traces
 
 ## `GET /v1/capabilities`
 
-Returns only providers permitted for the authenticated principal:
+Returns only providers and operations authorized for the authenticated principal. Providers for which the principal has no permitted operation are omitted, and `allowedModels` is included only when `expand` is permitted and enabled by server policy. `available` reflects server-configured environment availability — no live upstream provider requests are made to generate `/v1/capabilities`.
 
 ```json
 {
@@ -107,7 +107,7 @@ Returns only providers permitted for the authenticated principal:
 }
 ```
 
-When an opportunity carries internal cleaned description text beyond the 2,000-character display `excerpt`, the Gateway may include an optional bounded `data.searchableContents` map (keyed by opportunity index, capped at 32 KiB per entry, secret-redacted). `@workspace/gateway-client` re-attaches it internally via `attachSearchableContent` and strips it before returning to `SearchEngine`.
+When an opportunity carries internal cleaned description text beyond the 2,000-character display `excerpt`, the Gateway may include an optional bounded `data.searchableContents` map (keyed by opportunity index, capped at 32 KiB per entry, control-character sanitized, and secret-redacted). `@workspace/gateway-client` re-attaches it internally via `attachSearchableContent` and strips it before returning to `SearchEngine`.
 
 ### Optional Query Expansion Request (`openai-compatible` only when enabled)
 
@@ -130,38 +130,53 @@ When an opportunity carries internal cleaned description text beyond the 2,000-c
     "code": "QUOTA_EXCEEDED",
     "message": "Daily execution quota exceeded.",
     "retryable": false,
-    "retryAfterMs": 43200000
+    "retryAfterMs": 43200000,
+    "source": "gateway",
+    "provider": "exa",
+    "scope": "ats",
+    "usage": {
+      "upstreamDispatched": false,
+      "requests": 0
+    }
   }
 }
 ```
 
+`error.usage.upstreamDispatched` and optional `error.usage.requests` / `error.usage.uncertain` explicitly distinguish pre-dispatch Gateway rejections (`upstreamDispatched: false, requests: 0`) from upstream requests that were dispatched (`upstreamDispatched: true`) so clients never fabricate usage metrics.
+
 | Error Code | HTTP Status | Meaning |
 | --- | --- | --- |
-| `INVALID_REQUEST` | `400` / `413` / `404` | Schema validation failure, forbidden option key, non-JSON Content-Type, query-param token, or body > 64 KiB. |
-| `AUTHENTICATION_FAILED` | `401` | Missing, malformed, unknown, disabled, expired, or revoked Bearer token. |
+| `INVALID_REQUEST` | `400` / `413` / `404` | Pre-dispatch schema validation failure, forbidden/nested option key, invalid cursor/unit, non-JSON `Content-Type`, query-param token, or body > 64 KiB. |
+| `AUTHENTICATION_FAILED` | `401` | Missing, oversized, malformed, unknown, disabled, expired, or revoked Bearer token. |
 | `AUTHORIZATION_FAILED` | `403` | Authenticated principal is not allowed to call the requested provider or operation. |
 | `UNSUPPORTED_OPERATION` | `400` | Unknown provider or operation unsupported by the selected provider. |
-| `RATE_LIMIT_EXCEEDED` | `429` | Location-local edge burst limit exceeded (`Retry-After` included). |
-| `QUOTA_EXCEEDED` | `429` | Global daily principal or shared provider quota exceeded (`Retry-After` to next UTC midnight included). |
-| `PROVIDER_UNAVAILABLE` | `503` | Provider disabled/blocked, missing credential binding, unsupported auth, or fail-closed quota DO error. |
+| `REQUEST_CANCELLED` | `408` | Request was cancelled by the caller. |
+| `RATE_LIMIT_EXCEEDED` | `429` | Location-local edge burst limit exceeded (`RL_PREAUTH`, `RL_UNAUTHENTICATED`, `RL_PRINCIPAL_STANDARD`, `RL_PRINCIPAL_RESTRICTED`, or `RL_PRINCIPAL_EXPENSIVE`; `Retry-After` included). |
+| `QUOTA_EXCEEDED` | `429` | Global daily principal, shared provider, or principal-provider quota exceeded (`Retry-After` to next UTC midnight included). |
+| `PROVIDER_UNAVAILABLE` | `503` | Pre-dispatch Gateway unavailability: provider disabled/blocked, missing credential binding, unsupported auth, failing rate-limit binding, or fail-closed quota DO error. |
 | `PROVIDER_AUTH_FAILED` | `502` | Upstream provider rejected the Gateway's stored credential (`401`/`403`). |
-| `PROVIDER_TIMEOUT` | `504` | Upstream request exceeded server timeout or was cancelled. |
-| `UPSTREAM_FAILURE` | `502` | Upstream HTTP error, redirect rejection, invalid upstream payload, or oversized response. |
-| `INTERNAL_ERROR` | `500` | Misconfigured server policy or unexpected internal Gateway error. |
+| `UPSTREAM_RATE_LIMITED` | `502` | Upstream provider returned HTTP `429` (retryable; `Retry-After` preserved). |
+| `UPSTREAM_CREDIT_EXHAUSTED` | `502` | Upstream provider returned HTTP `402` (non-retryable billing/credit exhaustion). |
+| `UPSTREAM_INVALID_REQUEST` | `502` | Upstream provider rejected the dispatched request (`400`/`422`). |
+| `UPSTREAM_INVALID_RESPONSE` | `502` | Upstream returned invalid JSON, invalid schema, redirect (`3xx`), secret-tainted data, or oversized response. |
+| `UPSTREAM_UNAVAILABLE` | `503` | Upstream provider transport failure or `5xx` status (`retryable` preserved from upstream). |
+| `PROVIDER_TIMEOUT` | `504` | Upstream request or Gateway Client full-lifecycle deadline exceeded. |
+| `UPSTREAM_FAILURE` | `502` | Generic upstream failure or unexpected Gateway redirect rejection. |
+| `INTERNAL_ERROR` | `500` | Misconfigured server policy (including missing rate-limit bindings or duplicate principal digests), quota reservation conflict, or unexpected internal Gateway error. |
 
-## Provider Capability Support in Gateway v0.2
+## Provider Capability Support in Gateway v0.2.1
 
 | Provider | Operations | Credentials Binding | Status |
 | --- | --- | --- | --- |
-| `exa` | `search` | `SECRET_EXA_API_KEY` | Supported |
-| `firecrawl` | `search` | `SECRET_FIRECRAWL_API_KEY` | Supported |
+| `exa` | `search` | `SECRET_EXA_API_KEY` | Supported (`searchType: "deep"` reserves 3x units; `"deep-lite"` reserves 2x units) |
+| `firecrawl` | `search` | `SECRET_FIRECRAWL_API_KEY` | Supported (`contentMode: "markdown"` reserves `1 + ceil(limit/10)` units) |
 | `greenhouse` | `search` | None (public boards, max 10/req) | Supported |
 | `headcount-labs` | `search` | `SECRET_HEADCOUNTLABS_API_KEY` | Supported (ODbL 1.0 attribution preserved) |
-| `jobo` | `search` | `SECRET_JOBO_API_KEY` | Supported |
+| `jobo` | `search` | `SECRET_JOBO_API_KEY` | Supported (max 20 `sources`) |
 | `jobpostings` | `search` | `SECRET_JOBPOSTINGS_API_KEY` | Supported |
-| `jobspipe` | `search` | `SECRET_JOBSPIPE_API_KEY` (or `sandbox: true`) | Supported |
+| `jobspipe` | `search` | `SECRET_JOBSPIPE_API_KEY` (or `sandbox: true`) | Supported (max 20 `sources`) |
 | `serpapi` | `search` | `SECRET_SERPAPI_API_KEY` | Supported |
-| `theirstack` | `search` | `SECRET_THEIRSTACK_API_KEY` | Supported |
+| `theirstack` | `search` | `SECRET_THEIRSTACK_API_KEY` | Supported (max 50 `countryCodes`) |
 | `mock` | `search` | None | Local dev/test only (`GATEWAY_ENABLE_MOCK_PROVIDER=true`; forcibly disabled in production) |
 | `openai-compatible` | `expand` | `SECRET_OPENAI_API_KEY` | Opt-in only when `GATEWAY_LLM_POLICY_JSON` enables fixed origin + `allowedModels` |
 | `hiringcafe` | N/A | N/A | Blocked / deferred |
