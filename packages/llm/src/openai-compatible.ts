@@ -19,9 +19,17 @@ export interface OpenAICompatibleConfig {
   temperature?: number;
 }
 
+export interface OpenAICompatibleHostPolicy {
+  /** Allowed HTTPS origins (e.g. `https://api.openai.com`) enforced by trusted hosts/Gateways. */
+  allowedBaseUrlOrigins?: readonly string[];
+  /** Allowed credential environment variable names enforced by trusted hosts/Gateways. */
+  allowedCredentialEnvVars?: readonly string[];
+}
+
 export interface OpenAICompatibleDependencies {
   fetch?: typeof fetch;
   resolveCredential?: LlmCredentialResolver;
+  hostPolicy?: OpenAICompatibleHostPolicy;
 }
 
 const ALLOWED_KEYS = new Set([
@@ -36,7 +44,10 @@ const PROVIDER_ID = /^[a-z][a-z0-9-]*$/;
 const ENV_VAR = /^[A-Z][A-Z0-9_]*$/;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
-function validateConfig(raw: unknown): Required<OpenAICompatibleConfig> {
+function validateConfig(
+  raw: unknown,
+  hostPolicy?: OpenAICompatibleHostPolicy,
+): Required<OpenAICompatibleConfig> {
   if (raw === undefined) raw = {};
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     throw new TypeError("Invalid OpenAI-compatible LLM configuration");
@@ -63,11 +74,27 @@ function validateConfig(raw: unknown): Required<OpenAICompatibleConfig> {
     throw new TypeError(
       "OpenAI-compatible LLM baseUrl must be a clean HTTPS URL",
     );
+  if (
+    hostPolicy?.allowedBaseUrlOrigins &&
+    !hostPolicy.allowedBaseUrlOrigins.includes(parsedUrl.origin)
+  ) {
+    throw new TypeError(
+      "OpenAI-compatible LLM baseUrl origin is not permitted by host policy",
+    );
+  }
   const baseUrl = parsedUrl.href.replace(/\/+$/, "");
 
   const credentialEnvVar = input.credentialEnvVar ?? "OPENAI_API_KEY";
   if (typeof credentialEnvVar !== "string" || !ENV_VAR.test(credentialEnvVar))
     throw new TypeError("Invalid OpenAI-compatible LLM credentialEnvVar");
+  if (
+    hostPolicy?.allowedCredentialEnvVars &&
+    !hostPolicy.allowedCredentialEnvVars.includes(credentialEnvVar)
+  ) {
+    throw new TypeError(
+      "OpenAI-compatible LLM credentialEnvVar is not permitted by host policy",
+    );
+  }
 
   const maxQueries = input.maxQueries ?? 2;
   if (
@@ -211,7 +238,7 @@ export function createOpenAICompatibleQueryExpander(
   config: unknown = {},
   deps: OpenAICompatibleDependencies = {},
 ): QueryExpander {
-  const settings = validateConfig(config);
+  const settings = validateConfig(config, deps.hostPolicy);
   const endpoint = settings.baseUrl + "/chat/completions";
 
   return {

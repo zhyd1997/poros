@@ -6,6 +6,7 @@ export {
   type LlmCredentialResolver,
   type OpenAICompatibleConfig,
   type OpenAICompatibleDependencies,
+  type OpenAICompatibleHostPolicy,
 } from "./openai-compatible.js";
 
 /** Model IDs select deterministic fixture queries. The mock makes no upstream calls. */
