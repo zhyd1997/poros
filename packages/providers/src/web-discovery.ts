@@ -1,0 +1,1009 @@
+import type { FieldState, JobOpportunity } from "@workspace/core";
+import { z } from "zod";
+import { enrichOpportunityFromText } from "./extract.js";
+import {
+  applyDescriptionContent,
+  cleanText,
+  opportunity,
+  setFieldState,
+  type PorosEmploymentType,
+} from "./http.js";
+
+export const webSearchScopeSchema = z.enum([
+  "ats",
+  "career-sites",
+  "job-boards",
+  "community",
+  "open-source",
+  "web",
+  "custom",
+]);
+export type WebSearchScope = z.infer<typeof webSearchScopeSchema>;
+
+export const DEFAULT_WEB_SEARCH_SCOPES: readonly WebSearchScope[] = [
+  "ats",
+  "career-sites",
+  "job-boards",
+];
+
+export const domainPatternSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(
+    /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?:\/[a-z0-9._~/-]*)?$/,
+    "Invalid domain pattern",
+  );
+
+export const SCOPE_DOMAINS: Readonly<
+  Record<
+    Exclude<WebSearchScope, "career-sites" | "web" | "custom">,
+    readonly string[]
+  >
+> = {
+  ats: [
+    "boards.greenhouse.io",
+    "job-boards.greenhouse.io",
+    "boards.eu.greenhouse.io",
+    "job-boards.eu.greenhouse.io",
+    "jobs.lever.co",
+    "jobs.eu.lever.co",
+    "jobs.ashbyhq.com",
+    "myworkdayjobs.com",
+    "apply.workable.com",
+    "jobs.smartrecruiters.com",
+    "recruitee.com",
+    "teamtailor.com",
+  ],
+  "job-boards": [
+    "wellfound.com",
+    "workatastartup.com",
+    "ycombinator.com/companies",
+    "remoteok.com",
+    "weworkremotely.com",
+    "himalayas.app",
+    "remotive.com",
+  ],
+  community: ["news.ycombinator.com", "reddit.com", "v2ex.com", "eleduck.com"],
+  "open-source": [
+    "github.com",
+    "algora.io",
+    "polar.sh",
+    "issuehunt.io",
+    "gitcoin.co",
+  ],
+};
+
+const OPEN_WEB_SCOPES = new Set<WebSearchScope>(["web", "career-sites"]);
+
+const KNOWN_ATS_ROOT_HOSTS = [
+  "boards.greenhouse.io",
+  "job-boards.greenhouse.io",
+  "boards.eu.greenhouse.io",
+  "job-boards.eu.greenhouse.io",
+  "jobs.lever.co",
+  "jobs.eu.lever.co",
+  "jobs.ashbyhq.com",
+  "jobs.smartrecruiters.com",
+  "apply.workable.com",
+];
+
+const GREENHOUSE_HOSTS = new Set([
+  "boards.greenhouse.io",
+  "job-boards.greenhouse.io",
+  "boards.eu.greenhouse.io",
+  "job-boards.eu.greenhouse.io",
+]);
+const LEVER_HOSTS = new Set(["jobs.lever.co", "jobs.eu.lever.co"]);
+const JOB_BOARD_HOSTS = new Set([
+  "wellfound.com",
+  "www.wellfound.com",
+  "workatastartup.com",
+  "www.workatastartup.com",
+  "ycombinator.com",
+  "www.ycombinator.com",
+  "remoteok.com",
+  "www.remoteok.com",
+  "weworkremotely.com",
+  "www.weworkremotely.com",
+  "himalayas.app",
+  "www.himalayas.app",
+  "remotive.com",
+  "www.remotive.com",
+]);
+const BOUNTY_HOSTS = new Set([
+  "algora.io",
+  "console.algora.io",
+  "polar.sh",
+  "issuehunt.io",
+  "gitcoin.co",
+]);
+const COMMUNITY_HOSTS = new Set([
+  "news.ycombinator.com",
+  "reddit.com",
+  "www.reddit.com",
+  "old.reddit.com",
+  "v2ex.com",
+  "www.v2ex.com",
+  "eleduck.com",
+  "www.eleduck.com",
+]);
+
+const UUID_PATTERN = "[a-f\\d]{8}-(?:[a-f\\d]{4}-){3}[a-f\\d]{12}";
+const LEVER_POSTING_PATH = new RegExp(
+  `^/[\\w-]+/${UUID_PATTERN}(?:/apply)?/?$`,
+  "i",
+);
+const ASHBY_POSTING_PATH = new RegExp(
+  `^/[\\w-]+/${UUID_PATTERN}(?:/application)?/?$`,
+  "i",
+);
+
+export interface DiscoveryPlan {
+  scopes: WebSearchScope[];
+  includeDomains?: string[];
+  excludeDomains: string[];
+  explicitIncludeDomains: boolean;
+  includeUncertainCandidates: boolean;
+}
+
+/**
+ * Resolve search scopes and domain allowlist/blocklist with deterministic precedence:
+ * 1. Explicit `excludeDomains` always removes matching entries from `includeDomains`
+ *    and is enforced locally on returned results.
+ * 2. Explicit `includeDomains` overrides scope-derived domains (required when `"custom"`
+ *    is selected).
+ * 3. If no explicit `includeDomains` is given and any open-web scope (`"web"` or
+ *    `"career-sites"`) is active, upstream search runs without a hard `includeDomains`
+ *    allowlist so general web and career-site discovery are not restricted to ATS domains.
+ * 4. Otherwise, curated domains for the selected domain-backed scopes are unioned in a
+ *    single bounded list (no multi-request amplification).
+ */
+export function resolveDiscoveryPlan(input: {
+  scopes?: WebSearchScope[];
+  includeDomains?: string[];
+  excludeDomains?: string[];
+  includeUncertainCandidates?: boolean;
+}): DiscoveryPlan {
+  const scopes: WebSearchScope[] =
+    input.scopes && input.scopes.length > 0
+      ? [...new Set(input.scopes)]
+      : input.includeDomains && input.includeDomains.length > 0
+        ? ["custom"]
+        : [...DEFAULT_WEB_SEARCH_SCOPES];
+
+  const excludeDomains = [
+    ...new Set((input.excludeDomains ?? []).map((d) => d.toLowerCase())),
+  ];
+
+  const explicitInclude = input.includeDomains
+    ? [...new Set(input.includeDomains.map((d) => d.toLowerCase()))]
+    : undefined;
+
+  if (
+    scopes.includes("custom") &&
+    (!explicitInclude || explicitInclude.length === 0)
+  ) {
+    throw new TypeError("Scope 'custom' requires non-empty includeDomains");
+  }
+
+  let effectiveInclude: string[] | undefined;
+  if (explicitInclude && explicitInclude.length > 0) {
+    effectiveInclude = explicitInclude.filter(
+      (entry) =>
+        !excludeDomains.some((ex) => domainPatternMatchesEntry(entry, ex)),
+    );
+    if (effectiveInclude.length === 0) {
+      throw new TypeError(
+        "All includeDomains entries were excluded by excludeDomains",
+      );
+    }
+  } else if (!scopes.some((s) => OPEN_WEB_SCOPES.has(s))) {
+    const union: string[] = [];
+    for (const scope of scopes) {
+      if (
+        scope === "ats" ||
+        scope === "job-boards" ||
+        scope === "community" ||
+        scope === "open-source"
+      ) {
+        for (const domain of SCOPE_DOMAINS[scope]) {
+          if (
+            !union.includes(domain) &&
+            !excludeDomains.some((ex) => domainPatternMatchesEntry(domain, ex))
+          ) {
+            union.push(domain);
+          }
+        }
+      }
+    }
+    if (union.length > 0) effectiveInclude = union;
+  }
+
+  return {
+    scopes,
+    ...(effectiveInclude ? { includeDomains: effectiveInclude } : {}),
+    excludeDomains,
+    explicitIncludeDomains: Boolean(
+      explicitInclude && explicitInclude.length > 0,
+    ),
+    includeUncertainCandidates: input.includeUncertainCandidates ?? false,
+  };
+}
+
+function splitDomainPattern(pattern: string): {
+  host: string;
+  pathPrefix: string;
+} {
+  const cleaned = pattern
+    .toLowerCase()
+    .replace(/^\*\./, "")
+    .replace(/\/+$/, "");
+  const slash = cleaned.indexOf("/");
+  if (slash === -1) return { host: cleaned, pathPrefix: "" };
+  return {
+    host: cleaned.slice(0, slash),
+    pathPrefix: cleaned.slice(slash),
+  };
+}
+
+function hostMatches(hostname: string, targetHost: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === targetHost || lower.endsWith("." + targetHost);
+}
+
+function domainPatternMatchesEntry(entry: string, rule: string): boolean {
+  const e = splitDomainPattern(entry);
+  const r = splitDomainPattern(rule);
+  if (!hostMatches(e.host, r.host)) return false;
+  if (!r.pathPrefix) return true;
+  return (
+    e.pathPrefix === r.pathPrefix || e.pathPrefix.startsWith(r.pathPrefix + "/")
+  );
+}
+
+export function urlMatchesDomainRule(url: URL, rule: string): boolean {
+  const { host, pathPrefix } = splitDomainPattern(rule);
+  if (!hostMatches(url.hostname, host)) return false;
+  if (!pathPrefix) return true;
+  const pathname = url.pathname.replace(/\/+$/, "") || "/";
+  return pathname === pathPrefix || pathname.startsWith(pathPrefix + "/");
+}
+
+/**
+ * Guard against spoofed/lookalike ATS domains such as
+ * `job-boards.greenhouse.io.example.org` or `jobs.lever.co.evil.test`.
+ */
+export function isLookalikeAtsHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return KNOWN_ATS_ROOT_HOSTS.some(
+    (ats) => lower !== ats && lower.startsWith(ats + "."),
+  );
+}
+
+export function isUrlAllowedByPlan(url: URL, plan: DiscoveryPlan): boolean {
+  if (isLookalikeAtsHost(url.hostname)) return false;
+  if (plan.excludeDomains.some((rule) => urlMatchesDomainRule(url, rule)))
+    return false;
+  if (plan.includeDomains && plan.includeDomains.length > 0) {
+    return plan.includeDomains.some((rule) => urlMatchesDomainRule(url, rule));
+  }
+  return true;
+}
+
+export type CandidateKind =
+  | "job-posting"
+  | "recruitment-post"
+  | "freelance-opportunity"
+  | "paid-open-source"
+  | "bounty"
+  | "listing-page"
+  | "career-landing-page"
+  | "unrelated"
+  | "uncertain";
+
+export interface CandidateClassification {
+  kind: CandidateKind;
+  confidence: FieldState;
+  accepted: boolean;
+  signals: string[];
+  inferredEmploymentType?: PorosEmploymentType;
+  isAtsPosting: boolean;
+  originType:
+    | "ats"
+    | "career-site"
+    | "job-board"
+    | "community"
+    | "open-source"
+    | "web";
+}
+
+function isAtsHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    GREENHOUSE_HOSTS.has(lower) ||
+    LEVER_HOSTS.has(lower) ||
+    lower === "jobs.ashbyhq.com" ||
+    lower === "jobs.smartrecruiters.com" ||
+    lower === "apply.workable.com" ||
+    lower.endsWith(".myworkdayjobs.com") ||
+    lower.endsWith(".recruitee.com") ||
+    lower.endsWith(".teamtailor.com")
+  );
+}
+
+function isIndividualAtsPostingUrl(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  if (GREENHOUSE_HOSTS.has(host)) {
+    return (
+      /^\/[\w-]+\/jobs\/\d+$/i.test(path) ||
+      Boolean(url.searchParams.get("gh_jid"))
+    );
+  }
+  if (LEVER_HOSTS.has(host)) return LEVER_POSTING_PATH.test(path);
+  if (host === "jobs.ashbyhq.com") return ASHBY_POSTING_PATH.test(path);
+  if (host === "jobs.smartrecruiters.com")
+    return /^\/[\w-]+\/[^/]+$/i.test(path);
+  if (host.endsWith(".myworkdayjobs.com")) return /\/job\/[^/]+/i.test(path);
+  if (host === "apply.workable.com")
+    return /^\/[\w-]+\/j\/[a-z0-9]+$/i.test(path);
+  if (host.endsWith(".recruitee.com")) return /^\/o\/[^/]+$/i.test(path);
+  if (host.endsWith(".teamtailor.com")) return /^\/jobs\/[^/]+$/i.test(path);
+  return false;
+}
+
+const COMPENSATION_EVIDENCE =
+  /(?:(?:\$|€|£|¥|USD|EUR|GBP|USDC|USDT|ETH|RMB|CNY)\s*\d[\d,]*(?:\.\d+)?\s*k?|\d[\d,]*(?:\.\d+)?\s*(?:USD|EUR|GBP|USDC|USDT|元|人民币|k\/月|k-?\d+k)|\/bounty\s+\$?\d+)/i;
+const BOUNTY_KEYWORDS =
+  /\b(?:bounty|bounties|reward|algora|issuehunt|polar\.sh|gitcoin)\b|(?:悬赏|赏金)/i;
+const PAID_OSS_KEYWORDS =
+  /\b(?:paid\s+open[- ]?source|open[- ]?source\s+(?:grant|grants|fellowship|stipend)|funded\s+(?:open[- ]?source|contributor)|paid\s+contributor|stipend|grant\s+program)\b|(?:付费开源|开源资助|开源奖学金)/i;
+const HIRING_SIGNAL_EN =
+  /\b(?:we(?:'re|’re|\s+are)\s+hiring|is\s+hiring|now\s+hiring|who\s+is\s+hiring|\[hiring\]|hiring\s+(?:a|an|for|remote|full[- ]?time|senior|staff|lead|frontend|backend|fullstack|engineer|developer|designer)|apply\s+now|job\s+description|open\s+position)\b/i;
+const HIRING_SIGNAL_ZH =
+  /(?:招聘|诚聘|急招|内推|招人|求贤|岗位职责|任职要求|薪资|月薪|年薪|投递简历|远程全职|远程兼职)/;
+const FREELANCE_SIGNAL =
+  /\b(?:freelance|freelancer|contractor|contract\s+(?:work|gig|project|role)|gig|hourly\s+rate|fixed[- ]price)\b|(?:外包|兼职项目|自由职业|按小时计费|接单)/i;
+const ROLE_TITLE_SIGNAL =
+  /\b(?:engineer|developer|architect|designer|product\s+manager|scientist|analyst|sre|devops|programmer|researcher|cto|vp\s+engineering|tech\s+lead|frontend|backend|full[- ]?stack|mobile|ios|android|ml|ai)\b|(?:工程师|开发|架构师|设计师|产品经理|前端|后端|全栈|算法)/i;
+const FOR_HIRE_SEEKER_SIGNAL =
+  /\[for\s+hire\]|\b(?:looking\s+for\s+(?:a\s+job|work|roles)|available\s+for\s+hire|seeking\s+(?:a\s+)?(?:role|position))\b|(?:求职|找工作|自荐)/i;
+const CAREER_LANDING_TITLE =
+  /^(?:careers?(?:\s+(?:at|@|-|\|).*)?|jobs?(?:\s+(?:at|@|-|\|).*)?|all\s+(?:open\s+)?(?:jobs|roles|positions)|open\s+(?:roles|positions)|join\s+(?:our\s+)?team|work\s+(?:with|at)\s+us|hiring(?:\s+at\s+.*)?)$/i;
+const LISTING_AGGREGATION_TITLE =
+  /^(?:top\s+\d+.*\bjobs\b|\d[\d,]*\+?\s+.*\bjobs\b|remote\s+.*\bjobs\b|search\s+jobs|browse\s+jobs|latest\s+.*\bjobs\b|job\s+board)/i;
+const UNRELATED_ARTICLE_TITLE =
+  /\b(?:job\s+search\s+tips|how\s+to\s+(?:get\s+hired|prepare\s+for\s+interviews|write\s+a\s+resume)|interview\s+questions|salary\s+guide|career\s+advice|resume\s+template)\b/i;
+const FUNCTIONAL_JOB_ID_PARAMS = [
+  "gh_jid",
+  "jobId",
+  "job_id",
+  "jk",
+  "ashby_jid",
+  "req",
+  "requisitionId",
+  "vacancyId",
+  "postingId",
+];
+
+/**
+ * Deterministically classify a discovered web search result without an LLM.
+ */
+export function classifyCandidate(input: {
+  url: URL;
+  title: string;
+  text?: string | null;
+}): CandidateClassification {
+  const { url } = input;
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const title = cleanText(input.title);
+  const text = cleanText(input.text ?? "");
+  const combined = [title, text].filter(Boolean).join(" ");
+  const signals: string[] = [];
+
+  // 0. Reject spoofed/lookalike ATS domains immediately.
+  if (isLookalikeAtsHost(host)) {
+    return {
+      kind: "unrelated",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["lookalike-ats-host"],
+      isAtsPosting: false,
+      originType: "web",
+    };
+  }
+
+  // 1. Recognized ATS hosts.
+  if (isAtsHost(host)) {
+    if (isIndividualAtsPostingUrl(url)) {
+      signals.push("recognized-ats-posting-url");
+      return {
+        kind: "job-posting",
+        confidence: "confirmed",
+        accepted: true,
+        signals,
+        isAtsPosting: true,
+        originType: "ats",
+      };
+    }
+    return {
+      kind: "career-landing-page",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["ats-board-root-or-listing"],
+      isAtsPosting: false,
+      originType: "ats",
+    };
+  }
+
+  // 2. Dedicated bounty platforms.
+  if (BOUNTY_HOSTS.has(host)) {
+    const isDetailPath =
+      path !== "/" && path.split("/").filter(Boolean).length >= 2;
+    if (
+      isDetailPath &&
+      (COMPENSATION_EVIDENCE.test(combined) || BOUNTY_KEYWORDS.test(combined))
+    ) {
+      signals.push("bounty-platform-posting");
+      return {
+        kind: "bounty",
+        confidence: "confirmed",
+        accepted: true,
+        signals,
+        inferredEmploymentType: "paid-open-source",
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
+    return {
+      kind: isDetailPath ? "uncertain" : "listing-page",
+      confidence: "inferred",
+      accepted: false,
+      signals: ["bounty-platform-without-compensation-detail"],
+      isAtsPosting: false,
+      originType: "open-source",
+    };
+  }
+
+  // 3. GitHub Issues and Discussions — NEVER treat ordinary issues as paid opportunities
+  // without explicit compensation/grant/bounty evidence.
+  if (host === "github.com" || host === "www.github.com") {
+    const isIssueOrDiscussion =
+      /^\/[\w.-]+\/[\w.-]+\/(?:issues|discussions)\/\d+$/i.test(path);
+    if (!isIssueOrDiscussion) {
+      return {
+        kind: "unrelated",
+        confidence: "confirmed",
+        accepted: false,
+        signals: ["github-non-issue-page"],
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
+    const hasComp = COMPENSATION_EVIDENCE.test(combined);
+    const hasBounty = BOUNTY_KEYWORDS.test(combined);
+    const hasPaidOss = PAID_OSS_KEYWORDS.test(combined);
+    if (hasBounty && hasComp) {
+      signals.push("github-bounty-with-compensation");
+      return {
+        kind: "bounty",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        inferredEmploymentType: "paid-open-source",
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
+    if (hasPaidOss && hasComp) {
+      signals.push("github-paid-open-source-with-compensation");
+      return {
+        kind: "paid-open-source",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        inferredEmploymentType: "paid-open-source",
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
+    if (
+      (HIRING_SIGNAL_EN.test(combined) || HIRING_SIGNAL_ZH.test(combined)) &&
+      ROLE_TITLE_SIGNAL.test(combined) &&
+      hasComp
+    ) {
+      signals.push("github-hiring-discussion");
+      return {
+        kind: "recruitment-post",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
+    return {
+      kind: "unrelated",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["github-issue-without-compensation-evidence"],
+      isAtsPosting: false,
+      originType: "open-source",
+    };
+  }
+
+  // 4. Community recruitment platforms (Hacker News, Reddit, V2EX, Eleduck).
+  if (COMMUNITY_HOSTS.has(host)) {
+    if (FOR_HIRE_SEEKER_SIGNAL.test(title)) {
+      return {
+        kind: "unrelated",
+        confidence: "confirmed",
+        accepted: false,
+        signals: ["job-seeker-for-hire-post"],
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
+    const isCommunityPost =
+      (host === "news.ycombinator.com" &&
+        path === "/item" &&
+        /^\d+$/.test(url.searchParams.get("id") ?? "")) ||
+      (host.endsWith("reddit.com") &&
+        /^\/r\/[^/]+\/comments\/[^/]+/i.test(path)) ||
+      (host.endsWith("v2ex.com") && /^\/t\/\d+$/i.test(path)) ||
+      (host.endsWith("eleduck.com") && /^\/posts\/[^/]+$/i.test(path));
+
+    if (!isCommunityPost) {
+      return {
+        kind: "listing-page",
+        confidence: "confirmed",
+        accepted: false,
+        signals: ["community-index-page"],
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
+    const hasHiring =
+      HIRING_SIGNAL_EN.test(combined) || HIRING_SIGNAL_ZH.test(combined);
+    const hasRole = ROLE_TITLE_SIGNAL.test(combined);
+    const hasFreelance = FREELANCE_SIGNAL.test(combined);
+    const hasBounty =
+      BOUNTY_KEYWORDS.test(combined) && COMPENSATION_EVIDENCE.test(combined);
+
+    if (hasBounty) {
+      signals.push("community-bounty-post");
+      return {
+        kind: "bounty",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        inferredEmploymentType: "paid-open-source",
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
+    if (hasFreelance && (hasHiring || hasRole)) {
+      signals.push("community-freelance-post");
+      return {
+        kind: "freelance-opportunity",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        inferredEmploymentType: "freelance",
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
+    if (hasHiring && hasRole) {
+      signals.push("community-recruitment-post");
+      return {
+        kind: "recruitment-post",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
+    if (hasHiring) {
+      return {
+        kind: "uncertain",
+        confidence: "unknown",
+        accepted: false,
+        signals: ["community-hiring-without-specific-role"],
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
+    return {
+      kind: "unrelated",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["community-non-hiring-discussion"],
+      isAtsPosting: false,
+      originType: "community",
+    };
+  }
+
+  // 5. Public job boards & startup hiring platforms.
+  if (JOB_BOARD_HOSTS.has(host)) {
+    const isIndividualBoardPosting =
+      (host.endsWith("wellfound.com") && /^\/jobs\/\d+/i.test(path)) ||
+      (host.endsWith("workatastartup.com") && /^\/jobs\/\d+/i.test(path)) ||
+      (host.endsWith("ycombinator.com") &&
+        /^\/companies\/[^/]+\/jobs\/[^/]+$/i.test(path)) ||
+      (host.endsWith("remoteok.com") && /^\/remote-jobs\/[^/]+$/i.test(path)) ||
+      (host.endsWith("weworkremotely.com") &&
+        /^\/remote-jobs\/[^/]+$/i.test(path)) ||
+      (host.endsWith("himalayas.app") &&
+        /^\/companies\/[^/]+\/jobs\/[^/]+$/i.test(path)) ||
+      (host.endsWith("remotive.com") &&
+        /^\/remote-jobs\/[^/]+\/[^/]+$/i.test(path));
+
+    if (
+      isIndividualBoardPosting &&
+      !LISTING_AGGREGATION_TITLE.test(title) &&
+      !CAREER_LANDING_TITLE.test(title)
+    ) {
+      signals.push("job-board-posting-url");
+      return {
+        kind: "job-posting",
+        confidence: "confirmed",
+        accepted: true,
+        signals,
+        isAtsPosting: false,
+        originType: "job-board",
+      };
+    }
+    return {
+      kind: "listing-page",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["job-board-listing-or-directory"],
+      isAtsPosting: false,
+      originType: "job-board",
+    };
+  }
+
+  // 6. General web & independently hosted company career sites.
+  if (UNRELATED_ARTICLE_TITLE.test(title)) {
+    return {
+      kind: "unrelated",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["career-advice-or-blog-article"],
+      isAtsPosting: false,
+      originType: "web",
+    };
+  }
+
+  const hasJobIdParam = FUNCTIONAL_JOB_ID_PARAMS.some((k) =>
+    Boolean(url.searchParams.get(k)),
+  );
+  const isCareerLandingPath =
+    !hasJobIdParam &&
+    (path === "/" ||
+      /^\/(?:careers?|jobs?|openings?|positions?|vacancies|join(?:-us)?|work-with-us|hiring|team|about)$/i.test(
+        path,
+      ));
+  const isListingPath =
+    !hasJobIdParam &&
+    /^\/(?:search|list|all|categories?|tags?|remote-[a-z-]+-jobs)$/i.test(path);
+
+  if (
+    CAREER_LANDING_TITLE.test(title) ||
+    (isCareerLandingPath &&
+      !HIRING_SIGNAL_EN.test(title) &&
+      !HIRING_SIGNAL_ZH.test(title))
+  ) {
+    return {
+      kind: "career-landing-page",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["career-landing-page"],
+      isAtsPosting: false,
+      originType: "career-site",
+    };
+  }
+  if (LISTING_AGGREGATION_TITLE.test(title) || isListingPath) {
+    return {
+      kind: "listing-page",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["job-listing-or-aggregation-page"],
+      isAtsPosting: false,
+      originType: "web",
+    };
+  }
+
+  const isCareerHost = /^(?:careers|jobs|apply|talent|hiring)\./i.test(host);
+  const hasIndividualJobPath =
+    /\/(?:jobs?|careers?|positions?|postings?|openings?|requisitions?|vacancies|listing|roles?)\/[^/]+$/i.test(
+      path,
+    ) &&
+    !/\/(?:apply|search|list|all|openings|jobs|careers|index)$/i.test(path);
+  const hasRole = ROLE_TITLE_SIGNAL.test(combined);
+  const hasHiring =
+    HIRING_SIGNAL_EN.test(combined) || HIRING_SIGNAL_ZH.test(combined);
+  const hasComp = COMPENSATION_EVIDENCE.test(combined);
+
+  if (BOUNTY_KEYWORDS.test(combined) && hasComp) {
+    signals.push("web-bounty-with-compensation");
+    return {
+      kind: "bounty",
+      confidence: "inferred",
+      accepted: true,
+      signals,
+      inferredEmploymentType: "paid-open-source",
+      isAtsPosting: false,
+      originType: "open-source",
+    };
+  }
+  if (PAID_OSS_KEYWORDS.test(combined) && hasComp) {
+    signals.push("web-paid-open-source-with-compensation");
+    return {
+      kind: "paid-open-source",
+      confidence: "inferred",
+      accepted: true,
+      signals,
+      inferredEmploymentType: "paid-open-source",
+      isAtsPosting: false,
+      originType: "open-source",
+    };
+  }
+  if ((isCareerHost && path !== "/") || hasIndividualJobPath || hasJobIdParam) {
+    if (hasRole || hasHiring) {
+      signals.push("career-site-posting-url");
+      return {
+        kind: "job-posting",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        isAtsPosting: false,
+        originType: "career-site",
+      };
+    }
+    return {
+      kind: "uncertain",
+      confidence: "unknown",
+      accepted: false,
+      signals: ["career-url-weak-role-signal"],
+      isAtsPosting: false,
+      originType: "career-site",
+    };
+  }
+
+  if (FREELANCE_SIGNAL.test(combined) && hasRole && (hasHiring || hasComp)) {
+    signals.push("web-freelance-opportunity");
+    return {
+      kind: "freelance-opportunity",
+      confidence: "inferred",
+      accepted: true,
+      signals,
+      inferredEmploymentType: "freelance",
+      isAtsPosting: false,
+      originType: "web",
+    };
+  }
+
+  if (hasHiring && hasRole && !FOR_HIRE_SEEKER_SIGNAL.test(title)) {
+    signals.push("web-recruitment-post");
+    return {
+      kind: "recruitment-post",
+      confidence: "inferred",
+      accepted: true,
+      signals,
+      isAtsPosting: false,
+      originType: "web",
+    };
+  }
+
+  if ((hasRole && hasComp) || hasHiring) {
+    return {
+      kind: "uncertain",
+      confidence: "unknown",
+      accepted: false,
+      signals: ["weak-opportunity-signal"],
+      isAtsPosting: false,
+      originType: "web",
+    };
+  }
+
+  return {
+    kind: "unrelated",
+    confidence: "confirmed",
+    accepted: false,
+    signals: ["no-opportunity-evidence"],
+    isAtsPosting: false,
+    originType: "web",
+  };
+}
+
+export function candidateMatchesPlan(
+  classification: CandidateClassification,
+  plan: DiscoveryPlan,
+): boolean {
+  if (!classification.accepted) {
+    if (
+      classification.kind === "uncertain" &&
+      plan.includeUncertainCandidates
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (
+    plan.scopes.includes("web") ||
+    plan.scopes.includes("custom") ||
+    plan.explicitIncludeDomains
+  ) {
+    return true;
+  }
+  for (const scope of plan.scopes) {
+    if (scope === "ats" && classification.isAtsPosting) return true;
+    if (
+      scope === "career-sites" &&
+      (classification.originType === "career-site" ||
+        classification.kind === "job-posting" ||
+        classification.kind === "recruitment-post")
+    )
+      return true;
+    if (
+      scope === "job-boards" &&
+      (classification.originType === "job-board" ||
+        classification.kind === "job-posting")
+    )
+      return true;
+    if (
+      scope === "community" &&
+      (classification.originType === "community" ||
+        classification.kind === "recruitment-post" ||
+        classification.kind === "freelance-opportunity")
+    )
+      return true;
+    if (
+      scope === "open-source" &&
+      (classification.kind === "bounty" ||
+        classification.kind === "paid-open-source")
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
+ * Derive a deterministic provider-scoped posting identity from a validated URL
+ * without mutating the original URL or dropping functional ID parameters.
+ */
+export function deriveWebPostingId(url: URL): string {
+  const base = url.origin + (url.pathname.replace(/\/+$/, "") || "/");
+  const idParts: string[] = [];
+  for (const key of ["id", ...FUNCTIONAL_JOB_ID_PARAMS]) {
+    const val = url.searchParams.get(key);
+    if (val) idParts.push(`${key}=${val}`);
+  }
+  return idParts.length ? `${base}?${idParts.join("&")}` : base;
+}
+
+/**
+ * Normalize a classified web candidate into a Poros JobOpportunity and run
+ * conservative text-based extraction.
+ */
+export function buildWebOpportunity(input: {
+  provider: string;
+  url: URL;
+  title: string;
+  excerpt: string;
+  retrievedAt: string;
+  classification: CandidateClassification;
+  extraEvidence?: { field: string; excerpt: string; status?: FieldState }[];
+}): JobOpportunity {
+  const {
+    provider,
+    url,
+    title,
+    excerpt,
+    retrievedAt,
+    classification,
+    extraEvidence = [],
+  } = input;
+  const evidence: { field: string; excerpt: string; status?: FieldState }[] = [
+    ...extraEvidence,
+    {
+      field: "candidate_kind",
+      excerpt: classification.kind,
+      status: classification.confidence,
+    },
+  ];
+  const job = opportunity(title, {
+    provider,
+    postingId: deriveWebPostingId(url),
+    url: url.href,
+    retrievedAt,
+    evidence,
+  });
+  if (
+    classification.isAtsPosting ||
+    classification.originType === "job-board" ||
+    classification.originType === "career-site"
+  ) {
+    job.applicationUrl = url.href;
+  }
+  applyDescriptionContent(job, excerpt);
+  if (classification.inferredEmploymentType && job.employmentTypes === null) {
+    job.employmentTypes = [classification.inferredEmploymentType];
+    setFieldState(job, "employmentTypes", "inferred");
+    job.sources[0]!.evidence.push({
+      field: "employmentTypes",
+      excerpt: classification.signals.join(", ") || classification.kind,
+      status: "inferred",
+    });
+  }
+  enrichOpportunityFromText(job, { title: job.title, text: excerpt });
+  return job;
+}
+
+/**
+ * Shape query phrasing lightly for open-web scopes when no hard domain allowlist
+ * is applied, keeping the query concise and positive.
+ */
+export function shapeScopedQuery(
+  baseQuery: string,
+  plan: DiscoveryPlan,
+): string {
+  const trimmed = cleanText(baseQuery);
+  if (plan.includeDomains && plan.includeDomains.length > 0) return trimmed;
+  if (plan.scopes.includes("web")) return trimmed;
+  if (plan.scopes.length === 1 && plan.scopes[0] === "career-sites") {
+    return `${trimmed} job opening careers`;
+  }
+  if (plan.scopes.includes("open-source") && !plan.scopes.includes("ats")) {
+    return `${trimmed} paid open source bounty grant`;
+  }
+  return trimmed;
+}
+
+/**
+ * Construct a Firecrawl `/v2/search` query string using documented `site:` /
+ * `-site:` operators while strictly respecting Firecrawl's 500-character query cap.
+ */
+export function buildFirecrawlQuery(
+  baseQuery: string,
+  plan: DiscoveryPlan,
+  maxLength = 500,
+): string {
+  const shaped = shapeScopedQuery(baseQuery, plan).slice(0, maxLength);
+  const exclusions = plan.excludeDomains
+    .map((d) => `-site:${d.replace(/^\*\./, "")}`)
+    .filter((clause) => clause.length < 80);
+
+  let query = shaped;
+  if (plan.includeDomains && plan.includeDomains.length > 0) {
+    const clauses: string[] = [];
+    for (const domain of plan.includeDomains) {
+      const clause = `site:${domain.replace(/^\*\./, "")}`;
+      const candidate =
+        clauses.length === 0
+          ? `${shaped} (${clause})`
+          : `${shaped} (${[...clauses, clause].join(" OR ")})`;
+      if (candidate.length > maxLength - 20) break;
+      clauses.push(clause);
+    }
+    if (clauses.length === 1) {
+      const candidate = `${shaped} ${clauses[0]}`;
+      if (candidate.length <= maxLength) query = candidate;
+    } else if (clauses.length > 1) {
+      const candidate = `${shaped} (${clauses.join(" OR ")})`;
+      if (candidate.length <= maxLength) query = candidate;
+    }
+  }
+
+  for (const ex of exclusions) {
+    if (query.length + 1 + ex.length <= maxLength) {
+      query += " " + ex;
+    }
+  }
+  return query.slice(0, maxLength);
+}

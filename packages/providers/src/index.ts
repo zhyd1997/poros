@@ -1,6 +1,14 @@
 export { createMockProvider } from "./mock.js";
-export { createExaProvider, exaCapabilities } from "./exa.js";
-export { createFirecrawlProvider, firecrawlCapabilities } from "./firecrawl.js";
+export {
+  createExaProvider,
+  exaCapabilities,
+  type ExaProviderConfig,
+} from "./exa.js";
+export {
+  createFirecrawlProvider,
+  firecrawlCapabilities,
+  type FirecrawlProviderConfig,
+} from "./firecrawl.js";
 export {
   createGreenhouseProvider,
   greenhouseCapabilities,
@@ -25,9 +33,25 @@ export {
   findBuiltInProvider,
   type ProviderDescriptor,
 } from "./catalog.js";
-export { enrichOpportunityFromText } from "./extract.js";
+export {
+  DEFAULT_SKILL_DICTIONARY,
+  enrichOpportunityFromText,
+  type ExtractionInput,
+  type ExtractionOptions,
+  type SkillDictionaryEntry,
+} from "./extract.js";
+export {
+  classifyCandidate,
+  DEFAULT_WEB_SEARCH_SCOPES,
+  SCOPE_DOMAINS,
+  webSearchScopeSchema,
+  type CandidateClassification,
+  type CandidateKind,
+  type WebSearchScope,
+} from "./web-discovery.js";
 export {
   environmentCredentialResolver,
+  publicUrl,
   type CredentialResolver,
   type HttpDependencies,
   type ProviderRuntimeDependencies,

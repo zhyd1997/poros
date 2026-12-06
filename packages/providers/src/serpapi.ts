@@ -2,6 +2,7 @@ import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
 import { z } from "zod";
 import { enrichOpportunityFromText } from "./extract.js";
 import {
+  applyDescriptionContent,
   cleanText,
   containsSecret,
   fail,
@@ -202,7 +203,7 @@ export function createSerpApiProvider(
           setFieldState(job, "employmentTypes", "confirmed");
         }
         const desc = data.description ? cleanText(data.description) : "";
-        if (desc) job.excerpt = desc.slice(0, 2000) || null;
+        applyDescriptionContent(job, desc);
         enrichOpportunityFromText(job, {
           title,
           text: [desc, data.detected_extensions?.salary ?? ""].join(" "),

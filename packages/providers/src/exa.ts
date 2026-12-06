@@ -1,60 +1,129 @@
 import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
 import { z } from "zod";
-import { enrichOpportunityFromText } from "./extract.js";
 import {
   cleanText,
   containsSecret,
   fail,
   newPage,
-  opportunity,
   publicUrl,
   requestJson,
   resolveApiKey,
   type ProviderRuntimeDependencies,
 } from "./http.js";
+import {
+  buildWebOpportunity,
+  candidateMatchesPlan,
+  classifyCandidate,
+  domainPatternSchema,
+  isUrlAllowedByPlan,
+  resolveDiscoveryPlan,
+  shapeScopedQuery,
+  webSearchScopeSchema,
+} from "./web-discovery.js";
 
 export {
   environmentCredentialResolver,
   type CredentialResolver,
 } from "./http.js";
 
-const envelope = z.object({
+const isoTimestamp = z.iso.datetime({ offset: true });
+
+const exaConfigSchema = z
+  .strictObject({
+    scopes: z.array(webSearchScopeSchema).min(1).optional(),
+    includeDomains: z.array(domainPatternSchema).min(1).max(100).optional(),
+    excludeDomains: z.array(domainPatternSchema).min(1).max(100).optional(),
+    searchType: z.enum(["auto", "lite", "deep-lite", "deep"]).default("auto"),
+    maxResultsPerQuery: z.int().min(1).max(100).optional(),
+    contentMode: z.enum(["highlights", "text", "none"]).default("highlights"),
+    maxContentCharacters: z.int().min(400).max(20_000).optional(),
+    maxAgeHours: z.int().min(-1).max(8760).optional(),
+    startPublishedDate: isoTimestamp.optional(),
+    endPublishedDate: isoTimestamp.optional(),
+    userLocation: z
+      .string()
+      .regex(/^[A-Z]{2}$/)
+      .optional(),
+    includeUncertainCandidates: z.boolean().default(false),
+  })
+  .refine(
+    ({ startPublishedDate, endPublishedDate }) =>
+      !startPublishedDate ||
+      !endPublishedDate ||
+      Date.parse(startPublishedDate) <= Date.parse(endPublishedDate),
+    "Invalid Exa date range",
+  )
+  .refine(
+    ({ searchType, maxAgeHours }) =>
+      !(searchType === "lite" && maxAgeHours !== undefined),
+    "Exa lite search does not support maxAgeHours",
+  )
+  .refine(
+    ({ contentMode, maxContentCharacters, maxAgeHours }) =>
+      !(
+        contentMode === "none" &&
+        (maxContentCharacters !== undefined || maxAgeHours !== undefined)
+      ),
+    "Exa content options require highlights or text contentMode",
+  );
+
+export type ExaProviderConfig = z.input<typeof exaConfigSchema>;
+
+const envelopeSchema = z.object({
   results: z.array(z.unknown()),
   costDollars: z
     .object({ total: z.number().nonnegative().optional() })
     .nullish(),
 });
-const result = z.object({
-  title: z.string(),
+
+const resultSchema = z.object({
+  title: z.string().nullish(),
   url: z.string(),
   publishedDate: z.string().nullish(),
   highlights: z.array(z.string()).nullish(),
+  text: z.string().nullish(),
 });
-const greenhouseHosts = ["boards.greenhouse.io", "job-boards.greenhouse.io"];
-const domains = [...greenhouseHosts, "jobs.lever.co", "jobs.ashbyhq.com"];
 
 export const exaCapabilities: ProviderCapabilities = {
   pagination: false,
   filters: [],
 };
 
-function isPosting(url: URL) {
-  if (greenhouseHosts.includes(url.hostname))
-    return /^\/[\w-]+\/jobs\/\d+\/?$/.test(url.pathname);
-  return (
-    domains.includes(url.hostname) &&
-    /^\/[\w-]+\/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\/?$/i.test(
-      url.pathname,
-    )
-  );
+function buildContentsParam(config: z.infer<typeof exaConfigSchema>) {
+  if (config.contentMode === "none") return undefined;
+  const contents: Record<string, unknown> = {};
+  if (config.contentMode === "highlights") {
+    contents.highlights =
+      config.maxContentCharacters !== undefined
+        ? { maxCharacters: config.maxContentCharacters }
+        : true;
+  } else {
+    contents.text =
+      config.maxContentCharacters !== undefined
+        ? { maxCharacters: config.maxContentCharacters }
+        : true;
+  }
+  if (config.maxAgeHours !== undefined) {
+    contents.maxAgeHours = config.maxAgeHours;
+  }
+  return contents;
 }
 
 export function createExaProvider(
   config: unknown = {},
   deps: ProviderRuntimeDependencies = {},
 ): SearchProvider {
-  if (!z.strictObject({}).safeParse(config).success)
-    throw new TypeError("Invalid Exa configuration");
+  const parsedConfig = exaConfigSchema.safeParse(config);
+  if (!parsedConfig.success) throw new TypeError("Invalid Exa configuration");
+  const cfg = parsedConfig.data;
+  const plan = resolveDiscoveryPlan({
+    scopes: cfg.scopes,
+    includeDomains: cfg.includeDomains,
+    excludeDomains: cfg.excludeDomains,
+    includeUncertainCandidates: cfg.includeUncertainCandidates,
+  });
+  const contentsParam = buildContentsParam(cfg);
+
   return {
     id: "exa",
     capabilities: structuredClone(exaCapabilities),
@@ -69,26 +138,51 @@ export function createExaProvider(
       if (ctx.signal.aborted) return fail(page, "exa", "cancelled");
       const key = await resolveApiKey(deps, ["EXA_API_KEY"]);
       if (!key) return fail(page, "exa", "unauthorized");
+
+      // 1. Discovery request (strictly one bounded upstream request per searchPage).
+      const numResults = Math.min(
+        ctx.limit,
+        cfg.maxResultsPerQuery ?? 100,
+        100,
+      );
+      const body: Record<string, unknown> = {
+        query: shapeScopedQuery(query.text, plan),
+        type: cfg.searchType,
+        numResults,
+      };
+      if (plan.includeDomains && plan.includeDomains.length > 0) {
+        body.includeDomains = plan.includeDomains;
+      }
+      if (plan.excludeDomains.length > 0) {
+        body.excludeDomains = plan.excludeDomains;
+      }
+      if (cfg.startPublishedDate) {
+        body.startPublishedDate = cfg.startPublishedDate;
+      }
+      if (cfg.endPublishedDate) {
+        body.endPublishedDate = cfg.endPublishedDate;
+      }
+      if (cfg.userLocation) {
+        body.userLocation = cfg.userLocation;
+      }
+      if (contentsParam) {
+        body.contents = contentsParam;
+      }
+
       const payload = await requestJson(
         "exa",
         "https://api.exa.ai/search",
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-api-key": key },
-          body: JSON.stringify({
-            query: query.text,
-            type: "auto",
-            numResults: Math.min(ctx.limit, 100),
-            includeDomains: domains,
-            contents: { highlights: true },
-          }),
+          body: JSON.stringify(body),
         },
         ctx,
         deps,
         page,
       );
       if (page.errors.length) return page;
-      const parsed = envelope.safeParse(payload);
+      const parsed = envelopeSchema.safeParse(payload);
       if (!parsed.success) return fail(page, "exa", "invalid-response");
       if (parsed.data.costDollars?.total !== undefined)
         page.usage.estimatedCost = {
@@ -96,18 +190,40 @@ export function createExaProvider(
           amount: parsed.data.costDollars.total,
           currency: "USD",
         };
+
       const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
       for (const raw of parsed.data.results) {
-        const item = result.safeParse(raw);
+        const item = resultSchema.safeParse(raw);
         if (!item.success) {
           fail(page, "exa", "invalid-response");
           continue;
         }
-        const { url: rawUrl, title, highlights, publishedDate } = item.data;
+        const {
+          url: rawUrl,
+          title: rawTitle,
+          highlights,
+          text,
+          publishedDate,
+        } = item.data;
         const url = publicUrl(rawUrl);
-        if (!url || !isPosting(url)) continue;
+        if (!url || !isUrlAllowedByPlan(url, plan)) continue;
+
+        const title = cleanText(rawTitle ?? "");
+        const excerpt = cleanText(
+          highlights?.length ? highlights.join(" ") : (text ?? ""),
+        );
+        if (!title) {
+          fail(page, "exa", "invalid-response");
+          continue;
+        }
+
+        // 2. Deterministic candidate classification (no LLM required).
+        const classification = classifyCandidate({ url, title, text: excerpt });
+        if (!candidateMatchesPlan(classification, plan)) continue;
+
+        // 3 & 4. Content normalization and conservative opportunity extraction.
         // Preserve page published/indexed date only as source evidence, never as confirmed job publishedAt.
-        const evidence =
+        const extraEvidence =
           publishedDate && cleanText(publishedDate)
             ? [
                 {
@@ -117,18 +233,16 @@ export function createExaProvider(
                 },
               ]
             : [];
-        const job = opportunity(cleanText(title), {
+        const job = buildWebOpportunity({
           provider: "exa",
-          // The accepted ATS path contains a posting ID independent of tracking parameters.
-          postingId: url.origin + url.pathname.replace(/\/$/, ""),
-          url: url.href,
+          url,
+          title,
+          excerpt,
           retrievedAt,
-          evidence,
+          classification,
+          extraEvidence,
         });
-        job.excerpt =
-          cleanText((highlights ?? []).join(" ")).slice(0, 2000) || null;
-        enrichOpportunityFromText(job, { title: job.title, text: job.excerpt });
-        if (!job.title || containsSecret(job, key)) {
+        if (containsSecret(job, key)) {
           fail(page, "exa", "invalid-response");
           continue;
         }

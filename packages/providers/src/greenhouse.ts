@@ -2,6 +2,8 @@ import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
 import { z } from "zod";
 import { enrichOpportunityFromText } from "./extract.js";
 import {
+  applyDescriptionContent,
+  applyNormalizedPublishedAt,
   cleanText,
   fail,
   newPage,
@@ -113,7 +115,7 @@ export function createGreenhouseProvider(
           retrievedAt,
           evidence,
         });
-        job.excerpt = content.slice(0, 2000) || null;
+        applyDescriptionContent(job, content);
         if (data.company_name && cleanText(data.company_name)) {
           job.company = cleanText(data.company_name);
           setFieldState(job, "company", "confirmed");
@@ -127,8 +129,7 @@ export function createGreenhouseProvider(
           setFieldState(job, "language", "confirmed");
         }
         if (data.first_published) {
-          job.publishedAt = data.first_published;
-          setFieldState(job, "publishedAt", "confirmed");
+          applyNormalizedPublishedAt(job, data.first_published, "confirmed");
           job.sources[0]!.evidence.push({
             field: "publishedAt",
             excerpt: data.first_published,

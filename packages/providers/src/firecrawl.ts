@@ -1,40 +1,48 @@
 import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
 import { z } from "zod";
-import { enrichOpportunityFromText } from "./extract.js";
 import {
   cleanText,
   containsSecret,
   fail,
   newPage,
-  opportunity,
   publicUrl,
   requestJson,
   resolveApiKey,
   type ProviderRuntimeDependencies,
 } from "./http.js";
+import {
+  buildFirecrawlQuery,
+  buildWebOpportunity,
+  candidateMatchesPlan,
+  classifyCandidate,
+  domainPatternSchema,
+  isUrlAllowedByPlan,
+  resolveDiscoveryPlan,
+  webSearchScopeSchema,
+} from "./web-discovery.js";
 
-const defaultGreenhouseHosts = [
-  "boards.greenhouse.io",
-  "job-boards.greenhouse.io",
-];
-const defaultDomains = [
-  ...defaultGreenhouseHosts,
-  "jobs.lever.co",
-  "jobs.ashbyhq.com",
-];
-
-const configSchema = z.strictObject({
-  includeDomains: z
-    .array(z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i))
-    .min(1)
-    .max(20)
+const firecrawlConfigSchema = z.strictObject({
+  scopes: z.array(webSearchScopeSchema).min(1).optional(),
+  includeDomains: z.array(domainPatternSchema).min(1).max(20).optional(),
+  excludeDomains: z.array(domainPatternSchema).min(1).max(20).optional(),
+  maxResultsPerQuery: z.int().min(1).max(100).optional(),
+  contentMode: z.enum(["snippet", "markdown"]).default("snippet"),
+  tbs: z
+    .string()
+    .regex(
+      /^(?:qdr:[hdwmy]|sbd:1,qdr:[hdwmy]|cdr:1,cd_min:[0-9/]+,cd_max:[0-9/]+)$/,
+    )
     .optional(),
   country: z
     .string()
     .regex(/^[A-Z]{2}$/)
     .optional(),
   location: z.string().trim().min(1).max(128).optional(),
+  ignoreInvalidURLs: z.boolean().optional(),
+  includeUncertainCandidates: z.boolean().default(false),
 });
+
+export type FirecrawlProviderConfig = z.input<typeof firecrawlConfigSchema>;
 
 const envelopeSchema = z.object({
   success: z.boolean(),
@@ -59,17 +67,6 @@ const rowSchema = z.object({
     .nullish(),
 });
 
-function isDefaultAtsPosting(url: URL) {
-  if (defaultGreenhouseHosts.includes(url.hostname))
-    return /^\/[\w-]+\/jobs\/\d+\/?$/.test(url.pathname);
-  return (
-    defaultDomains.includes(url.hostname) &&
-    /^\/[\w-]+\/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\/?$/i.test(
-      url.pathname,
-    )
-  );
-}
-
 export const firecrawlCapabilities: ProviderCapabilities = {
   pagination: false,
   filters: [],
@@ -79,12 +76,16 @@ export function createFirecrawlProvider(
   config: unknown = {},
   deps: ProviderRuntimeDependencies = {},
 ): SearchProvider {
-  const parsedConfig = configSchema.safeParse(config);
+  const parsedConfig = firecrawlConfigSchema.safeParse(config);
   if (!parsedConfig.success)
     throw new TypeError("Invalid Firecrawl configuration");
-  const { includeDomains, country, location } = parsedConfig.data;
-  const domains = includeDomains ?? defaultDomains;
-  const restrictToAtsPaths = includeDomains === undefined;
+  const cfg = parsedConfig.data;
+  const plan = resolveDiscoveryPlan({
+    scopes: cfg.scopes,
+    includeDomains: cfg.includeDomains,
+    excludeDomains: cfg.excludeDomains,
+    includeUncertainCandidates: cfg.includeUncertainCandidates,
+  });
 
   return {
     id: "firecrawl",
@@ -102,15 +103,26 @@ export function createFirecrawlProvider(
       const key = await resolveApiKey(deps, ["FIRECRAWL_API_KEY"]);
       if (!key) return fail(page, "firecrawl", "unauthorized");
 
+      // Firecrawl /v2/search uses documented query operators (`site:`, `-site:`),
+      // `limit`, `sources`, optional `tbs`/`country`/`location`, and `scrapeOptions`.
+      const limit = Math.min(ctx.limit, cfg.maxResultsPerQuery ?? 100, 100);
       const body: Record<string, unknown> = {
-        query: query.text.slice(0, 500),
-        limit: Math.min(ctx.limit, 100),
+        query: buildFirecrawlQuery(query.text, plan, 500),
+        limit,
         sources: [{ type: "web" }],
-        includeDomains: domains,
-        highlights: true,
       };
-      if (country) body.country = country;
-      if (location) body.location = location;
+      if (cfg.tbs) body.tbs = cfg.tbs;
+      if (cfg.country) body.country = cfg.country;
+      if (cfg.location) body.location = cfg.location;
+      if (cfg.ignoreInvalidURLs !== undefined) {
+        body.ignoreInvalidURLs = cfg.ignoreInvalidURLs;
+      }
+      if (cfg.contentMode === "markdown") {
+        body.scrapeOptions = {
+          formats: ["markdown"],
+          onlyMainContent: true,
+        };
+      }
 
       const payload = await requestJson(
         "firecrawl",
@@ -141,25 +153,32 @@ export function createFirecrawlProvider(
         }
         const data = item.data;
         const url = publicUrl(data.url);
-        if (!url) continue;
-        if (restrictToAtsPaths && !isDefaultAtsPosting(url)) continue;
+        if (!url || !isUrlAllowedByPlan(url, plan)) continue;
+
         const title = cleanText(data.title ?? data.metadata?.title ?? "");
         if (!title) {
           fail(page, "firecrawl", "invalid-response");
           continue;
         }
         const excerptText = cleanText(
-          data.description ?? data.metadata?.description ?? data.markdown ?? "",
+          data.markdown ?? data.description ?? data.metadata?.description ?? "",
         );
-        const job = opportunity(title, {
-          provider: "firecrawl",
-          postingId: url.origin + url.pathname.replace(/\/$/, ""),
-          url: url.href,
-          retrievedAt,
-          evidence: [],
+
+        const classification = classifyCandidate({
+          url,
+          title,
+          text: excerptText,
         });
-        job.excerpt = excerptText.slice(0, 2000) || null;
-        enrichOpportunityFromText(job, { title, text: excerptText });
+        if (!candidateMatchesPlan(classification, plan)) continue;
+
+        const job = buildWebOpportunity({
+          provider: "firecrawl",
+          url,
+          title,
+          excerpt: excerptText,
+          retrievedAt,
+          classification,
+        });
         if (containsSecret(job, key)) {
           fail(page, "firecrawl", "invalid-response");
           continue;
