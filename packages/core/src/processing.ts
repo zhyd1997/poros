@@ -331,12 +331,18 @@ function collectObservations<K extends keyof JobOpportunity>(
 
 function recordSortKey(record: JobOpportunity): string {
   const s = record.sources[0];
+  const evidenceKey = s?.evidence?.length
+    ? [...s.evidence]
+        .map((e) => JSON.stringify([e.field, e.excerpt, e.status ?? ""]))
+        .sort()
+    : [];
   return JSON.stringify([
     s?.provider ?? "",
     s?.postingId ?? "",
     s?.url ?? "",
     s?.retrievedAt ?? "",
     record.title,
+    evidenceKey,
   ]);
 }
 
