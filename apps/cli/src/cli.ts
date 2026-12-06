@@ -7,17 +7,25 @@ import {
   type SearchFilters,
   type SearchResult,
 } from "@workspace/core";
+import { GatewayClientError } from "@workspace/gateway-client";
+import { redactSecretText } from "@workspace/gateway-contracts";
 import { help, parse, sinceDate } from "./args.js";
-import { assemble, InputError, loadConfig, selection } from "./config.js";
+import {
+  assemble,
+  InputError,
+  loadConfig,
+  resolveExecutionConfig,
+  selection,
+} from "./config.js";
 
 const cliVersion = (() => {
   try {
     const pkg = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "0.1.3";
+    return pkg.version ?? "0.2.0";
   } catch {
-    return "0.1.3";
+    return "0.2.0";
   }
 })();
 
@@ -122,6 +130,9 @@ async function main(argv: string[]) {
   const interrupt = new AbortController();
   const cancel = () => interrupt.abort();
   process.on("SIGINT", cancel);
+  const redactList = process.env.POROS_GATEWAY_TOKEN
+    ? [process.env.POROS_GATEWAY_TOKEN]
+    : [];
   try {
     const { command, values, ...args } = parse(argv);
     json = values.format === "json";
@@ -133,9 +144,55 @@ async function main(argv: string[]) {
       emit({ schemaVersion: 1, version: cliVersion }, "poros " + cliVersion);
       return 0;
     }
+    const executionConfig = resolveExecutionConfig(
+      values["execution-mode"],
+      process.env,
+    );
     const config = await loadConfig(values.config, command === "validate");
-    const { registry, catalog, expanders } = assemble(config);
+    const { registry, catalog, expanders, gatewayClient } = assemble(
+      config,
+      executionConfig,
+    );
     if (command === "list") {
+      if (executionConfig.mode === "gateway" && gatewayClient) {
+        const capabilities = await gatewayClient.capabilities(interrupt.signal);
+        const gatewayProviders = capabilities.providers.map((p) => {
+          const settings = config.providers?.[p.id];
+          return {
+            id: p.id,
+            category: p.category,
+            enabled: settings?.enabled ?? false,
+            configured: settings !== undefined,
+            ready: p.available,
+            requiresConfig: p.requiresConfig,
+            credentials: "gateway-managed" as const,
+            operations: p.operations,
+            capabilities: p.capabilities ?? { pagination: false, filters: [] },
+            fixture: p.fixture,
+            available: p.available,
+            ...(p.unavailableReason
+              ? { unavailableReason: p.unavailableReason }
+              : {}),
+            quotaUnits: p.quotaUnits,
+          };
+        });
+        emit(
+          {
+            schemaVersion: 1,
+            executionMode: "gateway",
+            principalId: capabilities.principalId,
+            providers: gatewayProviders,
+            limits: capabilities.limits,
+          },
+          gatewayProviders
+            .map(
+              (p) =>
+                `${p.id}${p.fixture ? " (fixture)" : ""} [${p.category}] · gateway · ${p.available ? "available" : "unavailable"} · ops ${p.operations.join(", ")} · pagination ${p.capabilities.pagination ? "yes" : "no"} · filters ${p.capabilities.filters.join(", ") || "none"}`,
+            )
+            .join("\n"),
+        );
+        return 0;
+      }
       emit(
         { schemaVersion: 1, providers: catalog },
         catalog
@@ -148,17 +205,22 @@ async function main(argv: string[]) {
       return 0;
     }
     if (command === "validate") {
-      emit({ schemaVersion: 1, valid: true }, "Configuration is valid.");
+      emit(
+        { schemaVersion: 1, valid: true, executionMode: executionConfig.mode },
+        `Configuration is valid (${executionConfig.mode} mode).`,
+      );
       return 0;
     }
     const providers = selection(values.providers, catalog);
-    for (const id of providers) {
-      const entry = catalog.find((p) => p.id === id);
-      if (entry && entry.credentials === "missing")
-        console.error(
-          entry.setupHint ??
-            `${id} requires credentials in the runtime environment.`,
-        );
+    if (executionConfig.mode === "direct") {
+      for (const id of providers) {
+        const entry = catalog.find((p) => p.id === id);
+        if (entry && entry.credentials === "missing")
+          console.error(
+            entry.setupHint ??
+              `${id} requires credentials in the runtime environment.`,
+          );
+      }
     }
     const filters: SearchFilters = { ...config.request?.filters };
     if (values["include-unknown"] && values["confirmed-only"]) {
@@ -249,7 +311,12 @@ async function main(argv: string[]) {
           : 4;
   } catch (error) {
     const invalid = error instanceof InputError;
-    const message = invalid ? error.message : "Search execution failed.";
+    const rawMessage = invalid
+      ? error.message
+      : error instanceof GatewayClientError
+        ? `Gateway error (${error.code}): ${error.message}`
+        : "Search execution failed.";
+    const message = redactSecretText(rawMessage, redactList);
     console.error(message);
     if (json)
       emit(
