@@ -5,36 +5,46 @@ import {
   executionPolicySchema,
   llmSelectionSchema,
   searchRequestSchema,
+  type QueryExpander,
 } from "@workspace/core";
 import {
-  createMockProvider,
-  createGreenhouseProvider,
-  createExaProvider,
+  builtInProviders,
   environmentCredentialResolver,
-  greenhouseCapabilities,
+  findBuiltInProvider,
 } from "@workspace/providers";
-import { createMockQueryExpander } from "@workspace/llm";
+import {
+  createMockQueryExpander,
+  createOpenAICompatibleQueryExpander,
+  environmentLlmCredentialResolver,
+} from "@workspace/llm";
 
 export class InputError extends Error {}
-const providerIds = ["exa", "greenhouse", "mock"] as const;
-const providerId = z.enum(providerIds);
-export type ProviderId = z.infer<typeof providerId>;
+
 const entry = z.strictObject({
   enabled: z.boolean().default(false),
   options: z.record(z.string(), z.unknown()).optional(),
 });
+
+const mockLlmSchema = llmSelectionSchema.extend({
+  provider: z.literal("mock"),
+  queries: z.array(z.string().trim().min(1).max(512)).max(2),
+});
+
+const openAiLlmSchema = llmSelectionSchema.extend({
+  provider: z.literal("openai-compatible"),
+  options: z.record(z.string(), z.unknown()).optional(),
+});
+
 const schema = z.strictObject({
   schemaVersion: z.literal(1),
   request: searchRequestSchema.partial().optional(),
   execution: executionPolicySchema.optional(),
-  providers: z.partialRecord(providerId, entry).optional(),
-  llm: llmSelectionSchema
-    .extend({
-      provider: z.literal("mock"),
-      queries: z.array(z.string().trim().min(1).max(512)).max(2),
-    })
+  providers: z.record(z.string(), entry).optional(),
+  llm: z
+    .discriminatedUnion("provider", [mockLlmSchema, openAiLlmSchema])
     .optional(),
 });
+
 export async function loadConfig(path: string | undefined, required: boolean) {
   let data: unknown = { schemaVersion: 1 };
   let contents: string | undefined;
@@ -70,78 +80,116 @@ export async function loadConfig(path: string | undefined, required: boolean) {
         ". See docs/cli.md for the version 1 format.",
     );
   }
+  for (const id of Object.keys(parsed.data.providers ?? {})) {
+    if (!findBuiltInProvider(id))
+      throw new InputError("Unknown provider in providers: " + id + ".");
+  }
   for (const id of Object.keys(parsed.data.execution?.providerBudgets ?? {})) {
-    if (!providerId.safeParse(id).success)
+    if (!findBuiltInProvider(id))
       throw new InputError("Unknown provider in execution.providerBudgets.");
   }
   return parsed.data;
 }
+
 export function assemble(config: Awaited<ReturnType<typeof loadConfig>>) {
   const registry = new ProviderRegistry();
-  const catalog = providerIds.map((id) => {
-    const settings = config.providers?.[id];
+  const deps = {
+    resolveCredential: environmentCredentialResolver(process.env),
+  };
+  const catalog = builtInProviders.map((descriptor) => {
+    const settings = config.providers?.[descriptor.id];
+    const shouldBuild =
+      !descriptor.requiresConfig ||
+      Boolean(settings?.enabled || settings?.options);
     let adapter;
-    try {
-      if (id === "exa")
-        adapter = createExaProvider(settings?.options, {
-          resolveCredential: environmentCredentialResolver(process.env),
-        });
-      if (id === "mock") adapter = createMockProvider(settings?.options);
-      if (id === "greenhouse" && (settings?.enabled || settings?.options))
-        adapter = createGreenhouseProvider(settings?.options);
-    } catch {
-      throw new InputError(
-        id === "greenhouse"
-          ? "Configure greenhouse.options.boards with public board tokens."
-          : "Invalid options for " + id + ".",
-      );
+    if (shouldBuild) {
+      try {
+        adapter = descriptor.create(settings?.options, deps);
+      } catch {
+        throw new InputError(
+          descriptor.requiresConfig && descriptor.setupHint
+            ? descriptor.setupHint
+            : "Invalid options for " + descriptor.id + ".",
+        );
+      }
     }
     if (adapter) registry.register(adapter);
+    const sandboxNoKey =
+      descriptor.id === "jobspipe" && settings?.options?.sandbox === true;
+    const needsCredentials =
+      descriptor.credentialEnvVars.length > 0 && !sandboxNoKey;
+    const hasCredentials =
+      !needsCredentials ||
+      descriptor.credentialEnvVars.some((name) => Boolean(process.env[name]));
     return {
-      id,
+      id: descriptor.id,
+      category: descriptor.category,
       enabled: settings?.enabled ?? false,
       configured: settings !== undefined,
-      ready: !!adapter && (id !== "exa" || !!process.env.EXA_API_KEY),
-      credentials:
-        id === "exa"
-          ? process.env.EXA_API_KEY
-            ? "present"
-            : "missing"
-          : "not-required",
-      capabilities: adapter?.capabilities ?? greenhouseCapabilities,
-      fixture: id === "mock",
+      ready: Boolean(adapter) && hasCredentials,
+      requiresConfig: descriptor.requiresConfig,
+      credentials: !needsCredentials
+        ? ("not-required" as const)
+        : hasCredentials
+          ? ("present" as const)
+          : ("missing" as const),
+      capabilities: adapter?.capabilities ?? descriptor.capabilities,
+      fixture: descriptor.fixture ?? false,
+      ...(descriptor.setupHint ? { setupHint: descriptor.setupHint } : {}),
     };
   });
-  const expanders = config.llm
-    ? [createMockQueryExpander({ [config.llm.model]: config.llm.queries })]
-    : [];
+
+  const expanders: QueryExpander[] = [];
+  if (config.llm) {
+    if (config.llm.provider === "mock") {
+      expanders.push(
+        createMockQueryExpander({ [config.llm.model]: config.llm.queries }),
+      );
+    } else {
+      try {
+        expanders.push(
+          createOpenAICompatibleQueryExpander(config.llm.options, {
+            resolveCredential: environmentLlmCredentialResolver(process.env),
+          }),
+        );
+      } catch {
+        throw new InputError("Invalid options in llm.");
+      }
+    }
+  }
   return { registry, catalog, expanders };
 }
+
 export function selection(
   value: string | undefined,
   catalog: ReturnType<typeof assemble>["catalog"],
-): ProviderId[] {
+): string[] {
+  const knownIds = catalog.map((p) => p.id);
   const ids =
     value === undefined
       ? catalog.filter((p) => p.enabled).map((p) => p.id)
-      : value.split(",").map((id) => {
-          const parsed = providerId.safeParse(id.trim());
-          if (!parsed.success)
+      : value.split(",").map((raw) => {
+          const id = raw.trim();
+          if (!knownIds.includes(id))
             throw new InputError(
-              "Choose providers from exa, greenhouse, and mock.",
+              "Unknown provider '" +
+                id +
+                "'. Choose from: " +
+                knownIds.join(", ") +
+                ".",
             );
-          return parsed.data;
+          return id;
         });
   if (!ids.length)
     throw new InputError(
       "Enable a provider in poros.json or use --providers mock for an offline search.",
     );
-  if (
-    ids.includes("greenhouse") &&
-    !catalog.find((p) => p.id === "greenhouse")?.ready
-  )
-    throw new InputError(
-      "Configure greenhouse.options.boards before selecting greenhouse.",
-    );
+  for (const id of ids) {
+    const entry = catalog.find((p) => p.id === id);
+    if (entry?.requiresConfig && !entry.ready)
+      throw new InputError(
+        entry.setupHint ?? "Configure " + id + " before selecting it.",
+      );
+  }
   return [...new Set(ids)];
 }
