@@ -110,7 +110,11 @@ export const jobOpportunitySchema = z
           : field === "geoRestrictions"
             ? hasKnownValue(value) ||
               hasMeaningfulGeoEligibility(job.geoEligibility)
-            : hasKnownValue(value);
+            : field === "publishedAt"
+              ? hasKnownValue(value) ||
+                (job.publishedWindow !== undefined &&
+                  job.publishedWindow.precision !== "unknown")
+              : hasKnownValue(value);
       if ((state === "confirmed" || state === "inferred") && !known) {
         ctx.addIssue({
           code: "custom",

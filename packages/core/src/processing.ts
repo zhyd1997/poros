@@ -27,10 +27,9 @@ import {
   tokenizeSearchQuery,
 } from "./keywords.js";
 import {
-  createDateOnlyPublicationWindow,
-  createExactPublicationWindow,
   evaluatePublicationWindow,
   publicationRecencyScore,
+  reconcilePublicationTemporal,
   resolveJobPublicationWindow,
 } from "./temporal.js";
 
@@ -417,48 +416,6 @@ function reconcileSalaries(salaries: Salary[]): Salary | null {
   return { min, max, currency, period };
 }
 
-function isDateOnlyTimestamp(iso: string, record: JobOpportunity): boolean {
-  if (!/T00:00:00(?:\.000)?Z$/.test(iso)) return false;
-  const datePart = iso.slice(0, 10);
-  return (
-    record.sources.some((s) =>
-      s.evidence.some(
-        (e) => e.field === "publishedAt" && e.excerpt.trim() === datePart,
-      ),
-    ) || iso.endsWith("T00:00:00Z")
-  );
-}
-
-function reconcilePublishedAt(
-  observations: Observation<string>[],
-): string | null {
-  const uniqueInstants = new Set(observations.map((o) => Date.parse(o.value)));
-  if (uniqueInstants.size === 1) {
-    // Prefer confirmed, then lexicographically canonical ISO string.
-    const sorted = [...observations].sort(
-      (a, b) =>
-        (a.state === b.state ? 0 : a.state === "confirmed" ? -1 : 1) ||
-        compare(a.value, b.value),
-    );
-    return sorted[0]!.value;
-  }
-  // Check if all timestamps refer to the same UTC calendar date and all differences
-  // are between date-only (00:00:00Z) and a single full-precision timestamp on that date.
-  const dates = new Set(
-    observations.map((o) =>
-      new Date(Date.parse(o.value)).toISOString().slice(0, 10),
-    ),
-  );
-  if (dates.size !== 1) return null;
-  const precise = observations.filter(
-    (o) => !isDateOnlyTimestamp(o.value, o.record),
-  );
-  if (precise.length === 0) return observations[0]!.value;
-  const preciseInstants = new Set(precise.map((o) => Date.parse(o.value)));
-  if (preciseInstants.size === 1) return precise[0]!.value;
-  return null;
-}
-
 function valueSignature(value: unknown): string {
   if (Array.isArray(value)) {
     return JSON.stringify(
@@ -710,8 +667,24 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
     return sorted[0]!.value;
   });
 
-  // PublishedAt: preserve temporal precision across same-day date-only vs ISO timestamps.
-  mergeWithPrecedence("publishedAt", reconcilePublishedAt);
+  // Publication temporal reconciliation: keep publishedAt, publishedWindow, and fieldStates consistent.
+  {
+    const reconciledTime = reconcilePublicationTemporal(records);
+    job.publishedAt = reconciledTime.publishedAt;
+    if (reconciledTime.publishedWindow) {
+      job.publishedWindow = reconciledTime.publishedWindow;
+    } else {
+      delete job.publishedWindow;
+    }
+    if (reconciledTime.state !== null) {
+      mergedStates.publishedAt = reconciledTime.state;
+    } else {
+      delete mergedStates.publishedAt;
+    }
+    for (const ev of reconciledTime.extraEvidence) {
+      addRecordEvidence(ev.recordIndex, ev.field, ev.excerpt, ev.status);
+    }
+  }
 
   // Locations: distinguish aliases and hierarchical specificity from genuine conflicts.
   mergeWithPrecedence("locations", (obs) =>
@@ -802,48 +775,17 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
     if (
       (state === "confirmed" || state === "inferred") &&
       field in job &&
-      !hasKnownValue(job[field as keyof JobOpportunity])
+      !hasKnownValue(job[field as keyof JobOpportunity]) &&
+      !(
+        field === "publishedAt" &&
+        job.publishedWindow !== undefined &&
+        job.publishedWindow.precision !== "unknown"
+      )
     ) {
       delete mergedStates[field];
     }
   }
   if (Object.keys(mergedStates).length > 0) job.fieldStates = mergedStates;
-
-  // Keep publishedWindow consistent with merged publishedAt and conflict status.
-  if (mergedStates.publishedAt === "conflicting") {
-    delete job.publishedWindow;
-  } else if (job.publishedAt) {
-    const exactMatch = records.find(
-      (r) =>
-        r.publishedAt !== null &&
-        r.publishedAt === job.publishedAt &&
-        (!r.publishedWindow || r.publishedWindow.precision === "exact") &&
-        !isDateOnlyTimestamp(r.publishedAt, r),
-    );
-    if (exactMatch) {
-      if (records.some((r) => r.publishedWindow !== undefined)) {
-        job.publishedWindow = createExactPublicationWindow(job.publishedAt);
-      }
-    } else {
-      const dateWin = records.find(
-        (r) => r.publishedWindow?.precision === "date-only",
-      )?.publishedWindow;
-      if (dateWin) {
-        job.publishedWindow = dateWin;
-      } else if (records.some((r) => r.publishedWindow !== undefined)) {
-        const created = createDateOnlyPublicationWindow(
-          job.publishedAt.slice(0, 10),
-        );
-        if (created) job.publishedWindow = created;
-      }
-    }
-  } else {
-    const relativeWin = records.find(
-      (r) => r.publishedWindow && r.publishedWindow.precision !== "unknown",
-    )?.publishedWindow;
-    if (relativeWin) job.publishedWindow = relativeWin;
-    else delete job.publishedWindow;
-  }
 
   // Assemble deduplicated source provenance preserving retrieval evidence and conflict observations.
   const sourceMap = new Map<string, JobSource>();
