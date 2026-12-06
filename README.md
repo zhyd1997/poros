@@ -1,53 +1,24 @@
-# 🚀 VeloKit
+# Poros
 
-![ShowCase](https://ik.imagekit.io/1winv85cn8g/VeloKit/showcase.png?updatedAt=1749315265176)
+Poros (πόρος, “a way forward”) is a multi-provider job search engine for Node.js. Run it from the terminal or embed the core library in another application. Results include source links, ranking explanations, and per-provider execution status. Local searches require no database, web server, or model key.
 
-![Next.js Authentication Overview](https://ik.imagekit.io/1winv85cn8g/VeloKit/authentication-overview_QRh-LC6Nr.png?updatedAt=1749458893183)
-_Copyright: [https://nextjs.org/docs/app/guides/authentication](https://nextjs.org/docs/app/guides/authentication)_
+## First search
 
-A modern fullstack starter kit powered by:
+Use Node.js 22.21.1 or newer and pnpm 12.26.0. From the repository root:
 
-- 🧱 Next.js 16 (App Router)
-- 🎨 Tailwind CSS v4
-- 🧩 shadcn/ui
-- 🧬 Prisma ORM
-- 🛰️ Supabase (Auth + DB)
-
----
-
-## ✨ Features
-
-- Email/password authentication (Supabase)
-- Role-based access with Supabase RLS
-- Pre-configured shadcn/ui components
-- Tailwind CSS v4 + dark mode
-- REST/Edge API routes ready
-- Prisma + Supabase schema setup
-- Clean project structure with App Router
-
----
-
-## ⚙️ Getting Started
-
-### `pnpm` [turborepo](https://turborepo.org/) architecture:
-
-- apps
-  - [web](apps/web) - Main web application
-    - **Next.js** _v16_ with `app` folder
-    - **Supabase** for database and authentication
-
-- packages
-  - [db](packages/db) - Database schema and migrations
-    - **Prisma** for ORM [![Made with Prisma](https://made-with.prisma.io/dark.svg)](https://prisma.io)
-    - **Supabase** self-hosted guide
-  - [typescript-config](packages/typescript-config) - Shared TypeScript `tsconfig.json`
-  - [ui](packages/ui) - Shared React component library
-    - **shadcn/ui** for UI components
-    - **Tailwind CSS** _v4_ for styling
-
-We use `pnpm` for package management, if you never used it, see [pnpm](https://pnpm.io/installation) for installation.
-
-```bash
-pnpm install
-pnpm dev
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter poros-cli... build
+pnpm poros search "Frontend" --providers mock --format json
 ```
+
+The mock returns two synthetic postings. To search real sources, explicitly enable an adapter and supply its configuration. Greenhouse reads public employer boards. Exa takes a runtime API key and searches supported ATS sites. [Provider setup](docs/providers.md)
+
+## Use Poros
+
+- List providers and credential readiness with `pnpm poros providers list`. Use `pnpm poros config validate --config search.json` to check configuration offline. [CLI commands and exit codes](docs/cli.md)
+- Register adapters in a host application and call `SearchEngine.search` for the same versioned result envelope. [Architecture and package boundaries](docs/architecture.md)
+- Run `pnpm test`, `pnpm lint`, and `pnpm typecheck` for workspace checks. Default tests use synthetic fixtures and mocked transports. [Contributor guide](AGENTS.md)
+- Review known limitations and the proposed trusted Gateway boundary before integrating a hosted agent. [Roadmap](docs/roadmap.md)
+
+The existing VeloKit web workspace contains the Next.js application, shared UI, and Prisma/Supabase scaffolding. Run `pnpm dev` for web development. [Web setup](apps/web/README.md)

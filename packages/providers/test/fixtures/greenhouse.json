@@ -1,0 +1,26 @@
+{
+  "jobs": [
+    {
+      "id": 42,
+      "internal_job_id": 12,
+      "title": "Frontend Engineer",
+      "location": { "name": "London" },
+      "absolute_url": "https://job-boards.greenhouse.io/example/jobs/42",
+      "updated_at": "2026-04-01T00:00:00Z",
+      "language": "en",
+      "content": "&lt;p&gt;Build interfaces in TypeScript.&lt;/p&gt;"
+    },
+    {
+      "id": 43,
+      "internal_job_id": null,
+      "title": "Frontend talent pool",
+      "absolute_url": "https://job-boards.greenhouse.io/example/jobs/43"
+    },
+    {
+      "id": 44,
+      "internal_job_id": 14,
+      "title": "Legal Counsel",
+      "absolute_url": "https://job-boards.greenhouse.io/example/jobs/44"
+    }
+  ]
+}

@@ -1,0 +1,271 @@
+import type { JobOpportunity, SearchResult } from "./result.js";
+import type { SearchRequest } from "./request.js";
+
+const normalize = (text: string) =>
+  text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+function postingUrl(raw: string) {
+  const url = new URL(raw);
+  url.hash = "";
+  for (const key of new URLSearchParams(url.search).keys()) {
+    if (/^(utm_|gclid$|fbclid$)/i.test(key)) url.searchParams.delete(key);
+  }
+  url.searchParams.sort();
+  if (
+    /\/(?:apply|search|list|all|openings)\/?$/i.test(url.pathname) &&
+    !["gh_jid", "jobId", "job_id"].some((key) => url.searchParams.get(key))
+  )
+    return null;
+  // Generic board and application landing pages cannot establish identity.
+  if (
+    !/\/(?:jobs?|positions?|postings?|openings?|careers)\/[^/]+\/?$/i.test(
+      url.pathname,
+    ) &&
+    !["gh_jid", "jobId", "job_id"].some((key) => url.searchParams.has(key))
+  )
+    return null;
+  return url.href;
+}
+function identities(job: JobOpportunity) {
+  const ids = job.sources.flatMap((source) =>
+    source.postingId === null
+      ? []
+      : [JSON.stringify([source.provider, source.postingId])],
+  );
+  const urls = [
+    job.applicationUrl,
+    ...job.sources.map((source) => source.url),
+  ].flatMap((raw) => (raw ? (postingUrl(raw) ?? []) : []));
+  return [...new Set([...ids, ...urls])].sort();
+}
+function compatible(left: JobOpportunity, right: JobOpportunity) {
+  if (
+    left.company &&
+    right.company &&
+    normalize(left.company) !== normalize(right.company)
+  )
+    return false;
+  const sharesPostingId = left.sources.some(
+    (a) =>
+      a.postingId !== null &&
+      right.sources.some(
+        (b) => a.provider === b.provider && a.postingId === b.postingId,
+      ),
+  );
+  if (
+    !sharesPostingId &&
+    (normalize(left.title) !== normalize(right.title) ||
+      (left.locations?.length &&
+        right.locations?.length &&
+        !overlap(left.locations, right.locations)))
+  )
+    return false;
+  return !left.sources.some((a) =>
+    right.sources.some(
+      (b) =>
+        a.provider === b.provider &&
+        a.postingId &&
+        b.postingId &&
+        a.postingId !== b.postingId,
+    ),
+  );
+}
+function merge(records: JobOpportunity[]): JobOpportunity {
+  const first = records[0]!;
+  const job = { ...first };
+  // Fill unknowns from corroborating records. Conflicting eligibility stays unknown.
+  for (const record of records) {
+    for (const key of Object.keys(record) as (keyof JobOpportunity)[]) {
+      if (job[key] === null && record[key] !== null)
+        Object.assign(job, { [key]: record[key] });
+    }
+  }
+  const conflicts: (keyof JobOpportunity)[] = [];
+  for (const key of [
+    "publishedAt",
+    "salary",
+    "remoteEligible",
+    "visaSponsorship",
+    "timezones",
+    "employmentTypes",
+    "locations",
+    "language",
+  ] as const) {
+    const known = records
+      .map((record) => record[key])
+      .filter((value) => value !== null);
+    const values = new Set(
+      known.map((value) =>
+        JSON.stringify(
+          Array.isArray(value) ? value.map(normalize).sort() : value,
+        ),
+      ),
+    );
+    if (values.size > 1) {
+      job[key] = null;
+      conflicts.push(key);
+    }
+  }
+  job.sources = [
+    ...new Map(
+      records
+        .flatMap((record) =>
+          record.sources.map((source) => {
+            if (record.sources.length !== 1 || !conflicts.length) return source;
+            const observations = conflicts
+              .filter((key) => record[key] !== null)
+              .map((field) => ({
+                field,
+                excerpt: JSON.stringify(record[field]),
+              }));
+            return {
+              ...source,
+              evidence: [...source.evidence, ...observations],
+            };
+          }),
+        )
+        .map((source) => [JSON.stringify(source), source]),
+    ).values(),
+  ];
+  return job;
+}
+function deduplicate(jobs: JobOpportunity[]) {
+  const groups = new Set<JobOpportunity[]>();
+  const byKey = new Map<string, Set<JobOpportunity[]>>();
+  for (const job of jobs) {
+    const keys = identities(job);
+    const candidates = new Set(
+      keys.flatMap((key) => [...(byKey.get(key) ?? [])]),
+    );
+    const matches = [...candidates].filter((group) =>
+      group.every((other) => compatible(job, other)),
+    );
+    // Avoid using an ambiguous posting to bridge conflicting requisitions.
+    const combine = matches.every((group, i) =>
+      matches
+        .slice(i + 1)
+        .every((other) =>
+          group.every((a) => other.every((b) => compatible(a, b))),
+        ),
+    );
+    const group = combine && matches.length ? matches[0]! : [];
+    if (combine)
+      for (const other of matches.slice(1)) {
+        groups.delete(other);
+        for (const item of other) {
+          group.push(item);
+          for (const key of identities(item)) {
+            byKey.get(key)?.delete(other);
+            byKey.get(key)?.add(group);
+          }
+        }
+      }
+    group.push(job);
+    groups.add(group);
+    for (const key of keys) {
+      if (!byKey.has(key)) byKey.set(key, new Set());
+      byKey.get(key)!.add(group);
+    }
+  }
+  return [...groups].map(merge);
+}
+
+function overlap(wanted: string[], actual: string[] | null) {
+  const available = new Set(actual?.map(normalize));
+  return [...new Set(wanted.map(normalize))].filter((value) =>
+    available.has(value),
+  ).length;
+}
+function eligible(
+  job: JobOpportunity,
+  filters: NonNullable<SearchRequest["filters"]>,
+) {
+  const content = normalize(
+    [job.title, job.company, job.excerpt, ...(job.requiredSkills ?? [])].join(
+      " ",
+    ),
+  );
+  const published = job.publishedAt && Date.parse(job.publishedAt);
+  return (
+    (filters.remote === undefined || filters.remote === job.remoteEligible) &&
+    (!filters.locations || overlap(filters.locations, job.locations) > 0) &&
+    (!filters.employmentTypes ||
+      overlap(filters.employmentTypes, job.employmentTypes) > 0) &&
+    (!filters.language ||
+      normalize(filters.language) === job.language?.toLowerCase()) &&
+    (!filters.publishedFrom ||
+      (typeof published === "number" &&
+        published >= Date.parse(filters.publishedFrom))) &&
+    (!filters.publishedUntil ||
+      (typeof published === "number" &&
+        published <= Date.parse(filters.publishedUntil))) &&
+    (filters.includeKeywords ?? []).every((word) =>
+      content.includes(normalize(word)),
+    ) &&
+    !(filters.excludeKeywords ?? []).some((word) =>
+      content.includes(normalize(word)),
+    )
+  );
+}
+
+// Average equally weighted requested criteria. Skills earn fractional credit;
+// timezone preferences match declared zones. Recency decays linearly over 30 days.
+function rank(
+  job: JobOpportunity,
+  prefs: NonNullable<SearchRequest["preferences"]>,
+  reference: number,
+) {
+  const contributions: { criterion: string; score: number }[] = [];
+  const add = (criterion: string, score: number) =>
+    contributions.push({ criterion, score });
+  if (prefs.skills)
+    add(
+      "skills",
+      overlap(prefs.skills, job.requiredSkills) /
+        new Set(prefs.skills.map(normalize)).size,
+    );
+  for (const field of ["locations", "employmentTypes", "timezones"] as const) {
+    if (prefs[field]) add(field, Number(overlap(prefs[field], job[field]) > 0));
+  }
+  if (prefs.remote !== undefined)
+    add("remote", Number(prefs.remote === job.remoteEligible));
+  if (prefs.seniority)
+    add(
+      "seniority",
+      Number(normalize(prefs.seniority) === normalize(job.seniority ?? "")),
+    );
+  if (prefs.preferRecent) {
+    const age = job.publishedAt
+      ? reference - Date.parse(job.publishedAt)
+      : Infinity;
+    add("recency", age < 0 ? 0 : Math.max(0, 1 - age / (30 * 86400000)));
+  }
+  const score =
+    contributions.reduce((sum, item) => sum + item.score, 0) /
+    (contributions.length || 1);
+  return { job, score, contributions };
+}
+export function processJobs(
+  jobs: JobOpportunity[],
+  request: SearchRequest,
+  reference: number,
+  limit: number,
+) {
+  const unique = deduplicate(jobs);
+  const ranked = unique
+    .filter((job) => eligible(job, request.filters ?? {}))
+    .map((job) => rank(job, request.preferences ?? {}, reference));
+  const key = (entry: SearchResult["opportunities"][number]) =>
+    JSON.stringify([
+      identities(entry.job),
+      entry.job.sources[0]?.url,
+      entry.job.title,
+    ]);
+  ranked.sort((a, b) => b.score - a.score || compare(key(a), key(b)));
+  return {
+    opportunities: ranked.slice(0, limit),
+    unique: unique.length,
+    filteredOut: unique.length - ranked.length,
+  };
+}

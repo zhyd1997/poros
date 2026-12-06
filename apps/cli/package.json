@@ -1,0 +1,26 @@
+{
+  "name": "poros-cli",
+  "version": "0.7.1",
+  "private": true,
+  "bin": {
+    "poros": "./bin/poros"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src bin test --max-warnings 0",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@workspace/core": "workspace:*",
+    "@workspace/llm": "workspace:*",
+    "@workspace/providers": "workspace:*",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "@workspace/typescript-config": "workspace:*",
+    "typescript": "^7.0.2"
+  }
+}
