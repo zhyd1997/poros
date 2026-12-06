@@ -12,8 +12,9 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src test --max-warnings 0",
-    "test": "node --test test/*.test.mjs"
+    "lint": "oxlint src test scripts --max-warnings 0",
+    "test": "node --test test/*.test.mjs",
+    "test:live": "node scripts/live.mjs"
   },
   "dependencies": {
     "@workspace/core": "workspace:*"
