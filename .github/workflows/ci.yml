@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  search-engine:
+    name: Standalone Search Engine
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install pnpm
+        uses: pnpm/setup@v3
+        with:
+          install: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22.21.1
+          cache: "pnpm"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build search libraries and CLI
+        run: pnpm --filter poros-cli... build
+
+      - name: Typecheck search libraries and CLI
+        run: pnpm --filter poros-cli... typecheck
+
+      - name: Lint search libraries and CLI
+        run: pnpm --filter poros-cli... lint
+
+      - name: Run offline unit, contract, and CLI subprocess tests
+        run: pnpm --filter poros-cli... test
+
+      - name: Offline end-to-end CLI smoke check
+        run: |
+          pnpm poros --version
+          pnpm poros providers list --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (d.schemaVersion !== 1 || !Array.isArray(d.providers) || d.providers.length < 10) process.exit(1);'
+          pnpm poros search "Frontend" --providers mock --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (d.schemaVersion !== 1 || d.metadata.status !== "complete" || d.opportunities.length !== 2) process.exit(1);'
