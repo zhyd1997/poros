@@ -1,0 +1,26 @@
+{
+  "metadata": {
+    "total_results": 2,
+    "truncated_results": 1,
+    "next_cursor": "jp_cursor_2"
+  },
+  "data": [
+    {
+      "id": "jp_1001",
+      "job_title": "Senior Frontend Engineer",
+      "company": "Synthetic Labs",
+      "location": "Remote · United States",
+      "country_code": "US",
+      "remote": true,
+      "seniority": "senior",
+      "employment_type": "full-time",
+      "min_annual_salary_usd": 150000,
+      "max_annual_salary_usd": 190000,
+      "date_posted": "2026-04-28",
+      "discovered_at": "2026-04-29T01:00:00Z",
+      "technology_slugs": ["typescript", "react"],
+      "description": "Remote (US only). Build web interfaces with 4 hours overlap with EST.",
+      "final_url": "https://job-boards.greenhouse.io/synthetic/jobs/1001?utm_source=jobspipe"
+    }
+  ]
+}

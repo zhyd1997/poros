@@ -1,23 +1,23 @@
-import type { SearchProvider } from "@workspace/core";
+import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
 import { z } from "zod";
+import { enrichOpportunityFromText } from "./extract.js";
 import {
   cleanText,
+  containsSecret,
   fail,
   newPage,
   opportunity,
   publicUrl,
   requestJson,
-  type HttpDependencies,
+  resolveApiKey,
+  type ProviderRuntimeDependencies,
 } from "./http.js";
 
-export type CredentialResolver = (
-  name: "EXA_API_KEY",
-) => string | undefined | Promise<string | undefined>;
-export function environmentCredentialResolver(
-  env: Readonly<Record<string, string | undefined>>,
-): CredentialResolver {
-  return () => env.EXA_API_KEY;
-}
+export {
+  environmentCredentialResolver,
+  type CredentialResolver,
+} from "./http.js";
+
 const envelope = z.object({
   results: z.array(z.unknown()),
   costDollars: z
@@ -27,10 +27,17 @@ const envelope = z.object({
 const result = z.object({
   title: z.string(),
   url: z.string(),
+  publishedDate: z.string().nullish(),
   highlights: z.array(z.string()).nullish(),
 });
 const greenhouseHosts = ["boards.greenhouse.io", "job-boards.greenhouse.io"];
 const domains = [...greenhouseHosts, "jobs.lever.co", "jobs.ashbyhq.com"];
+
+export const exaCapabilities: ProviderCapabilities = {
+  pagination: false,
+  filters: [],
+};
+
 function isPosting(url: URL) {
   if (greenhouseHosts.includes(url.hostname))
     return /^\/[\w-]+\/jobs\/\d+\/?$/.test(url.pathname);
@@ -41,15 +48,16 @@ function isPosting(url: URL) {
     )
   );
 }
+
 export function createExaProvider(
   config: unknown = {},
-  deps: HttpDependencies & { resolveCredential?: CredentialResolver } = {},
+  deps: ProviderRuntimeDependencies = {},
 ): SearchProvider {
   if (!z.strictObject({}).safeParse(config).success)
     throw new TypeError("Invalid Exa configuration");
   return {
     id: "exa",
-    capabilities: { pagination: false, filters: [] },
+    capabilities: structuredClone(exaCapabilities),
     async searchPage(query, ctx) {
       const page = newPage();
       if (
@@ -59,14 +67,8 @@ export function createExaProvider(
       )
         return fail(page, "exa", "invalid-request");
       if (ctx.signal.aborted) return fail(page, "exa", "cancelled");
-      let key: string | undefined;
-      try {
-        key = await deps.resolveCredential?.("EXA_API_KEY");
-      } catch {
-        return fail(page, "exa", "unauthorized");
-      }
-      if (typeof key !== "string" || !/^[!-~]+$/.test(key))
-        return fail(page, "exa", "unauthorized");
+      const key = await resolveApiKey(deps, ["EXA_API_KEY"]);
+      if (!key) return fail(page, "exa", "unauthorized");
       const payload = await requestJson(
         "exa",
         "https://api.exa.ai/search",
@@ -101,25 +103,32 @@ export function createExaProvider(
           fail(page, "exa", "invalid-response");
           continue;
         }
-        const { url: rawUrl, title, highlights } = item.data;
+        const { url: rawUrl, title, highlights, publishedDate } = item.data;
         const url = publicUrl(rawUrl);
         if (!url || !isPosting(url)) continue;
+        // Preserve page published/indexed date only as source evidence, never as confirmed job publishedAt.
+        const evidence =
+          publishedDate && cleanText(publishedDate)
+            ? [
+                {
+                  field: "indexed_at",
+                  excerpt: cleanText(publishedDate),
+                  status: "unknown" as const,
+                },
+              ]
+            : [];
         const job = opportunity(cleanText(title), {
           provider: "exa",
           // The accepted ATS path contains a posting ID independent of tracking parameters.
           postingId: url.origin + url.pathname.replace(/\/$/, ""),
           url: url.href,
           retrievedAt,
-          evidence: [],
+          evidence,
         });
         job.excerpt =
           cleanText((highlights ?? []).join(" ")).slice(0, 2000) || null;
-        if (
-          !job.title ||
-          [job.title, job.excerpt, url.href].some((value) =>
-            value?.includes(key),
-          )
-        ) {
+        enrichOpportunityFromText(job, { title: job.title, text: job.excerpt });
+        if (!job.title || containsSecret(job, key)) {
           fail(page, "exa", "invalid-response");
           continue;
         }

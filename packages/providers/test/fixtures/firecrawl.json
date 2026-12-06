@@ -1,0 +1,18 @@
+{
+  "success": true,
+  "creditsUsed": 2,
+  "data": {
+    "web": [
+      {
+        "url": "https://jobs.ashbyhq.com/examplecloud/11111111-1111-1111-1111-111111111111?utm_medium=web",
+        "title": "Platform Engineer",
+        "description": "Fully remote Rust and Kubernetes infrastructure role. $140,000 - $180,000 per year."
+      },
+      {
+        "url": "https://jobs.lever.co/examplecloud",
+        "title": "All open roles",
+        "description": "Careers landing page"
+      }
+    ]
+  }
+}

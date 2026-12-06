@@ -1,0 +1,27 @@
+{
+  "jobs_results": [
+    {
+      "job_id": "serp-job-1",
+      "title": "React Developer",
+      "company_name": "Beacon Synthetic",
+      "location": "Anywhere",
+      "via": "via Example Careers",
+      "share_link": "https://www.google.com/search?ibp=htl;jobs",
+      "description": "We offer visa sponsorship for qualified engineers. Work with React and TypeScript.",
+      "detected_extensions": {
+        "posted_at": "2 days ago",
+        "schedule_type": "Contract",
+        "work_from_home": true
+      },
+      "apply_options": [
+        {
+          "title": "Apply on Greenhouse",
+          "link": "https://boards.greenhouse.io/beacon/jobs/777?utm_source=google_jobs"
+        }
+      ]
+    }
+  ],
+  "serpapi_pagination": {
+    "next_page_token": "serp_token_page_2"
+  }
+}
