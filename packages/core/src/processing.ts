@@ -21,8 +21,8 @@ import {
 import {
   attachSearchableContent,
   buildJobSearchableText,
-  getSearchableContent,
   matchesKeyword,
+  mergeSearchableContents,
   scoreTermMatches,
   tokenizeSearchQuery,
 } from "./keywords.js";
@@ -807,13 +807,10 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
   }
   job.sources = [...sourceMap.values()];
 
-  // Preserve the richest bounded internal searchable content across merged records.
-  const searchableTexts = records
-    .map((r) => getSearchableContent(r))
-    .filter((t): t is string => t !== null)
-    .sort((a, b) => b.length - a.length || compare(a, b));
-  if (searchableTexts.length > 0) {
-    attachSearchableContent(job, searchableTexts[0]!);
+  // Preserve bounded complementary internal searchable content across merged records.
+  const mergedSearchable = mergeSearchableContents(records);
+  if (mergedSearchable) {
+    attachSearchableContent(job, mergedSearchable);
   }
   return job;
 }
