@@ -1,58 +1,90 @@
 # Poros CLI
 
-From the repository root, run `pnpm install --frozen-lockfile` and `pnpm --filter poros-cli... build`. This builds the CLI and its search dependencies. For an offline smoke test, run:
+From the repository root, run `pnpm install --frozen-lockfile` and `pnpm --filter poros-cli... build`. This builds the CLI and its search dependencies without a database or web server. For an offline smoke test:
 
 ```sh
 pnpm poros search "Frontend" --providers mock --format json
 ```
 
-Use `pnpm poros` in the checkout. To run from another directory, invoke `/absolute/path/to/poros/apps/cli/bin/poros` or add that bin directory to your PATH and run `poros`. The workspace package declares the executable name `poros` for package-manager linking.
+Use `pnpm poros` in the checkout, or invoke `/absolute/path/to/poros/apps/cli/bin/poros` (or add that `bin` directory to `PATH`) to run `poros` from any working directory.
 
 ## Commands
 
-| Command                                      | Behavior                                                                                                                |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `poros --help`                               | Print usage and available flags.                                                                                        |
-| `poros providers list`                       | Show built-in providers, capabilities, enablement, and credential presence.                                             |
-| `poros config validate --config search.json` | Validate a file, including adapter options, offline. A config may omit the query for callers to provide at search time. |
-| `poros search [query]`                       | Run one search. A positional query overrides the file query. Quote multiword queries.                                   |
+| Command                                      | Behavior                                                                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `poros --help` / `-h`                        | Print usage and available flags.                                                                                         |
+| `poros version` / `--version` / `-v`         | Print the Poros CLI version (`{ schemaVersion: 1, version }` with `--format json`).                                      |
+| `poros providers list`                       | Show all built-in providers, categories, capabilities, enablement, and runtime credential readiness.                     |
+| `poros config validate --config search.json` | Validate configuration, provider options, and LLM options offline. Query may be omitted for search-time override.        |
+| `poros search [query]`                       | Execute one search. A positional query overrides the file query. Quote multiword queries.                                |
 
 ```sh
-poros search "React frontend engineer" --since 48h
-poros search "Next.js developer" --remote --format json
-poros search "TypeScript engineer" --providers exa
+poros search "Frontend Engineer" --providers mock
+poros search "React Developer" --since 48h --providers jobspipe
+poros search "TypeScript Engineer" --remote --include-unknown --providers exa,greenhouse
+poros search "Full-Stack Engineer" --employment-type contract,freelance --visa-sponsorship --providers jobo
 poros search --config ./search.json --format json
 ```
 
-Use `--providers exa,greenhouse` to override provider enablement for one search. Without an override, the CLI uses entries explicitly marked `enabled: true`. A fresh checkout has no enabled providers. Enable the mock explicitly for fixture data. Exa reads `EXA_API_KEY` from the process environment. Greenhouse requires at least one configured public board token.
+### Search flags
+
+- `--config FILE`: Load JSON configuration (defaults to `./poros.json` if present).
+- `--format human|json`: Output format (default `human`; JSON writes one versioned document to stdout).
+- `--providers IDS`: Comma-separated provider IDs overriding file enablement for this run.
+- `--since DURATION`: Require `publishedAt` within `Nm`, `Nh`, or `Nd` of invocation time.
+- `--remote`: Require confirmed remote eligibility (or mark unknowns `uncertain` with `--include-unknown`).
+- `--location VALUE`: Comma-separated location filter.
+- `--employment-type TYPES`: Comma-separated types (`full-time`, `part-time`, `contract`, `freelance`, `contract-to-hire`, `paid-open-source`).
+- `--visa-sponsorship`: Require confirmed visa sponsorship.
+- `--include-unknown`: Switch `filters.unknownPolicy` from `"strict"` to `"include"` so candidates with unknown eligibility are retained and explicitly tagged `uncertain`.
+- `--limit N`: Override `execution.maxResults`.
 
 ## Configuration
 
-Pass `--config FILE` or place `poros.json` in the working directory. Flags take precedence over file values, which take precedence over engine defaults. A minimal file for a public employer board looks like this:
+Flags take precedence over file values, which take precedence over engine defaults. Credentials NEVER belong in `poros.json`; supply them through the runtime environment.
 
 ```json
 {
   "schemaVersion": 1,
-  "request": { "query": "Frontend Engineer" },
+  "request": {
+    "query": "Frontend Engineer",
+    "filters": {
+      "remote": true,
+      "unknownPolicy": "strict"
+    },
+    "preferences": {
+      "skills": ["TypeScript", "React"],
+      "preferRecent": true,
+      "preferQueryRelevance": true,
+      "weights": { "skills": 3, "recency": 2, "queryRelevance": 1 }
+    }
+  },
   "providers": {
     "greenhouse": {
       "enabled": true,
       "options": { "boards": ["your-board-token"] }
+    },
+    "jobspipe": {
+      "enabled": true
     }
   },
-  "execution": { "maxResults": 10, "providerBudgets": { "greenhouse": 2 } }
+  "execution": {
+    "maxResults": 10,
+    "totalRequestBudget": 6,
+    "providerBudgets": { "greenhouse": 2, "jobspipe": 2 }
+  }
 }
 ```
 
-- `request.filters` accepts locations, employment types, remote eligibility, language, included/excluded keywords, and publication bounds under `locations`, `employmentTypes`, `remote`, `language`, `includeKeywords`, `excludeKeywords`, `publishedFrom`, and `publishedUntil`. Dates are ISO timestamps with an offset. `--since 48h` sets the lower bound relative to invocation time. Use a positive integer with `m`, `h`, or `d`. `--remote` requires confirmed eligibility. Records with missing evidence fail the corresponding hard filter.
-- `request.preferences` accepts `skills`, `employmentTypes`, `locations`, `remote`, `timezones`, `seniority`, and `preferRecent` for ranking.
-- `execution` accepts `concurrency`, `maxResults`, `timeoutMs`, `deadlineMs`, `retries`, `requestBudget`, and per-provider `providerBudgets`. `--limit N` overrides `maxResults`.
-- `providers` supports `exa`, `greenhouse`, and `mock`. Exa takes empty options, Greenhouse takes `boards`, and the mock accepts a positive `pageSize`.
-- To exercise optional query expansion, set `"llm": {"provider":"mock","model":"demo","queries":["UI Engineer"]}`. Omit the section for deterministic search. Provider credentials belong in the runtime environment.
+- `providers` accepts any built-in provider ID from `poros providers list` (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `jobo`, `jobpostings`, `jobspipe`, `mock`, `serpapi`, `theirstack`).
+- `execution` accepts `concurrency`, `maxResults`, `timeoutMs`, `deadlineMs`, `retries`, `retryJitterRatio`, `requestBudget`, `totalRequestBudget`, and `providerBudgets`.
+- `llm` (optional) supports either deterministic fixtures or an OpenAI-compatible HTTPS endpoint:
+  - Mock: `{"provider": "mock", "model": "demo", "queries": ["UI Engineer"]}`
+  - OpenAI-compatible: `{"provider": "openai-compatible", "model": "gpt-4o-mini", "options": {"baseUrl": "https://api.openai.com/v1", "credentialEnvVar": "OPENAI_API_KEY"}}` (supply `OPENAI_API_KEY` in the runtime environment).
 
 ## Output and exit codes
 
-Human output includes job titles, sources, scores, and links. With `--format json`, stdout contains one versioned document. Search returns the core result with `opportunities`, `metadata`, and `errors`. Each opportunity records its source providers, including `mock` for fixtures. Invocation errors return `schemaVersion` and an `error` object. Diagnostics go to stderr.
+With `--format json`, stdout contains exactly one versioned JSON document (`schemaVersion: 1`) suitable for subprocess consumption by external agents. Diagnostics and warnings always go to stderr.
 
 | Code | Meaning                                                                |
 | ---- | ---------------------------------------------------------------------- |
@@ -62,4 +94,4 @@ Human output includes job titles, sources, scores, and links. With `--format jso
 | 4    | Search failed. Inspect diagnostics for credentials or upstream errors. |
 | 130  | Interrupted by SIGINT. Active searches receive cancellation.           |
 
-Run `pnpm exec turbo test --filter=poros-cli...` for the CLI process tests and dependency tests. All default tests use local fixtures or mocked transports.
+Run `pnpm --filter poros-cli... test` for the CLI subprocess tests and all search library tests offline.

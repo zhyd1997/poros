@@ -1,21 +1,28 @@
 # Poros roadmap
 
-## Phase 1 delivery
+## Phase 1 — Completed (`v0.1.0`)
 
-The standalone engine and CLI support bounded multi-provider search, source-preserving deduplication, structured filtering, explainable ranking, and optional query expansion. The mock provider and mock expander run offline. Exa and Greenhouse have fixture-based HTTP contract tests. Live service verification requires an explicit provider-specific run. [Provider checks](providers.md)
+- **Core engine (`@workspace/core`)**: Bounded abort-aware FIFO concurrency, per-provider and total execution budgets, retries with `Retry-After` and configurable jitter, dispatched timeout request/cost accounting, cross-ATS canonical URL deduplication with conflict evidence preservation, epistemic `fieldStates` (`confirmed`, `inferred`, `unknown`, `conflicting`), configurable `strict` / `include` unknown-eligibility filtering with `matchStatus`, and deterministic weighted explainable ranking.
+- **Provider ecosystem (`@workspace/providers`)**: Extensible `builtInProviders` catalog with 10 offline-contract-verified adapters (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `jobo`, `jobpostings`, `jobspipe`, `mock`, `serpapi`, `theirstack`), conservative evidence-backed signal extraction, fixed HTTPS origins, redirect rejection, 4 MiB response caps, secret redaction, and explicit opt-in live verification scripts. HiringCafe is documented as blocked due to lack of a standalone commercial REST API and restrictive personal-use terms.
+- **Optional LLM layer (`@workspace/llm`)**: Deterministic `mock` expander plus a vendor-neutral `openai-compatible` HTTPS adapter with runtime credential resolution, bounded JSON schema validation, token/cost reporting, and safe fallback.
+- **Standalone CLI (`poros-cli`)**: Catalog-driven provider discovery and readiness reporting, `version` command, offline config validation, search filter flags (`--remote`, `--since`, `--location`, `--employment-type`, `--visa-sponsorship`, `--include-unknown`, `--limit`), predictable exit codes, versioned JSON stdout, stderr diagnostics, and SIGINT cancellation.
+- **Offline CI (`.github/workflows/ci.yml`)**: Frozen-lockfile install, build, typecheck, lint, unit/contract/subprocess tests, and offline E2E CLI smoke checks with zero paid requests.
 
-## Current limits
+## Current known limits
 
-- Exa discovery recognizes supported posting URLs on Greenhouse, Lever, and Ashby. Greenhouse coverage comes from the configured boards. Neither adapter establishes work authorization or remote eligibility from free text.
-- Hard filters need explicit evidence. A date or remote filter can return zero matches when a source omits the relevant field. Timezone ranking compares declared zones. Working-hour overlap would require a richer schedule model.
-- Concurrency, deadlines, and request budgets apply to a single search in one process. Each query and retry can consume a provider request. Adapters should promptly honor abort signals.
-- The only bundled model adapter returns deterministic fixtures. Live provider availability, commercial entitlements, and hosted redistribution rights require separate verification.
+- **Live verification**: All 10 adapters are offline contract verified against official documentation and synthetic fixtures. Live smoke tests require explicit opt-in runs with user-supplied credentials or board tokens (and commercial/redistribution terms verification before hosted deployment). [Live verification commands](providers.md)
+- **Heuristic text extraction**: When an upstream API omits structured fields, Poros extracts conservative `"inferred"` signals with verbatim evidence and never upgrades inferred facts to `"confirmed"` or guesses missing values. Working-hour overlap is preserved as structured text rather than evaluated against a full calendar/DST schedule solver.
+- **Process-local budgets**: Concurrency, deadlines, and per-provider/total request budgets apply to one search execution inside a single Node.js process.
+- **Blocked provider**: HiringCafe remains disabled until a supported programmatic API and written commercial redistribution rights exist.
 
-## Next phase — trusted Gateway
+## Phase 2 — Trusted Gateway (Planned)
 
-1. Define an authenticated search endpoint that accepts validated search input. Keep provider selection, upstream origins, credential resolution, and maximum execution budgets under server control.
-2. Construct the existing registry inside the Gateway. Inject the server’s resolver into upstream adapters. External agents submit queries and receive the versioned result envelope, including partial failures and usage.
-3. Add shared quotas and rate limiting across callers before enabling concurrent hosted traffic. Verify applicable provider terms and account limits for the intended display and retention model.
-4. Test the boundary with two independent callers, exhausted budgets, cancelled requests, and sentinel credentials. Verify that responses and diagnostics cannot expose upstream keys or another caller’s results.
+1. Expose an authenticated search API accepting validated `SearchRequest` input while keeping provider selection, upstream origins, runtime credential resolution, and execution budgets strictly server-side.
+2. Reuse `@workspace/core`, `@workspace/providers`, and `@workspace/llm` directly inside the Gateway without changing adapter contracts.
+3. Add cross-caller rate limiting, shared quotas, audit logging, and tenant isolation before enabling hosted traffic. Verify provider terms, attribution, and retention obligations (e.g. Headcount Labs ODbL/DbCL, employer copyright) for the hosted display model.
+4. Test the security boundary across concurrent callers with exhausted budgets, cancelled requests, and sentinel credentials to guarantee zero cross-tenant or credential leakage.
 
-A subsequent API or MCP client can target that Gateway. Decisions about persistence, billing, deployment, and a web search interface belong to later phases.
+## Phase 3+ — Ecosystem & Product Surfaces (Planned)
+
+- MCP server and external agent clients targeting the trusted Gateway.
+- Optional database-backed search history, saved profiles, web search UI, and hosted quotas/billing.

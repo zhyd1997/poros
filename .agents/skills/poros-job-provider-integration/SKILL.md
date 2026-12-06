@@ -17,7 +17,9 @@ blocker. Implement an adapter only when implementation is in scope.
    Greenhouse illustrates continuation, and Mock supplies offline results.
 2. Open only the matching provider note in `references/`. Start with
    [Headcount Labs](references/headcount-labs.md),
-   [JobPostings](references/jobpostings.md), or
+   [JobPostings](references/jobpostings.md),
+   [Jobo](references/jobo.md),
+   [TheirStack](references/theirstack.md), or
    [HiringCafe](references/hiringcafe.md). Follow publisher-maintained skills
    for the surfaces they cover. Recheck official sources for changes to
    schemas, entitlements, pricing, and terms before relying on a dated note.
