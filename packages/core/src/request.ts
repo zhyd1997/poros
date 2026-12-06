@@ -65,6 +65,8 @@ export const rankingCriterionSchema = z.enum([
   "eligibilityCertainty",
 ]);
 export type RankingCriterion = z.infer<typeof rankingCriterionSchema>;
+export const rankingModeSchema = z.enum(["augment", "replace"]);
+export type RankingMode = z.infer<typeof rankingModeSchema>;
 export const rankingWeightsSchema = z.partialRecord(
   rankingCriterionSchema,
   z.number().finite().positive().max(1_000_000),
@@ -74,6 +76,7 @@ export const searchRequestSchema = z.strictObject({
   filters: filterSchema.optional(),
   preferences: z
     .strictObject({
+      mode: rankingModeSchema.optional(),
       skills: terms.optional(),
       employmentTypes: z.array(employmentType).min(1).max(6).optional(),
       locations: terms.optional(),
@@ -85,8 +88,10 @@ export const searchRequestSchema = z.strictObject({
       seniority: filterTerm.optional(),
       preferRecent: z.boolean().optional(),
       preferQueryRelevance: z.boolean().optional(),
+      preferTitleRelevance: z.boolean().optional(),
       preferEvidenceQuality: z.boolean().optional(),
       preferSourceReliability: z.boolean().optional(),
+      preferEligibilityCertainty: z.boolean().optional(),
       weights: rankingWeightsSchema.optional(),
     })
     .optional(),

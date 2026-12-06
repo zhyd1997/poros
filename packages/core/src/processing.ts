@@ -6,6 +6,7 @@ import type {
 } from "./result.js";
 import type {
   RankingCriterion,
+  RankingMode,
   SearchRequest,
   UnknownPolicy,
 } from "./request.js";
@@ -1257,6 +1258,19 @@ const DEFAULT_RANKING_WEIGHTS: Record<
   eligibilityCertainty: 0.1,
 };
 
+const DEFAULT_PREFERENCE_WEIGHT = 0.25;
+
+function isFieldKnownForPreference(
+  job: JobOpportunity,
+  field: keyof JobOpportunity,
+): boolean {
+  const state =
+    field === "geoRestrictions"
+      ? effectiveGeoFieldState(job)
+      : fieldStateOf(job, field);
+  return state === "confirmed" || state === "inferred";
+}
+
 function rank(
   job: JobOpportunity,
   request: SearchRequest,
@@ -1265,132 +1279,223 @@ function rank(
   uncertainFields: string[],
 ): RankedOpportunity {
   const prefs = request.preferences ?? {};
+  const mode: RankingMode = prefs.mode ?? "augment";
   const weights = prefs.weights;
   const hasCustomWeights =
     weights !== undefined && Object.keys(weights).length > 0;
   const contributions: RankedOpportunity["contributions"] = [];
+  const seen = new Set<RankingCriterion>();
+
   const add = (
     criterion: RankingCriterion,
     score: number,
     defaultWeight?: number,
   ) => {
+    if (seen.has(criterion)) return;
+    seen.add(criterion);
     const bounded = clamp01(score);
-    if (hasCustomWeights) {
+    if (mode === "augment") {
+      contributions.push({
+        criterion,
+        score: bounded,
+        weight:
+          weights?.[criterion] ?? defaultWeight ?? DEFAULT_PREFERENCE_WEIGHT,
+      });
+    } else if (hasCustomWeights) {
       contributions.push({
         criterion,
         score: bounded,
         weight: weights[criterion] ?? defaultWeight ?? 1,
-      });
-    } else if (defaultWeight !== undefined) {
-      contributions.push({
-        criterion,
-        score: bounded,
-        weight: defaultWeight,
       });
     } else {
       contributions.push({ criterion, score: bounded });
     }
   };
 
-  if (prefs.skills)
-    add(
-      "skills",
-      overlap(prefs.skills, job.requiredSkills) /
-        new Set(prefs.skills.map(normalize)).size,
-    );
-  if (prefs.locations)
-    add(
-      "locations",
-      Number(segmentOverlap(prefs.locations, job.locations) > 0),
-    );
-  if (prefs.employmentTypes)
-    add(
-      "employmentTypes",
-      Number(overlap(prefs.employmentTypes, job.employmentTypes) > 0),
-    );
-  if (prefs.timezones)
-    add("timezones", Number(overlap(prefs.timezones, job.timezones) > 0));
-  if (prefs.remote !== undefined)
-    add("remote", Number(prefs.remote === job.remoteEligible));
-  if (prefs.seniority)
-    add(
-      "seniority",
-      Number(normalize(prefs.seniority) === normalize(job.seniority ?? "")),
-    );
-  if (prefs.preferRecent || weights?.recency !== undefined) {
-    add("recency", recencyScore(job, reference, false));
+  const queryRelevanceDisabled = prefs.preferQueryRelevance === false;
+  const titleRelevanceDisabled =
+    prefs.preferTitleRelevance === false ||
+    (queryRelevanceDisabled && prefs.preferTitleRelevance !== true);
+  const evidenceQualityDisabled = prefs.preferEvidenceQuality === false;
+  const sourceReliabilityDisabled = prefs.preferSourceReliability === false;
+  const recencyDisabled = prefs.preferRecent === false;
+  const eligibilityCertaintyDisabled =
+    prefs.preferEligibilityCertainty === false;
+
+  // 1. Caller-supplied preference criteria (preserving deterministic order).
+  if (prefs.skills) {
+    const score = isFieldKnownForPreference(job, "requiredSkills")
+      ? overlap(prefs.skills, job.requiredSkills) /
+        new Set(prefs.skills.map(normalize)).size
+      : 0;
+    add("skills", score, DEFAULT_PREFERENCE_WEIGHT);
   }
-  if (prefs.geoRestrictions)
+  if (prefs.locations) {
+    const score = isFieldKnownForPreference(job, "locations")
+      ? Number(segmentOverlap(prefs.locations, job.locations) > 0)
+      : 0;
+    add("locations", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.employmentTypes) {
+    const score = isFieldKnownForPreference(job, "employmentTypes")
+      ? Number(overlap(prefs.employmentTypes, job.employmentTypes) > 0)
+      : 0;
+    add("employmentTypes", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.timezones) {
+    const score = isFieldKnownForPreference(job, "timezones")
+      ? Number(overlap(prefs.timezones, job.timezones) > 0)
+      : 0;
+    add("timezones", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.remote !== undefined) {
+    const score = isFieldKnownForPreference(job, "remoteEligible")
+      ? Number(prefs.remote === job.remoteEligible)
+      : 0;
+    add("remote", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.seniority) {
+    const score = isFieldKnownForPreference(job, "seniority")
+      ? Number(normalize(prefs.seniority) === normalize(job.seniority ?? ""))
+      : 0;
+    add("seniority", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (
+    !recencyDisabled &&
+    (prefs.preferRecent === true || weights?.recency !== undefined)
+  ) {
     add(
-      "geoRestrictions",
-      Number(evaluateGeoOutcome(prefs.geoRestrictions, job) === "match"),
+      "recency",
+      recencyScore(job, reference, false),
+      Math.max(DEFAULT_RANKING_WEIGHTS.recency, DEFAULT_PREFERENCE_WEIGHT),
     );
-  if (prefs.workingHourOverlap)
+  }
+  if (prefs.geoRestrictions) {
+    const score = isFieldKnownForPreference(job, "geoRestrictions")
+      ? Number(evaluateGeoOutcome(prefs.geoRestrictions, job) === "match")
+      : 0;
+    add("geoRestrictions", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.workingHourOverlap) {
+    const score = isFieldKnownForPreference(job, "workingHourOverlap")
+      ? Number(
+          segmentOverlap(prefs.workingHourOverlap, job.workingHourOverlap) > 0,
+        )
+      : 0;
+    add("workingHourOverlap", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.visaSponsorship !== undefined) {
+    const score = isFieldKnownForPreference(job, "visaSponsorship")
+      ? Number(prefs.visaSponsorship === job.visaSponsorship)
+      : 0;
+    add("visaSponsorship", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (
+    !queryRelevanceDisabled &&
+    (prefs.preferQueryRelevance === true ||
+      weights?.queryRelevance !== undefined)
+  ) {
     add(
-      "workingHourOverlap",
-      Number(
-        segmentOverlap(prefs.workingHourOverlap, job.workingHourOverlap) > 0,
+      "queryRelevance",
+      queryRelevanceScore(request.query, job),
+      DEFAULT_RANKING_WEIGHTS.queryRelevance,
+    );
+  }
+  if (
+    !titleRelevanceDisabled &&
+    (prefs.preferTitleRelevance === true ||
+      weights?.titleRelevance !== undefined)
+  ) {
+    add(
+      "titleRelevance",
+      titleRelevanceScore(request.query, job),
+      DEFAULT_RANKING_WEIGHTS.titleRelevance,
+    );
+  }
+  if (
+    !evidenceQualityDisabled &&
+    (prefs.preferEvidenceQuality === true ||
+      weights?.evidenceQuality !== undefined)
+  ) {
+    add(
+      "evidenceQuality",
+      evidenceQualityScore(job),
+      Math.max(
+        DEFAULT_RANKING_WEIGHTS.evidenceQuality,
+        DEFAULT_PREFERENCE_WEIGHT,
       ),
     );
-  if (prefs.visaSponsorship !== undefined)
+  }
+  if (
+    !sourceReliabilityDisabled &&
+    (prefs.preferSourceReliability === true ||
+      weights?.sourceReliability !== undefined)
+  ) {
     add(
-      "visaSponsorship",
-      Number(prefs.visaSponsorship === job.visaSponsorship),
+      "sourceReliability",
+      sourceReliabilityScore(job),
+      Math.max(
+        DEFAULT_RANKING_WEIGHTS.sourceReliability,
+        DEFAULT_PREFERENCE_WEIGHT,
+      ),
     );
-  if (prefs.preferQueryRelevance || weights?.queryRelevance !== undefined)
-    add("queryRelevance", queryRelevanceScore(request.query, job));
-  if (weights?.titleRelevance !== undefined)
-    add("titleRelevance", titleRelevanceScore(request.query, job));
-  if (prefs.preferEvidenceQuality || weights?.evidenceQuality !== undefined)
-    add("evidenceQuality", evidenceQualityScore(job));
-  if (prefs.preferSourceReliability || weights?.sourceReliability !== undefined)
-    add("sourceReliability", sourceReliabilityScore(job));
-  if (weights?.eligibilityCertainty !== undefined)
+  }
+  if (
+    !eligibilityCertaintyDisabled &&
+    (prefs.preferEligibilityCertainty === true ||
+      weights?.eligibilityCertainty !== undefined)
+  ) {
     add(
       "eligibilityCertainty",
       eligibilityCertaintyScore(matchStatus, uncertainFields),
+      DEFAULT_RANKING_WEIGHTS.eligibilityCertainty,
     );
+  }
 
-  // Sensible deterministic default ranking when no explicit ranking preferences are configured.
-  if (contributions.length === 0) {
-    if (prefs.preferQueryRelevance !== false) {
+  // 2. Default ranking profile (active in augment mode unless explicitly disabled).
+  if (mode === "augment") {
+    if (!queryRelevanceDisabled) {
       add(
         "queryRelevance",
         queryRelevanceScore(request.query, job),
         DEFAULT_RANKING_WEIGHTS.queryRelevance,
       );
+    }
+    if (!titleRelevanceDisabled) {
       add(
         "titleRelevance",
         titleRelevanceScore(request.query, job),
         DEFAULT_RANKING_WEIGHTS.titleRelevance,
       );
     }
-    if (prefs.preferEvidenceQuality !== false) {
+    if (!evidenceQualityDisabled) {
       add(
         "evidenceQuality",
         evidenceQualityScore(job),
         DEFAULT_RANKING_WEIGHTS.evidenceQuality,
       );
     }
-    if (prefs.preferSourceReliability !== false) {
+    if (!sourceReliabilityDisabled) {
       add(
         "sourceReliability",
         sourceReliabilityScore(job),
         DEFAULT_RANKING_WEIGHTS.sourceReliability,
       );
     }
-    if (prefs.preferRecent !== false) {
+    if (!recencyDisabled) {
       add(
         "recency",
         recencyScore(job, reference, true),
         DEFAULT_RANKING_WEIGHTS.recency,
       );
     }
-    add(
-      "eligibilityCertainty",
-      eligibilityCertaintyScore(matchStatus, uncertainFields),
-      DEFAULT_RANKING_WEIGHTS.eligibilityCertainty,
-    );
+    if (!eligibilityCertaintyDisabled) {
+      add(
+        "eligibilityCertainty",
+        eligibilityCertaintyScore(matchStatus, uncertainFields),
+        DEFAULT_RANKING_WEIGHTS.eligibilityCertainty,
+      );
+    }
   }
 
   const score = weightedAverage(contributions);

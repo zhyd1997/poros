@@ -167,6 +167,20 @@ test("new filters, confirmed-only policy, ranking weights, totalRequestBudget, a
   assert.equal(req.filters.unknownPolicy, "confirmed-only");
   assert.equal(req.preferences.weights.skills, 3);
   assert.equal(
+    searchRequestSchema.parse({
+      query: "dev",
+      preferences: { mode: "replace", skills: ["React"] },
+    }).preferences.mode,
+    "replace",
+  );
+  assert.equal(
+    searchRequestSchema.safeParse({
+      query: "dev",
+      preferences: { mode: "invalid" },
+    }).success,
+    false,
+  );
+  assert.equal(
     searchRequestSchema.safeParse({
       query: "dev",
       preferences: { weights: { skills: 0 } },
