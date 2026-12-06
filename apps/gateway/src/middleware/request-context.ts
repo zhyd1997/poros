@@ -57,11 +57,14 @@ export function createRequestContextMiddleware(deps: GatewayRuntimeDeps) {
     }
 
     if (c.req.method === "POST") {
-      const contentType = c.req.header("content-type")?.toLowerCase() ?? "";
-      if (!contentType.includes("application/json")) {
+      const rawContentType = c.req.header("content-type") ?? "";
+      const mediaType = rawContentType.split(";", 1)[0]?.trim().toLowerCase();
+      if (mediaType !== "application/json") {
         return jsonGatewayError(c, {
           code: "INVALID_REQUEST",
           message: "Content-Type must be application/json.",
+          source: "gateway",
+          usage: { upstreamDispatched: false, requests: 0 },
           event: "gateway.request.rejected",
           logSink: deps.logSink,
           now: deps.now,

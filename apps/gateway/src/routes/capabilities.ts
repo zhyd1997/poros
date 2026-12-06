@@ -1,11 +1,13 @@
 import {
   GATEWAY_API_VERSION,
   GATEWAY_LIMITS,
+  capabilitiesResponseSchema,
   type CapabilitiesResponse,
+  type GatewayProviderCapability,
 } from "@workspace/gateway-contracts";
 import { Hono } from "hono";
 import { jsonGatewayError } from "../http-error.js";
-import { checkEdgeRateLimit } from "../middleware/rate-limit.js";
+import { enforcePrincipalTierRateLimit } from "../middleware/rate-limit.js";
 import { emitGatewayLog } from "../observability/logger.js";
 import {
   listGatewayProviders,
@@ -22,35 +24,31 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
       return jsonGatewayError(c, {
         code: "AUTHENTICATION_FAILED",
         message: "Authentication failed.",
+        source: "gateway",
+        usage: { upstreamDispatched: false, requests: 0 },
         event: "gateway.capabilities.unauthenticated",
         logSink: deps.logSink,
         now: deps.now,
       });
     }
 
-    const rateDecision = await checkEdgeRateLimit(
-      c.env.RL_PRINCIPAL_STANDARD,
-      `principal:${principal.id}:capabilities`,
-      60_000,
-    );
-    if (!rateDecision.allowed) {
-      return jsonGatewayError(c, {
-        code: "RATE_LIMIT_EXCEEDED",
-        message: "Rate limit exceeded.",
-        retryable: true,
-        retryAfterMs: rateDecision.retryAfterMs,
+    const rateLimited = await enforcePrincipalTierRateLimit(
+      c,
+      principal,
+      deps,
+      {
         event: "gateway.capabilities.rate_limited",
-        logSink: deps.logSink,
-        now: deps.now,
-      });
-    }
+      },
+    );
+    if (rateLimited) return rateLimited;
 
     const runtimeConfig = c.get("runtimeConfig");
     const providers = listGatewayProviders(runtimeConfig)
       .filter((entry) => principal.allowedProviders.includes(entry.id))
       .map((entry) =>
         toPublicCapability(entry, runtimeConfig, principal.allowedOperations),
-      );
+      )
+      .filter((cap): cap is GatewayProviderCapability => cap !== null);
 
     const payload: CapabilitiesResponse = {
       apiVersion: GATEWAY_API_VERSION,
@@ -64,6 +62,19 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
       },
     };
 
+    const validated = capabilitiesResponseSchema.safeParse(payload);
+    if (!validated.success) {
+      return jsonGatewayError(c, {
+        code: "INTERNAL_ERROR",
+        message: "Gateway capabilities response failed schema validation.",
+        source: "gateway",
+        usage: { upstreamDispatched: false, requests: 0 },
+        event: "gateway.capabilities.invalid_response",
+        logSink: deps.logSink,
+        now: deps.now,
+      });
+    }
+
     const nowMs = (deps.now?.() ?? new Date()).getTime();
     emitGatewayLog(
       {
@@ -76,7 +87,7 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
       deps.logSink,
     );
 
-    return c.json(payload, 200);
+    return c.json(validated.data, 200);
   });
 
   return route;

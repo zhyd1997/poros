@@ -1,6 +1,10 @@
 import { Hono } from "hono";
 import { jsonGatewayError } from "./http-error.js";
 import { createAuthMiddleware } from "./middleware/auth.js";
+import {
+  createPreAuthRateLimitMiddleware,
+  enforceUnauthenticatedRateLimit,
+} from "./middleware/rate-limit.js";
 import { createRequestContextMiddleware } from "./middleware/request-context.js";
 import { createCapabilitiesRoute } from "./routes/capabilities.js";
 import { createExecuteRoute } from "./routes/execute.js";
@@ -17,8 +21,9 @@ export function createGatewayApp(deps: GatewayRuntimeDeps = {}) {
   const app = new Hono<GatewayAppEnv>();
 
   app.use("*", createRequestContextMiddleware(deps));
+  app.use("*", createPreAuthRateLimitMiddleware(deps));
 
-  // Public liveness and machine-readable OpenAPI contract routes (no secrets or internal config).
+  // Public liveness (exempt from API abuse counters) and OpenAPI contract routes.
   app.route("/health", createHealthRoute());
   app.route("/v1/openapi.json", createOpenApiRoute());
 
@@ -30,21 +35,33 @@ export function createGatewayApp(deps: GatewayRuntimeDeps = {}) {
   app.route("/v1/capabilities", createCapabilitiesRoute(deps));
   app.route("/v1/providers", createExecuteRoute(deps));
 
-  app.notFound((c) =>
-    jsonGatewayError(c, {
+  app.notFound(async (c) => {
+    if (!c.get("principal")) {
+      const limited = await enforceUnauthenticatedRateLimit(
+        c,
+        deps,
+        "gateway.rate_limit.unknown_route",
+      );
+      if (limited) return limited;
+    }
+    return jsonGatewayError(c, {
       code: "INVALID_REQUEST",
       message: "Route not found.",
+      source: "gateway",
+      usage: { upstreamDispatched: false, requests: 0 },
       statusOverride: 404,
       event: "gateway.not_found",
       logSink: deps.logSink,
       now: deps.now,
-    }),
-  );
+    });
+  });
 
   app.onError((_error, c) =>
     jsonGatewayError(c, {
       code: "INTERNAL_ERROR",
       message: "Internal gateway error.",
+      source: "gateway",
+      usage: { upstreamDispatched: false, requests: 0 },
       statusOverride: 500,
       event: "gateway.unhandled_error",
       logSink: deps.logSink,

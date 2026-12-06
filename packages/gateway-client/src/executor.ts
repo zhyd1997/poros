@@ -15,16 +15,42 @@ import {
 } from "@workspace/gateway-contracts";
 import { GatewayClient, GatewayClientError } from "./client.js";
 
-function emptyUsage(requests = 0) {
+function emptyUsage(requests = 0, retries = 0) {
   return {
     requests,
-    retries: 0,
+    retries,
     modelInvocations: 0,
     inputTokens: null,
     outputTokens: null,
     reportedCost: null,
     estimatedCost: null,
   };
+}
+
+const FALLBACK_UPSTREAM_DISPATCHED_CODES = new Set([
+  "PROVIDER_AUTH_FAILED",
+  "PROVIDER_TIMEOUT",
+  "UPSTREAM_RATE_LIMITED",
+  "UPSTREAM_CREDIT_EXHAUSTED",
+  "UPSTREAM_INVALID_RESPONSE",
+  "UPSTREAM_UNAVAILABLE",
+  "UPSTREAM_INVALID_REQUEST",
+  "UPSTREAM_FAILURE",
+]);
+
+function usageFromGatewayError(error: GatewayClientError) {
+  if (error.usage) {
+    const retries = error.usage.retries ?? 0;
+    if (!error.usage.upstreamDispatched) {
+      return emptyUsage(0, retries);
+    }
+    if (error.usage.requests !== undefined) {
+      return emptyUsage(error.usage.requests, retries);
+    }
+    // Conservative accounting when upstream dispatch occurred but exact count is uncertain.
+    return emptyUsage(1, retries);
+  }
+  return emptyUsage(FALLBACK_UPSTREAM_DISPATCHED_CODES.has(error.code) ? 1 : 0);
 }
 
 /**
@@ -90,15 +116,14 @@ export function createGatewayProviderExecutor(
           throw error;
         }
         if (error instanceof GatewayClientError) {
-          const mapped = mapGatewayErrorToSearchError(
-            request.provider,
-            error.toDetail(),
-          );
-          const upstreamAttempted = [
-            "PROVIDER_AUTH_FAILED",
-            "PROVIDER_TIMEOUT",
-            "UPSTREAM_FAILURE",
-          ].includes(error.code);
+          const detail = error.toDetail();
+          const mapped = mapGatewayErrorToSearchError(request.provider, {
+            ...detail,
+            ...(detail.scope === undefined &&
+            request.input.unit?.group !== undefined
+              ? { scope: request.input.unit.group }
+              : {}),
+          });
           return {
             provider: request.provider,
             operation: "search",
@@ -106,7 +131,7 @@ export function createGatewayProviderExecutor(
               opportunities: [],
               nextCursor: null,
               errors: [mapped],
-              usage: emptyUsage(upstreamAttempted ? 1 : 0),
+              usage: usageFromGatewayError(error),
             },
             metadata: {
               ...(error.requestId !== undefined
@@ -125,6 +150,9 @@ export function createGatewayProviderExecutor(
             errors: [
               {
                 provider: request.provider,
+                ...(request.input.unit?.group !== undefined
+                  ? { scope: request.input.unit.group }
+                  : {}),
                 code: "unavailable",
                 message: "Provider unavailable",
                 retryable: true,

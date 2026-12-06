@@ -174,21 +174,26 @@ export function buildGatewayOpenApiDocument(): GatewayOpenApiDocument {
               description: "Authorization failed",
               ...errorResponseRef,
             },
+            "408": {
+              description: "Request cancelled by caller",
+              ...errorResponseRef,
+            },
             "413": {
               description: "Request body exceeds Gateway limit",
               ...errorResponseRef,
             },
             "429": {
-              description: "Rate limit or daily quota exceeded",
+              description: "Gateway edge rate limit or daily quota exceeded",
               ...errorResponseRef,
             },
             "502": {
               description:
-                "Upstream provider failure or provider authentication failure",
+                "Upstream provider authentication, rate-limit, credit, invalid-request, or invalid-response failure",
               ...errorResponseRef,
             },
             "503": {
-              description: "Provider or quota subsystem unavailable",
+              description:
+                "Provider, upstream service, rate-limit binding, or quota subsystem unavailable",
               ...errorResponseRef,
             },
             "504": {

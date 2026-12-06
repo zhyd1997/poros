@@ -231,7 +231,11 @@ test("GatewayClient restores searchableContents and integrates with SearchEngine
 
   const rawExec = await client.executeSearch("exa", {
     operation: "search",
-    input: { query: { text: "Frontend", filters: {} }, cursor: null, limit: 10 },
+    input: {
+      query: { text: "Frontend", filters: {} },
+      cursor: null,
+      limit: 10,
+    },
   });
   assert.equal(
     getSearchableContent(rawExec.data.opportunities[0]),
@@ -277,4 +281,416 @@ test("GatewayClient restores searchableContents and integrates with SearchEngine
       (e) => e.provider === "jobo" && e.code === "rate-limited",
     ),
   );
+  // Pre-dispatch QUOTA_EXCEEDED must not fabricate upstream requests
+  const joboExec = result.metadata.providers.find((p) => p.provider === "jobo");
+  assert.equal(joboExec?.usage.requests, 0);
+});
+
+test("P0: GatewayClient enforces single deadline before headers even on non-cooperative transport without retries", async () => {
+  let calls = 0;
+  let lateCancelled = false;
+  const client = new GatewayClient(
+    {
+      baseUrl: "https://gateway.example.com",
+      token: TOKEN,
+      timeoutMs: 120,
+    },
+    {
+      fetch: async () => {
+        calls++;
+        // Intentionally ignore AbortSignal to prove client does not rely solely on cooperative transport.
+        return await new Promise((resolve) => {
+          setTimeout(() => {
+            const lateBody = new ReadableStream({
+              cancel() {
+                lateCancelled = true;
+              },
+            });
+            resolve(new Response(lateBody, { status: 200 }));
+          }, 220);
+        });
+      },
+    },
+  );
+
+  const started = performance.now();
+  await assert.rejects(
+    () => client.health(),
+    (err) =>
+      err instanceof GatewayClientError &&
+      err.code === "PROVIDER_TIMEOUT" &&
+      err.status === 504 &&
+      err.retryable === true,
+  );
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 220, `Expected timeout near 120ms, took ${elapsed}ms`);
+  assert.equal(calls, 1, "GatewayClient must not automatically retry");
+
+  // Wait for late response to settle and confirm its body is disposed cleanly.
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(lateCancelled, true);
+});
+
+test("P0: GatewayClient times out on stalled response body after headers are received and cancels stream", async () => {
+  let streamCancelled = false;
+  const client = new GatewayClient(
+    {
+      baseUrl: "https://gateway.example.com",
+      token: TOKEN,
+      timeoutMs: 120,
+    },
+    {
+      fetch: async () => {
+        // Headers resolve immediately, body stalls forever ignoring AbortSignal.
+        const stalledBody = new ReadableStream({
+          start() {},
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(stalledBody, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+  );
+
+  const started = performance.now();
+  await assert.rejects(
+    () => client.health(),
+    (err) =>
+      err instanceof GatewayClientError &&
+      err.code === "PROVIDER_TIMEOUT" &&
+      err.status === 504,
+  );
+  const elapsed = performance.now() - started;
+  assert.ok(
+    elapsed < 260,
+    `Expected stalled body timeout near 120ms, took ${elapsed}ms`,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(streamCancelled, true);
+});
+
+test("P0: GatewayClient times out on slowly streamed success body exceeding the single deadline", async () => {
+  let streamCancelled = false;
+  const timers = [];
+  const client = new GatewayClient(
+    {
+      baseUrl: "https://gateway.example.com",
+      token: TOKEN,
+      timeoutMs: 140,
+    },
+    {
+      fetch: async () => {
+        const encoder = new TextEncoder();
+        const chunks = ['{"status":', '"ok",', '"apiVersion":', '"v1"}'];
+        let index = 0;
+        const body = new ReadableStream({
+          pull(controller) {
+            return new Promise((resolve) => {
+              const t = setTimeout(() => {
+                if (index < chunks.length) {
+                  controller.enqueue(encoder.encode(chunks[index++]));
+                } else {
+                  controller.close();
+                }
+                resolve();
+              }, 60);
+              timers.push(t);
+            });
+          },
+          cancel() {
+            streamCancelled = true;
+            for (const t of timers) clearTimeout(t);
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+  );
+
+  await assert.rejects(
+    () => client.health(),
+    (err) =>
+      err instanceof GatewayClientError && err.code === "PROVIDER_TIMEOUT",
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(streamCancelled, true);
+  for (const t of timers) clearTimeout(t);
+});
+
+test("P0: GatewayClient times out on slowly streamed error body exceeding the deadline", async () => {
+  let streamCancelled = false;
+  const timers = [];
+  const client = new GatewayClient(
+    {
+      baseUrl: "https://gateway.example.com",
+      token: TOKEN,
+      timeoutMs: 120,
+    },
+    {
+      fetch: async () => {
+        const encoder = new TextEncoder();
+        const body = new ReadableStream({
+          pull(controller) {
+            return new Promise((resolve) => {
+              const t = setTimeout(() => {
+                controller.enqueue(encoder.encode('{"requestId":"r1"'));
+                resolve();
+              }, 80);
+              timers.push(t);
+            });
+          },
+          cancel() {
+            streamCancelled = true;
+            for (const t of timers) clearTimeout(t);
+          },
+        });
+        return new Response(body, {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+  );
+
+  await assert.rejects(
+    () => client.capabilities(),
+    (err) =>
+      err instanceof GatewayClientError &&
+      err.code === "PROVIDER_TIMEOUT" &&
+      err.status === 504,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(streamCancelled, true);
+  for (const t of timers) clearTimeout(t);
+});
+
+test("P0: GatewayClient distinguishes caller cancellation before dispatch and during body consumption from timeout", async () => {
+  let fetchCalled = false;
+  const preAbortController = new AbortController();
+  const customReason = new Error("caller-cancelled-before");
+  preAbortController.abort(customReason);
+
+  const client = new GatewayClient(
+    { baseUrl: "https://gateway.example.com", token: TOKEN, timeoutMs: 2000 },
+    {
+      fetch: async () => {
+        fetchCalled = true;
+        return jsonResponse({ status: "ok", apiVersion: "v1" });
+      },
+    },
+  );
+
+  await assert.rejects(
+    () => client.health(preAbortController.signal),
+    (err) => err === customReason && !(err instanceof GatewayClientError),
+  );
+  assert.equal(fetchCalled, false);
+
+  // Caller cancellation during stalled body read
+  let streamCancelled = false;
+  const midAbortController = new AbortController();
+  const midReason = new Error("caller-cancelled-mid-body");
+
+  const streamingClient = new GatewayClient(
+    { baseUrl: "https://gateway.example.com", token: TOKEN, timeoutMs: 5000 },
+    {
+      fetch: async () => {
+        const encoder = new TextEncoder();
+        let sentFirst = false;
+        const body = new ReadableStream({
+          pull(controller) {
+            if (!sentFirst) {
+              sentFirst = true;
+              controller.enqueue(encoder.encode('{"status":'));
+              setTimeout(() => midAbortController.abort(midReason), 25);
+              return;
+            }
+            // Stall forever on second chunk
+            return new Promise(() => {});
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+  );
+
+  await assert.rejects(
+    () => streamingClient.health(midAbortController.signal),
+    (err) => err === midReason && !(err instanceof GatewayClientError),
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(streamCancelled, true);
+});
+
+test("P0: GatewayClient enforces response size ceiling, succeeds within deadline, and cleans up streams", async () => {
+  let oversizedCancelled = false;
+  const client = new GatewayClient(
+    {
+      baseUrl: "https://gateway.example.com",
+      token: TOKEN,
+      timeoutMs: 1000,
+      maxResponseBytes: 4096,
+    },
+    {
+      fetch: async (url) => {
+        if (String(url).endsWith("/health")) {
+          const encoder = new TextEncoder();
+          const body = new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode('{"status":"ok",'));
+              controller.enqueue(encoder.encode('"apiVersion":"v1"}'));
+              controller.close();
+            },
+          });
+          return new Response(body, {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const oversizedBody = new ReadableStream({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(2048).fill(65));
+          },
+          cancel() {
+            oversizedCancelled = true;
+          },
+        });
+        return new Response(oversizedBody, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+  );
+
+  // Chunked success within deadline
+  const health = await client.health();
+  assert.deepEqual(health, { status: "ok", apiVersion: "v1" });
+
+  // Oversized response fails with UPSTREAM_INVALID_RESPONSE and cancels reader
+  await assert.rejects(
+    () => client.capabilities(),
+    (err) =>
+      err instanceof GatewayClientError &&
+      err.code === "UPSTREAM_INVALID_RESPONSE" &&
+      err.status === 502,
+  );
+  assert.equal(oversizedCancelled, true);
+});
+
+test("P1: Gateway executor reconstructs accurate usage from structured error envelopes without fabricating pre-dispatch requests", async () => {
+  const responses = [
+    // Pre-dispatch quota exhaustion -> 0 upstream requests
+    jsonResponse(
+      {
+        requestId: "r-quota",
+        error: {
+          code: "QUOTA_EXCEEDED",
+          message: "Daily quota exceeded.",
+          retryable: false,
+          retryAfterMs: 1000,
+          source: "gateway",
+          provider: "exa",
+          scope: "ats",
+          usage: { upstreamDispatched: false, requests: 0 },
+        },
+      },
+      429,
+    ),
+    // Upstream HTTP 402 credit exhaustion -> 1 upstream request, non-retryable rate-limited
+    jsonResponse(
+      {
+        requestId: "r-credit",
+        error: {
+          code: "UPSTREAM_CREDIT_EXHAUSTED",
+          message: "Upstream credits exhausted.",
+          retryable: false,
+          source: "upstream",
+          provider: "exa",
+          scope: "ats",
+          usage: { upstreamDispatched: true, requests: 1, retries: 0 },
+        },
+      },
+      502,
+    ),
+    // Upstream invalid JSON -> 1 upstream request, invalid-response
+    jsonResponse(
+      {
+        requestId: "r-invalid",
+        error: {
+          code: "UPSTREAM_INVALID_RESPONSE",
+          message: "Upstream returned invalid JSON.",
+          retryable: false,
+          source: "upstream",
+          provider: "exa",
+          scope: "ats",
+          usage: { upstreamDispatched: true, requests: 1, retries: 0 },
+        },
+      },
+      502,
+    ),
+  ];
+  let idx = 0;
+  const client = new GatewayClient(
+    { baseUrl: "https://gateway.example.com", token: TOKEN },
+    { fetch: async () => responses[idx++] },
+  );
+  const provider = createGatewaySearchProvider({
+    id: "exa",
+    capabilities: { pagination: false, filters: [] },
+    client,
+  });
+
+  const quotaPage = await provider.searchPage(
+    { text: "Engineer", filters: {} },
+    {
+      cursor: null,
+      limit: 10,
+      signal: new AbortController().signal,
+      unit: { id: "u0", group: "ats" },
+    },
+  );
+  assert.equal(quotaPage.usage.requests, 0);
+  assert.equal(quotaPage.errors[0]?.code, "rate-limited");
+  assert.equal(quotaPage.errors[0]?.retryable, false);
+  assert.equal(quotaPage.errors[0]?.scope, "ats");
+
+  const creditPage = await provider.searchPage(
+    { text: "Engineer", filters: {} },
+    {
+      cursor: null,
+      limit: 10,
+      signal: new AbortController().signal,
+      unit: { id: "u0", group: "ats" },
+    },
+  );
+  assert.equal(creditPage.usage.requests, 1);
+  assert.equal(creditPage.errors[0]?.code, "rate-limited");
+  assert.equal(creditPage.errors[0]?.retryable, false);
+
+  const invalidPage = await provider.searchPage(
+    { text: "Engineer", filters: {} },
+    {
+      cursor: null,
+      limit: 10,
+      signal: new AbortController().signal,
+      unit: { id: "u0", group: "ats" },
+    },
+  );
+  assert.equal(invalidPage.usage.requests, 1);
+  assert.equal(invalidPage.errors[0]?.code, "invalid-response");
+  assert.equal(invalidPage.errors[0]?.retryable, false);
 });

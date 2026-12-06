@@ -1,4 +1,5 @@
 import { getSearchableContent, type JobOpportunity } from "@workspace/core";
+import { GATEWAY_LIMITS } from "./schemas.js";
 
 const MIN_SECRET_LENGTH = 4;
 
@@ -61,6 +62,14 @@ export interface SanitizedOpportunitiesResult {
   redactedCount: number;
 }
 
+function sanitizeSearchableText(raw: string): string {
+  return raw
+    .replace(/\p{Cc}/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, GATEWAY_LIMITS.maxSearchableContentChars);
+}
+
 /**
  * Filter out any opportunity whose serialized fields or internal searchable
  * content contain a resolved secret, and extract bounded clean searchable
@@ -88,7 +97,10 @@ export function sanitizeOpportunitiesForGateway(
         // Belt-and-suspenders: never emit tainted searchable text.
         continue;
       }
-      searchableContents[String(index)] = searchable;
+      const cleaned = sanitizeSearchableText(searchable);
+      if (cleaned) {
+        searchableContents[String(index)] = cleaned;
+      }
     }
   }
 

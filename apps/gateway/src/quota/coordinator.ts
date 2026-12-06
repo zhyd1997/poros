@@ -26,21 +26,30 @@ export type QuotaReservationResult =
       readonly resetAt: string;
       readonly principalRemaining: number;
       readonly providerRemaining: number;
+      readonly principalProviderRemaining?: number;
     }
   | {
       readonly allowed: false;
+      readonly conflict?: false;
       readonly exceededScope: QuotaExceededScope;
       readonly bucketDate: string;
       readonly resetAt: string;
       readonly retryAfterSeconds: number;
       readonly limit: number;
       readonly used: number;
+    }
+  | {
+      readonly allowed: false;
+      readonly conflict: true;
+      readonly reason: "reservation-parameter-mismatch" | "invalid-parameters";
+      readonly bucketDate: string;
     };
 
 export interface QuotaUsageSnapshot {
   readonly bucketDate: string;
   readonly principalUsed: number;
   readonly providerUsed: number;
+  readonly principalProviderUsed: number;
   readonly reservationCount: number;
 }
 
@@ -70,13 +79,21 @@ function cutoffBucketDate(nowMs: number, retentionDays: number): string {
     .slice(0, 10);
 }
 
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
 /**
  * Authoritative SQLite-backed Durable Object for global daily quota enforcement
  * across all Cloudflare Worker edge locations.
  *
  * All limit checks and counter increments run synchronously inside
  * `this.ctx.storage.transactionSync()` so concurrent bursts cannot race past
- * per-principal or per-provider shared daily ceilings.
+ * per-principal, per-provider, or per-principal-per-provider daily ceilings.
+ *
+ * Internal reservation idempotency is keyed strictly by `(reservationId,
+ * bucketDate, principalId, providerId, operation, units)` and never implies
+ * end-to-end HTTP request idempotency.
  */
 export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
   constructor(ctx: DurableObjectState, env: CloudflareBindings) {
@@ -147,31 +164,48 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
   async reserveQuota(
     input: QuotaReservationInput,
   ): Promise<QuotaReservationResult> {
-    if (
-      !input.reservationId ||
-      !input.principalId ||
-      !input.providerId ||
-      !Number.isSafeInteger(input.units) ||
-      input.units < 1
-    ) {
-      throw new Error("Invalid quota reservation parameters");
-    }
-
     const nowMs =
       typeof input.nowMs === "number" && Number.isFinite(input.nowMs)
         ? input.nowMs
         : Date.now();
-    const nowIso = new Date(nowMs).toISOString();
     const bucketDate = utcBucketDate(nowMs);
+
+    if (
+      !input.reservationId?.trim() ||
+      !input.principalId?.trim() ||
+      !input.providerId?.trim() ||
+      !input.operation?.trim() ||
+      !isPositiveSafeInt(input.units) ||
+      !isPositiveSafeInt(input.principalDailyLimit) ||
+      !isPositiveSafeInt(input.providerDailyLimit) ||
+      (input.principalProviderDailyLimit !== undefined &&
+        !isPositiveSafeInt(input.principalProviderDailyLimit))
+    ) {
+      return {
+        allowed: false,
+        conflict: true,
+        reason: "invalid-parameters",
+        bucketDate,
+      };
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
     const resetMs = nextUtcMidnightMs(nowMs);
     const resetAt = new Date(resetMs).toISOString();
     const retryAfterSeconds = Math.max(1, Math.ceil((resetMs - nowMs) / 1000));
+    const pairKey = `${input.principalId}:${input.providerId}`;
 
     const result = this.ctx.storage.transactionSync(
       (): QuotaReservationResult => {
         const existing = this.ctx.storage.sql
-          .exec<{ bucket_date: string }>(
-            "SELECT bucket_date FROM quota_reservations WHERE reservation_id = ?",
+          .exec<{
+            bucket_date: string;
+            principal_id: string;
+            provider_id: string;
+            operation: string;
+            units: number;
+          }>(
+            "SELECT bucket_date, principal_id, provider_id, operation, units FROM quota_reservations WHERE reservation_id = ?",
             input.reservationId,
           )
           .toArray();
@@ -186,12 +220,32 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
           "provider",
           input.providerId,
         );
+        const pairUsed = this.#readUsed(
+          bucketDate,
+          "principal_provider",
+          pairKey,
+        );
 
         if (existing.length > 0) {
+          const prior = existing[0]!;
+          const matches =
+            prior.bucket_date === bucketDate &&
+            prior.principal_id === input.principalId &&
+            prior.provider_id === input.providerId &&
+            prior.operation === input.operation &&
+            prior.units === input.units;
+          if (!matches) {
+            return {
+              allowed: false,
+              conflict: true,
+              reason: "reservation-parameter-mismatch",
+              bucketDate: prior.bucket_date,
+            };
+          }
           return {
             allowed: true,
             alreadyReserved: true,
-            bucketDate: existing[0]!.bucket_date,
+            bucketDate: prior.bucket_date,
             resetAt,
             principalRemaining: Math.max(
               0,
@@ -201,6 +255,14 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
               0,
               input.providerDailyLimit - providerUsed,
             ),
+            ...(input.principalProviderDailyLimit !== undefined
+              ? {
+                  principalProviderRemaining: Math.max(
+                    0,
+                    input.principalProviderDailyLimit - pairUsed,
+                  ),
+                }
+              : {}),
           };
         }
 
@@ -228,24 +290,19 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
           };
         }
 
-        const pairKey = `${input.principalId}:${input.providerId}`;
-        if (input.principalProviderDailyLimit !== undefined) {
-          const pairUsed = this.#readUsed(
+        if (
+          input.principalProviderDailyLimit !== undefined &&
+          pairUsed + input.units > input.principalProviderDailyLimit
+        ) {
+          return {
+            allowed: false,
+            exceededScope: "principal_provider",
             bucketDate,
-            "principal_provider",
-            pairKey,
-          );
-          if (pairUsed + input.units > input.principalProviderDailyLimit) {
-            return {
-              allowed: false,
-              exceededScope: "principal_provider",
-              bucketDate,
-              resetAt,
-              retryAfterSeconds,
-              limit: input.principalProviderDailyLimit,
-              used: pairUsed,
-            };
-          }
+            resetAt,
+            retryAfterSeconds,
+            limit: input.principalProviderDailyLimit,
+            used: pairUsed,
+          };
         }
 
         const nextPrincipalUsed = this.#incrementCounter(
@@ -262,15 +319,14 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
           input.units,
           nowIso,
         );
-        if (input.principalProviderDailyLimit !== undefined) {
-          this.#incrementCounter(
-            bucketDate,
-            "principal_provider",
-            pairKey,
-            input.units,
-            nowIso,
-          );
-        }
+        // Always track principal_provider usage so mid-day policy overrides see full daily usage.
+        const nextPairUsed = this.#incrementCounter(
+          bucketDate,
+          "principal_provider",
+          pairKey,
+          input.units,
+          nowIso,
+        );
 
         this.ctx.storage.sql.exec(
           `INSERT INTO quota_reservations (
@@ -298,6 +354,14 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
             0,
             input.providerDailyLimit - nextProviderUsed,
           ),
+          ...(input.principalProviderDailyLimit !== undefined
+            ? {
+                principalProviderRemaining: Math.max(
+                  0,
+                  input.principalProviderDailyLimit - nextPairUsed,
+                ),
+              }
+            : {}),
         };
       },
     );
@@ -319,11 +383,22 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
     reservationId: string,
     status: "completed" | "failed_upstream",
   ): Promise<void> {
+    if (!reservationId?.trim()) return;
     this.ctx.storage.sql.exec(
       "UPDATE quota_reservations SET status = ? WHERE reservation_id = ?",
       status,
       reservationId,
     );
+  }
+
+  async getReservationStatus(reservationId: string): Promise<string | null> {
+    const rows = this.ctx.storage.sql
+      .exec<{ status: string }>(
+        "SELECT status FROM quota_reservations WHERE reservation_id = ?",
+        reservationId,
+      )
+      .toArray();
+    return rows[0]?.status ?? null;
   }
 
   async getUsageSnapshot(
@@ -334,6 +409,11 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
     const bucketDate = utcBucketDate(nowMs);
     const principalUsed = this.#readUsed(bucketDate, "principal", principalId);
     const providerUsed = this.#readUsed(bucketDate, "provider", providerId);
+    const principalProviderUsed = this.#readUsed(
+      bucketDate,
+      "principal_provider",
+      `${principalId}:${providerId}`,
+    );
     const countRows = this.ctx.storage.sql
       .exec<{ count: number }>(
         "SELECT COUNT(*) as count FROM quota_reservations",
@@ -343,6 +423,7 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
       bucketDate,
       principalUsed,
       providerUsed,
+      principalProviderUsed,
       reservationCount: countRows[0]?.count ?? 0,
     };
   }
@@ -351,6 +432,9 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
     nowMs = Date.now(),
     retentionDays = RETENTION_DAYS,
   ): Promise<{ deletedCounters: number; deletedReservations: number }> {
+    if (!isPositiveSafeInt(retentionDays)) {
+      throw new Error("Invalid retentionDays parameter");
+    }
     const cutoff = cutoffBucketDate(nowMs, retentionDays);
     return this.ctx.storage.transactionSync(() => {
       const countersCount =
@@ -385,6 +469,21 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
   }
 
   override async alarm(): Promise<void> {
-    await this.pruneExpiredRecords(Date.now(), RETENTION_DAYS);
+    const nowMs = Date.now();
+    await this.pruneExpiredRecords(nowMs, RETENTION_DAYS);
+
+    // Reschedule cleanup only while unexpired rows remain so idle DOs eventually go quiet.
+    const remaining =
+      (this.ctx.storage.sql
+        .exec<{ count: number }>("SELECT COUNT(*) as count FROM quota_counters")
+        .toArray()[0]?.count ?? 0) +
+      (this.ctx.storage.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) as count FROM quota_reservations",
+        )
+        .toArray()[0]?.count ?? 0);
+    if (remaining > 0) {
+      await this.ctx.storage.setAlarm(nextUtcMidnightMs(nowMs) + 60_000);
+    }
   }
 }

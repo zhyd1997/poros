@@ -2,6 +2,8 @@ import {
   gatewayErrorHttpStatus,
   type GatewayErrorCode,
   type GatewayErrorEnvelope,
+  type GatewayErrorSource,
+  type GatewayErrorUsage,
   type GatewayOperation,
 } from "@workspace/gateway-contracts";
 import type { Context } from "hono";
@@ -14,6 +16,9 @@ export interface ErrorResponseOptions {
   readonly message: string;
   readonly retryable?: boolean;
   readonly retryAfterMs?: number;
+  readonly source?: GatewayErrorSource;
+  readonly scope?: string;
+  readonly usage?: GatewayErrorUsage;
   readonly statusOverride?: ContentfulStatusCode;
   readonly event?: string;
   readonly provider?: string;
@@ -42,6 +47,10 @@ export function jsonGatewayError(
       ...(options.retryAfterMs !== undefined
         ? { retryAfterMs: options.retryAfterMs }
         : {}),
+      ...(options.source !== undefined ? { source: options.source } : {}),
+      ...(options.provider !== undefined ? { provider: options.provider } : {}),
+      ...(options.scope !== undefined ? { scope: options.scope } : {}),
+      ...(options.usage !== undefined ? { usage: options.usage } : {}),
     },
   };
 

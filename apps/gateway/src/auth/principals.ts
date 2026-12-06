@@ -1,4 +1,5 @@
 import {
+  GATEWAY_LIMITS,
   gatewayOperationSchema,
   gatewayProviderIdSchema,
   type GatewayOperation,
@@ -43,6 +44,11 @@ export const principalsConfigSchema = z
     ({ principals }) =>
       new Set(principals.map((p) => p.id)).size === principals.length,
     "Principal IDs must be unique",
+  )
+  .refine(
+    ({ principals }) =>
+      new Set(principals.map((p) => p.tokenSha256)).size === principals.length,
+    "Principal token digests must be unique",
   );
 
 export type PrincipalsConfig = z.infer<typeof principalsConfigSchema>;
@@ -107,6 +113,14 @@ export async function sha256Hex(value: string): Promise<string> {
     .join("");
 }
 
+export function validatePrincipalsConfig(raw: unknown): PrincipalsConfig {
+  const validated = principalsConfigSchema.safeParse(raw);
+  if (!validated.success) {
+    throw new Error("GATEWAY_PRINCIPALS_JSON failed policy validation");
+  }
+  return validated.data;
+}
+
 export function parsePrincipalsConfig(
   rawJson: string | undefined,
 ): PrincipalsConfig {
@@ -119,11 +133,7 @@ export function parsePrincipalsConfig(
   } catch {
     throw new Error("GATEWAY_PRINCIPALS_JSON is not valid JSON");
   }
-  const validated = principalsConfigSchema.safeParse(parsed);
-  if (!validated.success) {
-    throw new Error("GATEWAY_PRINCIPALS_JSON failed policy validation");
-  }
-  return validated.data;
+  return validatePrincipalsConfig(parsed);
 }
 
 export function extractBearerToken(
@@ -131,6 +141,9 @@ export function extractBearerToken(
 ): { token: string } | { error: "missing-header" | "malformed-header" } {
   if (!authorizationHeader) {
     return { error: "missing-header" };
+  }
+  if (authorizationHeader.length > GATEWAY_LIMITS.maxAuthorizationHeaderBytes) {
+    return { error: "malformed-header" };
   }
   const match = BEARER_HEADER_PATTERN.exec(authorizationHeader.trim());
   if (!match || !match[1]) {
@@ -155,15 +168,17 @@ export async function verifyBearerToken(
 
   const presentedDigest = await sha256Bytes(extracted.token);
   let matched: PrincipalPolicy | null = null;
+  let matchCount = 0;
 
   for (const candidate of config.principals) {
     const expectedDigest = hexToBytes(candidate.tokenSha256);
     if (timingSafeEqual32(presentedDigest, expectedDigest)) {
       matched = candidate;
+      matchCount++;
     }
   }
 
-  if (!matched) {
+  if (!matched || matchCount !== 1) {
     return { ok: false, reason: "invalid-token" };
   }
   if (!matched.enabled) {
@@ -181,8 +196,8 @@ export async function verifyBearerToken(
     ok: true,
     principal: {
       id: matched.id,
-      allowedProviders: [...matched.allowedProviders],
-      allowedOperations: [...matched.allowedOperations],
+      allowedProviders: [...new Set(matched.allowedProviders)],
+      allowedOperations: [...new Set(matched.allowedOperations)],
       rateLimitTier: matched.rateLimitTier,
       dailyQuotaUnits: matched.dailyQuotaUnits,
       providerDailyQuotaOverrides: {

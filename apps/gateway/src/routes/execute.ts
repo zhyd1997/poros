@@ -1,24 +1,32 @@
 import {
   GATEWAY_LIMITS,
   containsAnySecret,
+  expandExecuteResponseSchema,
   gatewayExecuteRequestSchema,
   gatewayProviderIdSchema,
   normalizeSecrets,
   sanitizeOpportunitiesForGateway,
+  searchExecuteResponseSchema,
   type ExpandExecuteResponse,
   type GatewayErrorCode,
+  type GatewayErrorSource,
+  type GatewayErrorUsage,
   type SearchExecuteResponse,
 } from "@workspace/gateway-contracts";
+import { LlmUpstreamError } from "@workspace/llm";
 import { Hono } from "hono";
 import { authorizeProviderOperation } from "../auth/authorize.js";
-import { providerDailyQuotaFor, quotaUnitsForOperation } from "../config.js";
+import { providerDailyQuotaFor } from "../config.js";
 import {
   CredentialResolutionError,
   createSecretsStoreCredentialResolver,
   type ProviderCredentials,
 } from "../credentials/resolver.js";
 import { jsonGatewayError } from "../http-error.js";
-import { checkEdgeRateLimit } from "../middleware/rate-limit.js";
+import {
+  enforceExpensiveOperationRateLimit,
+  enforcePrincipalTierRateLimit,
+} from "../middleware/rate-limit.js";
 import { readBoundedRequestJson } from "../middleware/request-context.js";
 import { emitGatewayLog } from "../observability/logger.js";
 import {
@@ -26,6 +34,8 @@ import {
   instantiateGatewayQueryExpander,
   instantiateGatewaySearchProvider,
   requiresUpstreamCredentials,
+  resolveExecutionQuotaUnits,
+  validateGatewaySearchInput,
 } from "../providers/registry.js";
 import {
   QuotaUnavailableError,
@@ -33,62 +43,246 @@ import {
 } from "../quota/service.js";
 import type { GatewayAppEnv, GatewayRuntimeDeps } from "../types.js";
 
-function mapPrimaryProviderError(
-  code: string,
-  retryable: boolean,
-  retryAfterMs?: number,
-): {
+function mapPrimaryProviderError(params: {
+  code: string;
+  retryable: boolean;
+  retryAfterMs?: number;
+  upstreamRequests: number;
+  retries: number;
+  serverTimedOut: boolean;
+  clientAborted: boolean;
+}): {
   gatewayCode: GatewayErrorCode;
   message: string;
   retryable: boolean;
   retryAfterMs?: number;
+  source: GatewayErrorSource;
+  usage: GatewayErrorUsage;
 } {
-  switch (code) {
+  const upstreamDispatched = params.upstreamRequests > 0;
+  const usage: GatewayErrorUsage = {
+    upstreamDispatched,
+    requests: params.upstreamRequests,
+    retries: params.retries,
+  };
+
+  if (params.code === "cancelled") {
+    if (params.serverTimedOut && !params.clientAborted) {
+      return {
+        gatewayCode: "PROVIDER_TIMEOUT",
+        message: "Upstream provider request timed out.",
+        retryable: true,
+        source: "upstream",
+        usage: {
+          ...usage,
+          ...(upstreamDispatched ? { uncertain: true } : {}),
+        },
+      };
+    }
+    return {
+      gatewayCode: "REQUEST_CANCELLED",
+      message: "Request was cancelled by caller.",
+      retryable: false,
+      source: "client",
+      usage: {
+        ...usage,
+        ...(upstreamDispatched ? { uncertain: true } : {}),
+      },
+    };
+  }
+
+  switch (params.code) {
     case "unauthorized":
       return {
         gatewayCode: "PROVIDER_AUTH_FAILED",
         message: "Upstream provider authentication failed.",
         retryable: false,
+        source: "upstream",
+        usage,
       };
     case "timeout":
       return {
         gatewayCode: "PROVIDER_TIMEOUT",
         message: "Upstream provider request timed out.",
         retryable: true,
+        ...(params.retryAfterMs !== undefined
+          ? { retryAfterMs: params.retryAfterMs }
+          : {}),
+        source: "upstream",
+        usage: {
+          ...usage,
+          ...(upstreamDispatched ? { uncertain: true } : {}),
+        },
       };
     case "rate-limited":
+      if (!params.retryable) {
+        return {
+          gatewayCode: "UPSTREAM_CREDIT_EXHAUSTED",
+          message: "Upstream provider credit or billing limit reached.",
+          retryable: false,
+          ...(params.retryAfterMs !== undefined
+            ? { retryAfterMs: params.retryAfterMs }
+            : {}),
+          source: "upstream",
+          usage,
+        };
+      }
       return {
-        gatewayCode: "UPSTREAM_FAILURE",
-        message: "Upstream provider rate limit or credit limit reached.",
-        retryable,
-        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        gatewayCode: "UPSTREAM_RATE_LIMITED",
+        message: "Upstream provider rate limit reached.",
+        retryable: true,
+        ...(params.retryAfterMs !== undefined
+          ? { retryAfterMs: params.retryAfterMs }
+          : {}),
+        source: "upstream",
+        usage,
       };
     case "invalid-request":
+      if (upstreamDispatched) {
+        return {
+          gatewayCode: "UPSTREAM_INVALID_REQUEST",
+          message: "Upstream provider rejected request parameters.",
+          retryable: false,
+          source: "upstream",
+          usage,
+        };
+      }
       return {
         gatewayCode: "INVALID_REQUEST",
         message: "Provider rejected request parameters.",
         retryable: false,
-      };
-    case "cancelled":
-      return {
-        gatewayCode: "PROVIDER_TIMEOUT",
-        message: "Request was cancelled.",
-        retryable: false,
+        source: "gateway",
+        usage,
       };
     case "unavailable":
       return {
-        gatewayCode: "PROVIDER_UNAVAILABLE",
+        gatewayCode: "UPSTREAM_UNAVAILABLE",
         message: "Upstream provider is temporarily unavailable.",
-        retryable,
-        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        retryable: params.retryable,
+        ...(params.retryAfterMs !== undefined
+          ? { retryAfterMs: params.retryAfterMs }
+          : {}),
+        source: "upstream",
+        usage,
       };
+    case "invalid-response":
     default:
       return {
-        gatewayCode: "UPSTREAM_FAILURE",
+        gatewayCode: "UPSTREAM_INVALID_RESPONSE",
         message: "Upstream provider returned an invalid response.",
         retryable: false,
+        source: "upstream",
+        usage,
       };
   }
+}
+
+function mapLlmError(
+  error: unknown,
+  serverTimedOut: boolean,
+  clientAborted: boolean,
+): {
+  gatewayCode: GatewayErrorCode;
+  message: string;
+  retryable: boolean;
+  retryAfterMs?: number;
+  source: GatewayErrorSource;
+  usage: GatewayErrorUsage;
+} {
+  if (clientAborted && !serverTimedOut) {
+    return {
+      gatewayCode: "REQUEST_CANCELLED",
+      message: "Request was cancelled by caller.",
+      retryable: false,
+      source: "client",
+      usage: { upstreamDispatched: true, uncertain: true },
+    };
+  }
+  if (serverTimedOut) {
+    return {
+      gatewayCode: "PROVIDER_TIMEOUT",
+      message: "Upstream LLM request timed out.",
+      retryable: true,
+      source: "upstream",
+      usage: { upstreamDispatched: true, uncertain: true },
+    };
+  }
+  if (error instanceof LlmUpstreamError) {
+    const usage: GatewayErrorUsage = {
+      upstreamDispatched: error.upstreamDispatched,
+      requests: error.upstreamDispatched ? 1 : 0,
+      retries: 0,
+    };
+    switch (error.kind) {
+      case "unauthorized":
+        return {
+          gatewayCode: "PROVIDER_AUTH_FAILED",
+          message: "Upstream LLM authentication failed.",
+          retryable: false,
+          source: "upstream",
+          usage,
+        };
+      case "credit-exhausted":
+        return {
+          gatewayCode: "UPSTREAM_CREDIT_EXHAUSTED",
+          message: "Upstream LLM credit or billing limit reached.",
+          retryable: false,
+          retryAfterMs: error.retryAfterMs,
+          source: "upstream",
+          usage,
+        };
+      case "rate-limited":
+        return {
+          gatewayCode: "UPSTREAM_RATE_LIMITED",
+          message: "Upstream LLM rate limit reached.",
+          retryable: true,
+          retryAfterMs: error.retryAfterMs,
+          source: "upstream",
+          usage,
+        };
+      case "timeout":
+        return {
+          gatewayCode: "PROVIDER_TIMEOUT",
+          message: "Upstream LLM request timed out.",
+          retryable: true,
+          retryAfterMs: error.retryAfterMs,
+          source: "upstream",
+          usage: { ...usage, uncertain: error.upstreamDispatched },
+        };
+      case "invalid-request":
+        return {
+          gatewayCode: "UPSTREAM_INVALID_REQUEST",
+          message: "Upstream LLM rejected request parameters.",
+          retryable: false,
+          source: "upstream",
+          usage,
+        };
+      case "invalid-response":
+        return {
+          gatewayCode: "UPSTREAM_INVALID_RESPONSE",
+          message: "Upstream LLM returned an invalid response.",
+          retryable: false,
+          source: "upstream",
+          usage,
+        };
+      case "unavailable":
+        return {
+          gatewayCode: "UPSTREAM_UNAVAILABLE",
+          message: "Upstream LLM is temporarily unavailable.",
+          retryable: error.retryable,
+          retryAfterMs: error.retryAfterMs,
+          source: "upstream",
+          usage,
+        };
+    }
+  }
+  return {
+    gatewayCode: "UPSTREAM_FAILURE",
+    message: "Upstream provider execution failed.",
+    retryable: false,
+    source: "upstream",
+    usage: { upstreamDispatched: true, uncertain: true },
+  };
 }
 
 export function createExecuteRoute(deps: GatewayRuntimeDeps) {
@@ -101,19 +295,34 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       return jsonGatewayError(c, {
         code: "AUTHENTICATION_FAILED",
         message: "Authentication failed.",
+        source: "gateway",
+        usage: { upstreamDispatched: false, requests: 0 },
         event: "gateway.execute.unauthenticated",
         logSink: deps.logSink,
         now: deps.now,
       });
     }
 
-    // Step 4a: Validate providerId path parameter.
+    // Step 4: Enforce principal-specific rate-limit tier (standard vs restricted)
+    // immediately after authentication so callers cannot bypass tier limits with
+    // invalid payloads or authorization probes.
+    const principalRlFailure = await enforcePrincipalTierRateLimit(
+      c,
+      principal,
+      deps,
+      { event: "gateway.execute.rate_limited" },
+    );
+    if (principalRlFailure) return principalRlFailure;
+
+    // Step 5a: Validate providerId path parameter.
     const rawProviderId = c.req.param("providerId");
     const parsedProviderId = gatewayProviderIdSchema.safeParse(rawProviderId);
     if (!parsedProviderId.success) {
       return jsonGatewayError(c, {
         code: "INVALID_REQUEST",
         message: "Invalid provider identifier.",
+        source: "gateway",
+        usage: { upstreamDispatched: false, requests: 0 },
         event: "gateway.execute.invalid_provider",
         logSink: deps.logSink,
         now: deps.now,
@@ -121,7 +330,7 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
     }
     const providerId = parsedProviderId.data;
 
-    // Step 4b: Read bounded JSON body and strictly validate against shared schema.
+    // Step 5b: Read bounded JSON body and strictly validate against shared schema.
     const bodyRead = await readBoundedRequestJson(
       c.req.raw,
       GATEWAY_LIMITS.maxRequestBodyBytes,
@@ -133,6 +342,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           bodyRead.reason === "too-large"
             ? "Request body exceeds maximum allowed size."
             : "Request body must be valid JSON.",
+        source: "gateway",
+        usage: { upstreamDispatched: false, requests: 0 },
         statusOverride: bodyRead.reason === "too-large" ? 413 : 400,
         provider: providerId,
         event: "gateway.execute.invalid_body",
@@ -146,6 +357,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       return jsonGatewayError(c, {
         code: "INVALID_REQUEST",
         message: "Request payload failed schema validation.",
+        source: "gateway",
+        usage: { upstreamDispatched: false, requests: 0 },
         provider: providerId,
         event: "gateway.execute.invalid_payload",
         logSink: deps.logSink,
@@ -154,8 +367,12 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
     }
     const execRequest = parsedBody.data;
     const operation = execRequest.operation;
+    const requestScope =
+      execRequest.operation === "search"
+        ? execRequest.input.unit?.group
+        : undefined;
 
-    // Step 5: Enforce authorization BEFORE rate limits, credentials, quota, or upstream dispatch.
+    // Step 6: Enforce authorization BEFORE expensive rate limits, credentials, quota, or upstream dispatch.
     const authz = authorizeProviderOperation(principal, providerId, operation);
     if (!authz.allowed) {
       return jsonGatewayError(c, {
@@ -164,6 +381,9 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           authz.reason === "provider-not-allowed"
             ? "Caller is not authorized to access this provider."
             : "Caller is not authorized to perform this operation.",
+        source: "gateway",
+        scope: requestScope,
+        usage: { upstreamDispatched: false, requests: 0 },
         provider: providerId,
         operation,
         event: "gateway.execute.forbidden",
@@ -172,33 +392,16 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       });
     }
 
-    // Step 6: Edge rate limiting (standard principal limit + expensive operation limit).
-    const standardRl = await checkEdgeRateLimit(
-      c.env.RL_PRINCIPAL_STANDARD,
-      `principal:${principal.id}`,
-      60_000,
-    );
-    if (!standardRl.allowed) {
-      return jsonGatewayError(c, {
-        code: "RATE_LIMIT_EXCEEDED",
-        message: "Principal rate limit exceeded.",
-        retryable: true,
-        retryAfterMs: standardRl.retryAfterMs,
-        provider: providerId,
-        operation,
-        event: "gateway.execute.rate_limited",
-        logSink: deps.logSink,
-        now: deps.now,
-      });
-    }
-
-    // Step 7: Validate server-side provider registration, operation support, and configuration.
+    // Step 7: Validate server-side provider registration, operation support, and availability.
     const runtimeConfig = c.get("runtimeConfig");
     const entry = findGatewayProvider(providerId, runtimeConfig);
     if (!entry) {
       return jsonGatewayError(c, {
         code: "UNSUPPORTED_OPERATION",
         message: "Provider is not registered in this Gateway.",
+        source: "gateway",
+        scope: requestScope,
+        usage: { upstreamDispatched: false, requests: 0 },
         provider: providerId,
         operation,
         event: "gateway.execute.unknown_provider",
@@ -210,6 +413,9 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       return jsonGatewayError(c, {
         code: "UNSUPPORTED_OPERATION",
         message: "Operation is not supported for this provider.",
+        source: "gateway",
+        scope: requestScope,
+        usage: { upstreamDispatched: false, requests: 0 },
         provider: providerId,
         operation,
         event: "gateway.execute.unsupported_operation",
@@ -222,6 +428,9 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         code: "PROVIDER_UNAVAILABLE",
         message:
           entry.unavailableReason ?? "Provider is currently unavailable.",
+        source: "gateway",
+        scope: requestScope,
+        usage: { upstreamDispatched: false, requests: 0 },
         provider: providerId,
         operation,
         event: "gateway.execute.provider_unavailable",
@@ -230,44 +439,38 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       });
     }
 
+    // Step 8: Additional burst protection for expensive providers and LLM expansion.
     if (entry.expensive || operation === "expand") {
-      const expensiveRl = await checkEdgeRateLimit(
-        c.env.RL_PRINCIPAL_EXPENSIVE,
-        `principal:${principal.id}:${providerId}`,
-        60_000,
+      const expensiveRlFailure = await enforceExpensiveOperationRateLimit(
+        c,
+        principal,
+        providerId,
+        operation,
+        deps,
       );
-      if (!expensiveRl.allowed) {
-        return jsonGatewayError(c, {
-          code: "RATE_LIMIT_EXCEEDED",
-          message: "Provider burst rate limit exceeded.",
-          retryable: true,
-          retryAfterMs: expensiveRl.retryAfterMs,
-          provider: providerId,
-          operation,
-          event: "gateway.execute.rate_limited_expensive",
-          logSink: deps.logSink,
-          now: deps.now,
-        });
-      }
+      if (expensiveRlFailure) return expensiveRlFailure;
     }
 
     const fetchImpl = deps.fetch ?? fetch;
     const now = deps.now ?? (() => new Date());
 
-    // Pre-validate provider options or LLM model allowlist before resolving secrets or reserving quota.
+    // Step 9: Strictly validate provider options, cursor, execution unit, or LLM model allowlist
+    // BEFORE resolving secrets or reserving authoritative quota.
     if (execRequest.operation === "search") {
       try {
-        instantiateGatewaySearchProvider({
+        validateGatewaySearchInput({
           providerId,
-          options: execRequest.input.options,
-          credentials: { kind: "none", values: {} },
+          input: execRequest.input,
           fetchImpl,
           now,
         });
       } catch {
         return jsonGatewayError(c, {
           code: "INVALID_REQUEST",
-          message: "Invalid provider options.",
+          message: "Invalid provider options or pagination parameters.",
+          source: "gateway",
+          scope: requestScope,
+          usage: { upstreamDispatched: false, requests: 0 },
           provider: providerId,
           operation,
           event: "gateway.execute.invalid_options",
@@ -283,6 +486,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         return jsonGatewayError(c, {
           code: "INVALID_REQUEST",
           message: "Requested LLM model is not permitted.",
+          source: "gateway",
+          usage: { upstreamDispatched: false, requests: 0 },
           provider: providerId,
           operation,
           event: "gateway.execute.disallowed_model",
@@ -292,7 +497,7 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       }
     }
 
-    // Step 8: Resolve upstream credentials strictly on demand for this authorized provider.
+    // Step 10: Resolve upstream credentials strictly on demand for this authorized provider.
     const needsCreds =
       execRequest.operation === "expand" ||
       requiresUpstreamCredentials(providerId, execRequest.input.options);
@@ -315,6 +520,9 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           code: "PROVIDER_UNAVAILABLE",
           message,
           retryable: false,
+          source: "gateway",
+          scope: requestScope,
+          usage: { upstreamDispatched: false, requests: 0 },
           provider: providerId,
           operation,
           event: "gateway.execute.credential_unavailable",
@@ -324,8 +532,18 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       }
     }
 
-    // Step 9: Atomically reserve global daily quota via SQLite-backed Durable Object (fail closed).
-    const quotaUnits = quotaUnitsForOperation(runtimeConfig, operation);
+    // Step 11: Atomically reserve global daily quota via SQLite-backed Durable Object (fail closed).
+    const quotaUnits = resolveExecutionQuotaUnits({
+      config: runtimeConfig,
+      providerId,
+      operation,
+      ...(execRequest.operation === "search"
+        ? {
+            options: execRequest.input.options,
+            limit: execRequest.input.limit,
+          }
+        : {}),
+    });
     const quotaService =
       deps.quotaService ??
       createDurableObjectQuotaService(c.env.QUOTA_COORDINATOR);
@@ -350,6 +568,9 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           code: "PROVIDER_UNAVAILABLE",
           message: "Quota enforcement service is unavailable.",
           retryable: true,
+          source: "gateway",
+          scope: requestScope,
+          usage: { upstreamDispatched: false, requests: 0 },
           provider: providerId,
           operation,
           event: "gateway.execute.quota_unavailable",
@@ -361,6 +582,9 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         code: "INTERNAL_ERROR",
         message: "Failed to reserve execution quota.",
         retryable: false,
+        source: "gateway",
+        scope: requestScope,
+        usage: { upstreamDispatched: false, requests: 0 },
         provider: providerId,
         operation,
         event: "gateway.execute.quota_error",
@@ -370,11 +594,29 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
     }
 
     if (!reservation.allowed) {
+      if (reservation.conflict) {
+        return jsonGatewayError(c, {
+          code: "INTERNAL_ERROR",
+          message: "Quota reservation conflict detected.",
+          retryable: false,
+          source: "gateway",
+          scope: requestScope,
+          usage: { upstreamDispatched: false, requests: 0 },
+          provider: providerId,
+          operation,
+          event: "gateway.execute.quota_conflict",
+          logSink: deps.logSink,
+          now: deps.now,
+        });
+      }
       return jsonGatewayError(c, {
         code: "QUOTA_EXCEEDED",
         message: "Daily execution quota exceeded.",
         retryable: false,
         retryAfterMs: reservation.retryAfterSeconds * 1000,
+        source: "gateway",
+        scope: requestScope,
+        usage: { upstreamDispatched: false, requests: 0 },
         provider: providerId,
         operation,
         event: "gateway.execute.quota_exceeded",
@@ -383,7 +625,7 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       });
     }
 
-    // Step 10: Execute provider operation under bounded server-enforced timeout.
+    // Step 12: Execute provider operation under bounded server-enforced timeout.
     const timeoutController = new AbortController();
     const timer = setTimeout(
       () => timeoutController.abort(),
@@ -418,7 +660,7 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
             : {}),
         });
 
-        // Step 11: Sanitize and check for secret leakage across opportunities, searchableContent, and cursor.
+        // Step 13: Sanitize and check for secret leakage across opportunities, searchableContent, and cursor.
         const sanitized = sanitizeOpportunitiesForGateway(
           page.opportunities,
           secretMaterial,
@@ -436,7 +678,11 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           ...(issue.retryAfterMs !== undefined
             ? { retryAfterMs: issue.retryAfterMs }
             : {}),
-          ...(issue.scope !== undefined ? { scope: issue.scope } : {}),
+          ...(issue.scope !== undefined
+            ? { scope: issue.scope }
+            : requestScope !== undefined
+              ? { scope: requestScope }
+              : {}),
         }));
         if (sanitized.redactedCount > 0) {
           if (!safeErrors.some((e) => e.code === "invalid-response")) {
@@ -445,24 +691,37 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
               code: "invalid-response",
               message: "Provider invalid-response",
               retryable: false,
+              ...(requestScope !== undefined ? { scope: requestScope } : {}),
             });
           }
         }
 
-        // If upstream failed completely with zero valid opportunities, return a normalized Gateway error envelope.
-        if (sanitized.opportunities.length === 0 && safeErrors.length > 0) {
+        // If upstream failed completely with zero valid opportunities and no continuation cursor,
+        // return a normalized Gateway error envelope preserving full semantic metadata.
+        if (
+          sanitized.opportunities.length === 0 &&
+          safeErrors.length > 0 &&
+          safeNextCursor === null
+        ) {
           await quotaService.markOutcome(requestId, "failed_upstream");
           const primary = safeErrors[0]!;
-          const mapped = mapPrimaryProviderError(
-            primary.code,
-            primary.retryable,
-            primary.retryAfterMs,
-          );
+          const mapped = mapPrimaryProviderError({
+            code: primary.code,
+            retryable: primary.retryable,
+            retryAfterMs: primary.retryAfterMs,
+            upstreamRequests: page.usage.requests,
+            retries: page.usage.retries,
+            serverTimedOut: timeoutController.signal.aborted,
+            clientAborted: c.req.raw.signal.aborted,
+          });
           return jsonGatewayError(c, {
             code: mapped.gatewayCode,
             message: mapped.message,
             retryable: mapped.retryable,
             retryAfterMs: mapped.retryAfterMs,
+            source: mapped.source,
+            scope: primary.scope ?? requestScope,
+            usage: mapped.usage,
             provider: providerId,
             operation,
             quotaUnits,
@@ -493,14 +752,50 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           },
         };
 
-        const serialized = JSON.stringify(responseEnvelope);
+        // Validate outgoing success envelope against the shared schema and check secret isolation.
+        const validatedResponse =
+          searchExecuteResponseSchema.safeParse(responseEnvelope);
+        if (
+          !validatedResponse.success ||
+          containsAnySecret(validatedResponse.data, secretMaterial)
+        ) {
+          await quotaService.markOutcome(requestId, "failed_upstream");
+          return jsonGatewayError(c, {
+            code: "UPSTREAM_INVALID_RESPONSE",
+            message: "Provider response failed Gateway output validation.",
+            retryable: false,
+            source: "upstream",
+            scope: requestScope,
+            usage: {
+              upstreamDispatched: page.usage.requests > 0,
+              requests: page.usage.requests,
+              retries: page.usage.retries,
+            },
+            provider: providerId,
+            operation,
+            quotaUnits,
+            upstreamRequests: page.usage.requests,
+            event: "gateway.execute.invalid_output",
+            logSink: deps.logSink,
+            now: deps.now,
+          });
+        }
+
+        const serialized = JSON.stringify(validatedResponse.data);
         const serializedBytes = new TextEncoder().encode(serialized).byteLength;
         if (serializedBytes > GATEWAY_LIMITS.maxResponseBodyBytes) {
           await quotaService.markOutcome(requestId, "failed_upstream");
           return jsonGatewayError(c, {
-            code: "UPSTREAM_FAILURE",
+            code: "UPSTREAM_INVALID_RESPONSE",
             message: "Provider response exceeded Gateway response size limit.",
             retryable: false,
+            source: "upstream",
+            scope: requestScope,
+            usage: {
+              upstreamDispatched: page.usage.requests > 0,
+              requests: page.usage.requests,
+              retries: page.usage.retries,
+            },
             provider: providerId,
             operation,
             quotaUnits,
@@ -556,6 +851,11 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       const safeQueries = expanded.queries.filter(
         (q) => !containsAnySecret(q, secretMaterial),
       );
+      const safeUsage =
+        expanded.usage !== undefined &&
+        !containsAnySecret(expanded.usage, secretMaterial)
+          ? expanded.usage
+          : undefined;
       const durationMs = Math.max(0, now().getTime() - c.get("startedAtMs"));
       const responseEnvelope: ExpandExecuteResponse = {
         requestId,
@@ -563,13 +863,59 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         operation: "expand",
         data: {
           queries: safeQueries,
-          ...(expanded.usage !== undefined ? { usage: expanded.usage } : {}),
+          ...(safeUsage !== undefined ? { usage: safeUsage } : {}),
         },
         metadata: {
           durationMs,
           quotaUnits,
         },
       };
+
+      // Validate outgoing expand response against schema, size limit, and secret isolation.
+      const validatedExpand =
+        expandExecuteResponseSchema.safeParse(responseEnvelope);
+      if (
+        !validatedExpand.success ||
+        containsAnySecret(validatedExpand.data, secretMaterial)
+      ) {
+        await quotaService.markOutcome(requestId, "failed_upstream");
+        return jsonGatewayError(c, {
+          code: "UPSTREAM_INVALID_RESPONSE",
+          message: "LLM expansion response failed Gateway output validation.",
+          retryable: false,
+          source: "upstream",
+          usage: { upstreamDispatched: true, requests: 1, retries: 0 },
+          provider: providerId,
+          operation,
+          quotaUnits,
+          upstreamRequests: 1,
+          event: "gateway.execute.invalid_output",
+          logSink: deps.logSink,
+          now: deps.now,
+        });
+      }
+
+      const serializedExpand = JSON.stringify(validatedExpand.data);
+      const serializedExpandBytes = new TextEncoder().encode(
+        serializedExpand,
+      ).byteLength;
+      if (serializedExpandBytes > GATEWAY_LIMITS.maxResponseBodyBytes) {
+        await quotaService.markOutcome(requestId, "failed_upstream");
+        return jsonGatewayError(c, {
+          code: "UPSTREAM_INVALID_RESPONSE",
+          message: "LLM response exceeded Gateway response size limit.",
+          retryable: false,
+          source: "upstream",
+          usage: { upstreamDispatched: true, requests: 1, retries: 0 },
+          provider: providerId,
+          operation,
+          quotaUnits,
+          upstreamRequests: 1,
+          event: "gateway.execute.response_too_large",
+          logSink: deps.logSink,
+          now: deps.now,
+        });
+      }
 
       await quotaService.markOutcome(requestId, "completed");
       emitGatewayLog(
@@ -587,20 +933,35 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         deps.logSink,
       );
 
-      return c.json(responseEnvelope, 200);
-    } catch {
+      return new Response(serializedExpand, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "X-Request-Id": requestId,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    } catch (error) {
       await quotaService.markOutcome(requestId, "failed_upstream");
-      const timedOut = timeoutController.signal.aborted;
+      const mapped = mapLlmError(
+        error,
+        timeoutController.signal.aborted,
+        c.req.raw.signal.aborted,
+      );
       return jsonGatewayError(c, {
-        code: timedOut ? "PROVIDER_TIMEOUT" : "UPSTREAM_FAILURE",
-        message: timedOut
-          ? "Upstream provider request timed out."
-          : "Upstream provider execution failed.",
-        retryable: timedOut,
+        code: mapped.gatewayCode,
+        message: mapped.message,
+        retryable: mapped.retryable,
+        retryAfterMs: mapped.retryAfterMs,
+        source: mapped.source,
+        scope: requestScope,
+        usage: mapped.usage,
         provider: providerId,
         operation,
         quotaUnits,
-        upstreamRequests: 1,
+        upstreamRequests:
+          mapped.usage.requests ?? (mapped.usage.upstreamDispatched ? 1 : 0),
         event: "gateway.execute.failed",
         logSink: deps.logSink,
         now: deps.now,

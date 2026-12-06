@@ -45,7 +45,7 @@ Generate a high-entropy token and its SHA-256 hex digest:
 pnpm --filter @workspace/gateway token:generate
 ```
 
-Record **only** `tokenSha256` inside your principal policy JSON (deliver the plaintext `token` securely to the caller):
+Record **only** `tokenSha256` inside your principal policy JSON (deliver the plaintext `token` securely to the caller). Both `id` and `tokenSha256` must be unique across all principals; duplicate IDs or duplicate token digests cause policy validation to fail closed.
 
 ```json
 {
@@ -65,6 +65,8 @@ Record **only** `tokenSha256` inside your principal policy JSON (deliver the pla
   ]
 }
 ```
+
+Ensure all five `ratelimits` bindings (`RL_UNAUTHENTICATED`, `RL_PRINCIPAL_STANDARD`, `RL_PRINCIPAL_EXPENSIVE`, `RL_PRINCIPAL_RESTRICTED`, `RL_PREAUTH`) remain configured in `apps/gateway/wrangler.jsonc` for every environment; missing bindings fail closed with `500 INTERNAL_ERROR`.
 
 Upload `GATEWAY_PRINCIPALS_JSON` as a Worker secret (never in `vars` or `wrangler.jsonc`):
 

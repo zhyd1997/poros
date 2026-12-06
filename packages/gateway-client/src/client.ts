@@ -11,6 +11,8 @@ import {
   type ExpandExecuteResponse,
   type GatewayErrorCode,
   type GatewayErrorDetail,
+  type GatewayErrorSource,
+  type GatewayErrorUsage,
   type GatewayExecuteRequest,
   type GatewayExecuteResponse,
   type HealthResponse,
@@ -33,6 +35,10 @@ export class GatewayClientError extends Error {
   readonly retryable: boolean;
   readonly retryAfterMs?: number;
   readonly requestId?: string;
+  readonly source?: GatewayErrorSource;
+  readonly provider?: string;
+  readonly scope?: string;
+  readonly usage?: GatewayErrorUsage;
 
   constructor(params: {
     code: GatewayErrorCode;
@@ -41,6 +47,10 @@ export class GatewayClientError extends Error {
     retryable: boolean;
     retryAfterMs?: number;
     requestId?: string;
+    source?: GatewayErrorSource;
+    provider?: string;
+    scope?: string;
+    usage?: GatewayErrorUsage;
   }) {
     super(params.message);
     this.name = "GatewayClientError";
@@ -53,6 +63,18 @@ export class GatewayClientError extends Error {
     if (params.requestId !== undefined) {
       this.requestId = params.requestId;
     }
+    if (params.source !== undefined) {
+      this.source = params.source;
+    }
+    if (params.provider !== undefined) {
+      this.provider = params.provider;
+    }
+    if (params.scope !== undefined) {
+      this.scope = params.scope;
+    }
+    if (params.usage !== undefined) {
+      this.usage = params.usage;
+    }
   }
 
   toDetail(): GatewayErrorDetail {
@@ -63,14 +85,61 @@ export class GatewayClientError extends Error {
       ...(this.retryAfterMs !== undefined
         ? { retryAfterMs: this.retryAfterMs }
         : {}),
+      ...(this.source !== undefined ? { source: this.source } : {}),
+      ...(this.provider !== undefined ? { provider: this.provider } : {}),
+      ...(this.scope !== undefined ? { scope: this.scope } : {}),
+      ...(this.usage !== undefined ? { usage: this.usage } : {}),
     };
   }
+}
+
+class ResponseSizeLimitError extends Error {
+  constructor() {
+    super("Gateway response exceeded byte limit");
+    this.name = "ResponseSizeLimitError";
+  }
+}
+
+function abortReasonOf(signal: AbortSignal): unknown {
+  return (
+    signal.reason ?? new DOMException("Gateway request aborted", "AbortError")
+  );
+}
+
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(abortReasonOf(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(abortReasonOf(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 async function readBoundedJson(
   response: Response,
   byteLimit: number,
+  signal: AbortSignal,
 ): Promise<unknown> {
+  if (signal.aborted) {
+    void response.body?.cancel().catch(() => {});
+    throw abortReasonOf(signal);
+  }
   if (!response.body) {
     throw new Error("Empty Gateway response body");
   }
@@ -78,22 +147,47 @@ async function readBoundedJson(
   let bytes = 0;
   let text = "";
   const decoder = new TextDecoder("utf-8", { fatal: true });
+  let deferredRelease = false;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await raceWithSignal(reader.read(), signal);
       if (done) break;
       bytes += value.byteLength;
       if (bytes > byteLimit) {
-        throw new Error("Gateway response exceeded byte limit");
+        throw new ResponseSizeLimitError();
       }
       text += decoder.decode(value, { stream: true });
     }
+    if (signal.aborted) {
+      throw abortReasonOf(signal);
+    }
     return JSON.parse(text + decoder.decode());
   } catch (error) {
-    await reader.cancel().catch(() => {});
+    if (signal.aborted) {
+      // Trigger cancellation without letting a stalled cancel() block completion past deadline.
+      deferredRelease = true;
+      void reader
+        .cancel()
+        .catch(() => {})
+        .finally(() => {
+          try {
+            reader.releaseLock();
+          } catch {
+            // Stream lock already released.
+          }
+        });
+    } else {
+      await reader.cancel().catch(() => {});
+    }
     throw error;
   } finally {
-    reader.releaseLock();
+    if (!deferredRelease) {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Stream lock already released.
+      }
+    }
   }
 }
 
@@ -116,6 +210,7 @@ function parseRetryAfterHeader(
 function fallbackErrorCode(status: number): GatewayErrorCode {
   if (status === 401) return "AUTHENTICATION_FAILED";
   if (status === 403) return "AUTHORIZATION_FAILED";
+  if (status === 408) return "REQUEST_CANCELLED";
   if (status === 429) return "RATE_LIMIT_EXCEEDED";
   if (status === 504) return "PROVIDER_TIMEOUT";
   if (status === 503) return "PROVIDER_UNAVAILABLE";
@@ -148,11 +243,17 @@ export class GatewayClient {
     },
   ): Promise<unknown> {
     if (init.signal?.aborted) {
-      throw init.signal.reason ?? new Error("Gateway request aborted");
+      throw abortReasonOf(init.signal);
     }
 
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), this.config.timeoutMs);
+    const timer = setTimeout(
+      () =>
+        timeout.abort(
+          new DOMException("Gateway request timed out", "TimeoutError"),
+        ),
+      this.config.timeoutMs,
+    );
     const combinedSignal = init.signal
       ? AbortSignal.any([init.signal, timeout.signal])
       : timeout.signal;
@@ -167,94 +268,168 @@ export class GatewayClient {
       headers["Content-Type"] = "application/json";
     }
 
-    let response: Response;
     try {
-      response = await this.#fetch(this.config.baseUrl + path, {
-        method: init.method,
-        headers,
-        ...(init.body !== undefined ? { body: init.body } : {}),
-        signal: combinedSignal,
-        redirect: "manual",
-        credentials: "omit",
-      });
-    } catch {
-      if (init.signal?.aborted) {
-        throw init.signal.reason ?? new Error("Gateway request aborted");
-      }
-      if (timeout.signal.aborted) {
+      let response: Response;
+      try {
+        const fetchPromise = this.#fetch(this.config.baseUrl + path, {
+          method: init.method,
+          headers,
+          ...(init.body !== undefined ? { body: init.body } : {}),
+          signal: combinedSignal,
+          redirect: "manual",
+          credentials: "omit",
+        });
+        // Prevent late-resolving non-cooperative transports from leaking streams or unhandled rejections.
+        void fetchPromise.then(
+          (lateResponse) => {
+            if (combinedSignal.aborted) {
+              void lateResponse.body?.cancel().catch(() => {});
+            }
+          },
+          () => {},
+        );
+        response = await raceWithSignal(fetchPromise, combinedSignal);
+      } catch {
+        if (init.signal?.aborted) {
+          throw abortReasonOf(init.signal);
+        }
+        if (timeout.signal.aborted) {
+          throw new GatewayClientError({
+            code: "PROVIDER_TIMEOUT",
+            message: "Gateway request timed out.",
+            status: 504,
+            retryable: true,
+            source: "client",
+            usage: { upstreamDispatched: true, uncertain: true },
+          });
+        }
         throw new GatewayClientError({
-          code: "PROVIDER_TIMEOUT",
-          message: "Gateway request timed out.",
-          status: 504,
+          code: "PROVIDER_UNAVAILABLE",
+          message: "Gateway is unreachable.",
+          status: 503,
           retryable: true,
+          source: "client",
+          usage: { upstreamDispatched: false, requests: 0 },
         });
       }
-      throw new GatewayClientError({
-        code: "PROVIDER_UNAVAILABLE",
-        message: "Gateway is unreachable.",
-        status: 503,
-        retryable: true,
-      });
+
+      // Never follow redirects so Bearer credentials are never forwarded to another origin.
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => {});
+        throw new GatewayClientError({
+          code: "UPSTREAM_FAILURE",
+          message: "Gateway returned an unexpected redirect.",
+          status: response.status,
+          retryable: false,
+          source: "client",
+          usage: { upstreamDispatched: false, requests: 0 },
+        });
+      }
+
+      if (!response.ok) {
+        let rawBody: unknown;
+        try {
+          rawBody = await readBoundedJson(
+            response,
+            Math.min(this.config.maxResponseBytes, 64 * 1024),
+            combinedSignal,
+          );
+        } catch {
+          if (init.signal?.aborted) {
+            throw abortReasonOf(init.signal);
+          }
+          if (timeout.signal.aborted) {
+            throw new GatewayClientError({
+              code: "PROVIDER_TIMEOUT",
+              message: "Gateway request timed out.",
+              status: 504,
+              retryable: true,
+              source: "client",
+              usage: { upstreamDispatched: true, uncertain: true },
+            });
+          }
+          rawBody = undefined;
+        }
+
+        const parsedEnvelope = gatewayErrorEnvelopeSchema.safeParse(rawBody);
+        const retryAfterMs = parseRetryAfterHeader(
+          response.headers.get("retry-after"),
+          this.#now(),
+        );
+        if (parsedEnvelope.success) {
+          const detail = parsedEnvelope.data.error;
+          throw new GatewayClientError({
+            code: detail.code,
+            message: redactSecretText(detail.message, [this.config.token]),
+            status: response.status,
+            retryable: detail.retryable,
+            retryAfterMs: detail.retryAfterMs ?? retryAfterMs,
+            requestId: parsedEnvelope.data.requestId,
+            source: detail.source,
+            provider: detail.provider,
+            scope: detail.scope,
+            usage: detail.usage,
+          });
+        }
+        const code = fallbackErrorCode(response.status);
+        throw new GatewayClientError({
+          code,
+          message: "Gateway request failed with HTTP " + response.status + ".",
+          status: response.status,
+          retryable:
+            response.status === 429 ||
+            response.status === 408 ||
+            [500, 502, 503, 504].includes(response.status),
+          retryAfterMs,
+          source: "gateway",
+          usage:
+            response.status >= 500
+              ? { upstreamDispatched: true, uncertain: true }
+              : { upstreamDispatched: false, requests: 0 },
+        });
+      }
+
+      try {
+        return await readBoundedJson(
+          response,
+          this.config.maxResponseBytes,
+          combinedSignal,
+        );
+      } catch (error) {
+        if (init.signal?.aborted) {
+          throw abortReasonOf(init.signal);
+        }
+        if (timeout.signal.aborted) {
+          throw new GatewayClientError({
+            code: "PROVIDER_TIMEOUT",
+            message: "Gateway request timed out.",
+            status: 504,
+            retryable: true,
+            source: "client",
+            usage: { upstreamDispatched: true, uncertain: true },
+          });
+        }
+        if (error instanceof ResponseSizeLimitError) {
+          throw new GatewayClientError({
+            code: "UPSTREAM_INVALID_RESPONSE",
+            message: "Gateway response exceeded size limit.",
+            status: 502,
+            retryable: false,
+            source: "client",
+            usage: { upstreamDispatched: true, uncertain: true },
+          });
+        }
+        throw new GatewayClientError({
+          code: "UPSTREAM_INVALID_RESPONSE",
+          message: "Gateway returned an invalid JSON payload.",
+          status: 502,
+          retryable: false,
+          source: "client",
+          usage: { upstreamDispatched: true, uncertain: true },
+        });
+      }
     } finally {
       clearTimeout(timer);
-    }
-
-    // Never follow redirects so Bearer credentials are never forwarded to another origin.
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel().catch(() => {});
-      throw new GatewayClientError({
-        code: "UPSTREAM_FAILURE",
-        message: "Gateway returned an unexpected redirect.",
-        status: response.status,
-        retryable: false,
-      });
-    }
-
-    if (!response.ok) {
-      let rawBody: unknown;
-      try {
-        rawBody = await readBoundedJson(
-          response,
-          Math.min(this.config.maxResponseBytes, 64 * 1024),
-        );
-      } catch {
-        rawBody = undefined;
-      }
-      const parsedEnvelope = gatewayErrorEnvelopeSchema.safeParse(rawBody);
-      const retryAfterMs = parseRetryAfterHeader(
-        response.headers.get("retry-after"),
-        this.#now(),
-      );
-      if (parsedEnvelope.success) {
-        const detail = parsedEnvelope.data.error;
-        throw new GatewayClientError({
-          code: detail.code,
-          message: redactSecretText(detail.message, [this.config.token]),
-          status: response.status,
-          retryable: detail.retryable,
-          retryAfterMs: detail.retryAfterMs ?? retryAfterMs,
-          requestId: parsedEnvelope.data.requestId,
-        });
-      }
-      const code = fallbackErrorCode(response.status);
-      throw new GatewayClientError({
-        code,
-        message: "Gateway request failed with HTTP " + response.status + ".",
-        status: response.status,
-        retryable: response.status === 429 || response.status >= 500,
-        retryAfterMs,
-      });
-    }
-
-    try {
-      return await readBoundedJson(response, this.config.maxResponseBytes);
-    } catch {
-      throw new GatewayClientError({
-        code: "UPSTREAM_FAILURE",
-        message: "Gateway returned an invalid JSON payload.",
-        status: 502,
-        retryable: false,
-      });
     }
   }
 
@@ -267,10 +442,12 @@ export class GatewayClient {
     const parsed = healthResponseSchema.safeParse(raw);
     if (!parsed.success) {
       throw new GatewayClientError({
-        code: "UPSTREAM_FAILURE",
+        code: "UPSTREAM_INVALID_RESPONSE",
         message: "Gateway health response failed schema validation.",
         status: 502,
         retryable: false,
+        source: "client",
+        usage: { upstreamDispatched: false, requests: 0 },
       });
     }
     return parsed.data;
@@ -285,10 +462,12 @@ export class GatewayClient {
     const parsed = capabilitiesResponseSchema.safeParse(raw);
     if (!parsed.success) {
       throw new GatewayClientError({
-        code: "UPSTREAM_FAILURE",
+        code: "UPSTREAM_INVALID_RESPONSE",
         message: "Gateway capabilities response failed schema validation.",
         status: 502,
         retryable: false,
+        source: "client",
+        usage: { upstreamDispatched: false, requests: 0 },
       });
     }
     return parsed.data;
@@ -306,6 +485,8 @@ export class GatewayClient {
         message: "Invalid provider identifier.",
         status: 400,
         retryable: false,
+        source: "client",
+        usage: { upstreamDispatched: false, requests: 0 },
       });
     }
     const validRequest = gatewayExecuteRequestSchema.safeParse(request);
@@ -315,6 +496,9 @@ export class GatewayClient {
         message: "Invalid Gateway execute request payload.",
         status: 400,
         retryable: false,
+        source: "client",
+        provider: validProvider.data,
+        usage: { upstreamDispatched: false, requests: 0 },
       });
     }
 
@@ -335,10 +519,13 @@ export class GatewayClient {
       parsed.data.operation !== validRequest.data.operation
     ) {
       throw new GatewayClientError({
-        code: "UPSTREAM_FAILURE",
+        code: "UPSTREAM_INVALID_RESPONSE",
         message: "Gateway execute response failed schema validation.",
         status: 502,
         retryable: false,
+        source: "client",
+        provider: validProvider.data,
+        usage: { upstreamDispatched: true, uncertain: true },
       });
     }
 
@@ -370,10 +557,13 @@ export class GatewayClient {
     const response = await this.execute(providerId, request, signal);
     if (response.operation !== "search") {
       throw new GatewayClientError({
-        code: "UPSTREAM_FAILURE",
+        code: "UPSTREAM_INVALID_RESPONSE",
         message: "Unexpected Gateway operation response.",
         status: 502,
         retryable: false,
+        source: "client",
+        provider: providerId,
+        usage: { upstreamDispatched: true, uncertain: true },
       });
     }
     return response;
@@ -387,10 +577,13 @@ export class GatewayClient {
     const response = await this.execute(providerId, request, signal);
     if (response.operation !== "expand") {
       throw new GatewayClientError({
-        code: "UPSTREAM_FAILURE",
+        code: "UPSTREAM_INVALID_RESPONSE",
         message: "Unexpected Gateway operation response.",
         status: 502,
         retryable: false,
+        source: "client",
+        provider: providerId,
+        usage: { upstreamDispatched: true, uncertain: true },
       });
     }
     return response;
