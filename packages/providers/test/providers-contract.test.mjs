@@ -680,6 +680,7 @@ test("modular extraction handles negations, context mentions, currency ambiguity
   );
   assert.equal(wwExcluded.geoEligibility.worldwide, true);
   assert.deepEqual(wwExcluded.geoEligibility.excludedCountries, ["US", "CN"]);
+  assert.deepEqual(wwExcluded.geoRestrictions, ["Worldwide (except US, CN)"]);
   assert.deepEqual(wwExcluded.requiredSkills, ["TypeScript", "Zig"]);
 
   // 5. Chinese monthly salary & remote extraction.

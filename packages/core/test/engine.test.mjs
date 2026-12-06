@@ -297,6 +297,7 @@ test("hard filters and equal-weight explanations use the reference instant", asy
       excludeKeywords: ["unpaid"],
     },
     {
+      mode: "replace",
       skills: ["TypeScript", "Rust"],
       preferRecent: true,
       timezones: ["Europe/London"],
@@ -1498,3 +1499,1057 @@ test("execution status distinguishes skipped providers, missing credentials (una
   assert.equal(zeroMatch.metadata.status, "complete");
   assert.equal(zeroMatch.opportunities.length, 0);
 });
+
+test("structured geographic eligibility merging preserves exclusions deterministically regardless of order", async () => {
+  const sharedUrl = "https://boards.greenhouse.io/acme/jobs/8801";
+  const withoutExclusion = job("a", "geo-a", {
+    title: "Remote Engineer",
+    geoRestrictions: ["Worldwide"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: [],
+      originalWording: ["Worldwide"],
+    },
+    sources: [
+      {
+        provider: "a",
+        postingId: "geo-a",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const withCnExclusion = job("b", "geo-b", {
+    title: "Remote Engineer",
+    geoRestrictions: ["Worldwide"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: ["CN"],
+      originalWording: ["Worldwide except China"],
+    },
+    sources: [
+      {
+        provider: "b",
+        postingId: "geo-b",
+        url: "https://job-boards.greenhouse.io/acme/jobs/8801",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+
+  // Order 1: a then b
+  const engineAB = setup({
+    a: () => page([withoutExclusion]),
+    b: () => page([withCnExclusion]),
+  });
+  // Order 2: b then a (swap provider IDs so record sort order reverses)
+  const engineBA = setup({
+    a: () =>
+      page([
+        {
+          ...withCnExclusion,
+          sources: [{ ...withCnExclusion.sources[0], provider: "a" }],
+        },
+      ]),
+    b: () =>
+      page([
+        {
+          ...withoutExclusion,
+          sources: [{ ...withoutExclusion.sources[0], provider: "b" }],
+        },
+      ]),
+  });
+
+  const mergedAB = await run(engineAB, ["a", "b"]);
+  const mergedBA = await run(engineBA, ["a", "b"]);
+  assert.equal(mergedAB.opportunities.length, 1);
+  assert.deepEqual(mergedAB.opportunities[0].job.geoEligibility.excludedCountries, [
+    "CN",
+  ]);
+  assert.deepEqual(mergedBA.opportunities[0].job.geoEligibility.excludedCountries, [
+    "CN",
+  ]);
+  assert.equal(mergedAB.opportunities[0].job.fieldStates.geoRestrictions, "confirmed");
+  assert.match(mergedAB.opportunities[0].job.geoRestrictions.join(" "), /CN/);
+
+  // Mainland China MUST NOT be classified as eligible!
+  const cnStrict = await run(
+    engineAB,
+    ["a", "b"],
+    {},
+    { geoRestrictions: ["CN"], unknownPolicy: "strict" },
+  );
+  assert.equal(cnStrict.opportunities.length, 0);
+  // Germany remains eligible.
+  const deStrict = await run(
+    engineAB,
+    ["a", "b"],
+    {},
+    { geoRestrictions: ["DE"], unknownPolicy: "strict" },
+  );
+  assert.equal(deStrict.opportunities.length, 1);
+  assert.equal(deStrict.opportunities[0].matchStatus, "confirmed");
+});
+
+test("geographic merging distinguishes missing exclusions from confirmed-no-exclusions, never promotes inferred exclusions, and preserves conflicts", async () => {
+  const sharedUrl = "https://boards.greenhouse.io/acme/jobs/8802";
+
+  // 1. Confirmed Worldwide (unspecified exclusions) + Inferred Worldwide (except CN):
+  //    Must preserve CN exclusion AND NOT promote inferred exclusion to confirmed!
+  const confirmedWw = job("a", "ci-a", {
+    geoRestrictions: ["Worldwide"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: [],
+      originalWording: ["Worldwide"],
+    },
+    fieldStates: { geoRestrictions: "confirmed" },
+    sources: [
+      {
+        provider: "a",
+        postingId: "ci-a",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const inferredExcl = job("b", "ci-b", {
+    geoRestrictions: ["Worldwide (except CN)"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: ["CN"],
+      originalWording: ["Worldwide except Mainland China"],
+    },
+    fieldStates: { geoRestrictions: "inferred" },
+    sources: [
+      {
+        provider: "b",
+        postingId: "ci-b",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const eng1 = setup({
+    a: () => page([confirmedWw]),
+    b: () => page([inferredExcl]),
+  });
+  const res1 = await run(eng1, ["a", "b"]);
+  assert.deepEqual(res1.opportunities[0].job.geoEligibility.excludedCountries, [
+    "CN",
+  ]);
+  assert.equal(res1.opportunities[0].job.fieldStates.geoRestrictions, "inferred");
+  assert.equal(
+    (
+      await run(
+        eng1,
+        ["a", "b"],
+        {},
+        { geoRestrictions: ["CN"], unknownPolicy: "strict" },
+      )
+    ).opportunities.length,
+    0,
+  );
+  const cnInclude = await run(
+    eng1,
+    ["a", "b"],
+    {},
+    { geoRestrictions: ["CN"], unknownPolicy: "include" },
+  );
+  assert.equal(cnInclude.opportunities.length, 1);
+  assert.equal(cnInclude.opportunities[0].matchStatus, "uncertain");
+
+  // 2. Explicitly confirmed absence of exclusions vs explicit exclusion -> conflicting!
+  const confirmedNoExcl = job("a", "ne-a", {
+    geoRestrictions: ["Worldwide"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: [],
+      exclusionsConfirmed: true,
+      originalWording: ["Worldwide with no country exclusions"],
+    },
+    fieldStates: { geoRestrictions: "confirmed" },
+    sources: [
+      {
+        provider: "a",
+        postingId: "ne-a",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const eng2 = setup({
+    a: () => page([confirmedNoExcl]),
+    b: () =>
+      page([
+        {
+          ...inferredExcl,
+          fieldStates: { geoRestrictions: "confirmed" },
+        },
+      ]),
+  });
+  const res2 = await run(eng2, ["a", "b"]);
+  assert.equal(res2.opportunities[0].job.geoRestrictions, null);
+  assert.equal(res2.opportunities[0].job.geoEligibility, undefined);
+  assert.equal(
+    res2.opportunities[0].job.fieldStates.geoRestrictions,
+    "conflicting",
+  );
+
+  // 3. Different non-empty exclusions (CN vs RU) must NOT be silently unioned -> conflicting!
+  const exclCn = job("a", "ex-a", {
+    geoRestrictions: ["Worldwide (except CN)"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: ["CN"],
+      originalWording: ["Worldwide except CN"],
+    },
+    sources: [
+      {
+        provider: "a",
+        postingId: "ex-a",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const exclRu = job("b", "ex-b", {
+    geoRestrictions: ["Worldwide (except RU)"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: ["RU"],
+      originalWording: ["Worldwide except RU"],
+    },
+    sources: [
+      {
+        provider: "b",
+        postingId: "ex-b",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const eng3 = setup({ a: () => page([exclCn]), b: () => page([exclRu]) });
+  const res3 = await run(eng3, ["a", "b"]);
+  assert.equal(res3.opportunities[0].job.geoRestrictions, null);
+  assert.equal(res3.opportunities[0].job.geoEligibility, undefined);
+  assert.equal(
+    res3.opportunities[0].job.fieldStates.geoRestrictions,
+    "conflicting",
+  );
+
+  // 4. Different allowed countries (US vs US+CA) must NOT be unioned -> conflicting!
+  const usOnly = job("a", "al-a", {
+    geoRestrictions: ["US"],
+    sources: [
+      {
+        provider: "a",
+        postingId: "al-a",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const usCa = job("b", "al-b", {
+    geoRestrictions: ["US", "CA"],
+    sources: [
+      {
+        provider: "b",
+        postingId: "al-b",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const eng4 = setup({ a: () => page([usOnly]), b: () => page([usCa]) });
+  const res4 = await run(eng4, ["a", "b"]);
+  assert.equal(res4.opportunities[0].job.geoRestrictions, null);
+  assert.equal(
+    res4.opportunities[0].job.fieldStates.geoRestrictions,
+    "conflicting",
+  );
+});
+
+test("geographic merging handles country aliases, structured-only, legacy-only, mixed observations, unknown regional eligibility, and same-source duplicates", async () => {
+  const sharedUrl = "https://boards.greenhouse.io/acme/jobs/8803";
+
+  // 1. Equivalent country aliases ("Mainland China" + "中国大陆") reconcile cleanly to CN.
+  const aliasA = job("a", "al-1", {
+    geoRestrictions: ["Mainland China"],
+    sources: [
+      {
+        provider: "a",
+        postingId: "al-1",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const aliasB = job("b", "al-2", {
+    geoRestrictions: ["中国大陆"],
+    sources: [
+      {
+        provider: "b",
+        postingId: "al-2",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const aliasRes = await run(
+    setup({ a: () => page([aliasA]), b: () => page([aliasB]) }),
+    ["a", "b"],
+  );
+  assert.deepEqual(aliasRes.opportunities[0].job.geoRestrictions, ["CN"]);
+  assert.equal(aliasRes.opportunities[0].job.fieldStates.geoRestrictions, "confirmed");
+
+  // 2. Structured-only (geoRestrictions: null) + Legacy-only (geoEligibility: undefined) mixed merge:
+  const structuredOnly = job("a", "mx-1", {
+    geoRestrictions: null,
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: ["CN"],
+      originalWording: ["Worldwide except China"],
+    },
+    sources: [
+      {
+        provider: "a",
+        postingId: "mx-1",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const legacyOnly = job("b", "mx-2", {
+    geoRestrictions: ["Worldwide"],
+    sources: [
+      {
+        provider: "b",
+        postingId: "mx-2",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const mixedRes = await run(
+    setup({ a: () => page([structuredOnly]), b: () => page([legacyOnly]) }),
+    ["a", "b"],
+  );
+  assert.deepEqual(
+    mixedRes.opportunities[0].job.geoEligibility.excludedCountries,
+    ["CN"],
+  );
+  assert.deepEqual(mixedRes.opportunities[0].job.geoRestrictions, [
+    "Worldwide (except CN)",
+  ]);
+
+  // 3. Structured-only single record stays consistent and filters CN out.
+  const structOnlyEng = setup({ a: () => page([structuredOnly]) });
+  const structOnlyAll = await run(structOnlyEng, ["a"]);
+  assert.deepEqual(structOnlyAll.opportunities[0].job.geoRestrictions, [
+    "Worldwide (except CN)",
+  ]);
+  assert.equal(
+    (
+      await run(
+        structOnlyEng,
+        ["a"],
+        {},
+        { geoRestrictions: ["CN"], unknownPolicy: "strict" },
+      )
+    ).opportunities.length,
+    0,
+  );
+
+  // 4. Legacy-only with inline exclusion reconciles with legacy Worldwide.
+  const legA = job("a", "lg-1", {
+    geoRestrictions: ["Worldwide"],
+    sources: [
+      {
+        provider: "a",
+        postingId: "lg-1",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const legB = job("b", "lg-2", {
+    geoRestrictions: ["Worldwide (except China)"],
+    sources: [
+      {
+        provider: "b",
+        postingId: "lg-2",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const legEng = setup({ a: () => page([legA]), b: () => page([legB]) });
+  assert.equal(
+    (
+      await run(
+        legEng,
+        ["a", "b"],
+        {},
+        { geoRestrictions: ["CN"], unknownPolicy: "strict" },
+      )
+    ).opportunities.length,
+    0,
+  );
+
+  // 5. Unknown regional eligibility (APAC aliases) stays uncertain for CN, never collapses.
+  const apacA = job("a", "ap-1", {
+    geoRestrictions: ["Asia-Pacific"],
+    sources: [
+      {
+        provider: "a",
+        postingId: "ap-1",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const apacB = job("b", "ap-2", {
+    geoRestrictions: ["亚太"],
+    sources: [
+      {
+        provider: "b",
+        postingId: "ap-2",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const apacEng = setup({ a: () => page([apacA]), b: () => page([apacB]) });
+  const apacStrictCn = await run(
+    apacEng,
+    ["a", "b"],
+    {},
+    { geoRestrictions: ["CN"], unknownPolicy: "strict" },
+  );
+  assert.equal(apacStrictCn.opportunities.length, 0);
+  const apacIncCn = await run(
+    apacEng,
+    ["a", "b"],
+    {},
+    { geoRestrictions: ["CN"], unknownPolicy: "include" },
+  );
+  assert.equal(apacIncCn.opportunities.length, 1);
+  assert.equal(apacIncCn.opportunities[0].matchStatus, "uncertain");
+
+  // 6. Multiple observations from the same source with same postingId reconcile deterministically.
+  const sameSrc1 = job("a", "dup-1", {
+    geoRestrictions: ["Worldwide"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: [],
+      originalWording: ["Worldwide"],
+    },
+  });
+  const sameSrc2 = job("a", "dup-1", {
+    geoRestrictions: ["Worldwide (except CN)"],
+    geoEligibility: {
+      worldwide: true,
+      allowedCountries: [],
+      allowedRegions: [],
+      excludedCountries: ["CN"],
+      originalWording: ["Worldwide except CN"],
+    },
+  });
+  const sameSrcRes = await run(
+    setup({ a: () => page([sameSrc1, sameSrc2]) }),
+    ["a"],
+  );
+  assert.equal(sameSrcRes.metadata.counts.unique, 1);
+  assert.deepEqual(
+    sameSrcRes.opportunities[0].job.geoEligibility.excludedCountries,
+    ["CN"],
+  );
+});
+
+test("ranking preferences augment default relevance by default, prevent duplicate criteria, and support replace mode", async () => {
+  const time = manualClock();
+  const relevantWithSkills = job("a", "rel-skills", {
+    title: "Frontend Engineer",
+    excerpt: "TypeScript and React UI architecture",
+    requiredSkills: ["React", "TypeScript"],
+    publishedAt: "2026-06-01T00:00:00Z",
+    applicationUrl: "https://acme.org/jobs/rel-skills",
+  });
+  const relevantNoSkills = job("a", "rel-noskills", {
+    title: "Frontend Engineer",
+    excerpt: "Web UI engineering role",
+    requiredSkills: [],
+    publishedAt: "2026-06-01T00:00:00Z",
+    applicationUrl: "https://acme.org/jobs/rel-noskills",
+  });
+  const irrelevantWithSkills = job("a", "irrel-skills", {
+    title: "Sales Recruiter",
+    excerpt: "Recruiting sales representatives for enterprise accounts",
+    requiredSkills: ["React", "TypeScript"],
+    publishedAt: "2026-05-05T00:00:00Z",
+    applicationUrl: null,
+  });
+
+  const engine = setup(
+    {
+      a: () =>
+        page([irrelevantWithSkills, relevantNoSkills, relevantWithSkills]),
+    },
+    time,
+  );
+
+  // 1. Skills-only preferences MUST retain default query/title relevance (augment mode).
+  const skillsOnly = await engine.search(
+    {
+      query: "Frontend Engineer",
+      preferences: { skills: ["React", "TypeScript"] },
+    },
+    { providers: ["a"] },
+  );
+  assert.deepEqual(
+    skillsOnly.opportunities.map((o) => o.job.sources[0].postingId),
+    ["rel-skills", "rel-noskills", "irrel-skills"],
+  );
+  const topCriteria = skillsOnly.opportunities[0].contributions.map(
+    (c) => c.criterion,
+  );
+  assert.ok(topCriteria.includes("skills"));
+  assert.ok(topCriteria.includes("queryRelevance"));
+  assert.ok(topCriteria.includes("titleRelevance"));
+  assert.ok(topCriteria.includes("eligibilityCertainty"));
+  assert.equal(new Set(topCriteria).size, topCriteria.length);
+
+  // 2. Recency-only preferences keep default relevance and list recency ONCE.
+  const recencyOnly = await engine.search(
+    {
+      query: "Frontend Engineer",
+      preferences: { preferRecent: true },
+    },
+    { providers: ["a"] },
+  );
+  const recCriteria = recencyOnly.opportunities[0].contributions.map(
+    (c) => c.criterion,
+  );
+  assert.equal(recCriteria.filter((c) => c === "recency").length, 1);
+  assert.ok(recCriteria.includes("queryRelevance"));
+
+  // 3. Multiple preferences + custom weights override defaults without duplicate criteria.
+  const multiPrefs = await engine.search(
+    {
+      query: "Frontend Engineer",
+      preferences: {
+        skills: ["React", "TypeScript"],
+        remote: true,
+        locations: ["London"],
+        preferRecent: true,
+        weights: { skills: 4, queryRelevance: 2, recency: 1.5 },
+      },
+    },
+    { providers: ["a"] },
+  );
+  const multiContrib = multiPrefs.opportunities[0].contributions;
+  const multiNames = multiContrib.map((c) => c.criterion);
+  assert.equal(new Set(multiNames).size, multiNames.length);
+  assert.equal(
+    multiContrib.find((c) => c.criterion === "skills").weight,
+    4,
+  );
+  assert.equal(
+    multiContrib.find((c) => c.criterion === "queryRelevance").weight,
+    2,
+  );
+  assert.equal(
+    multiContrib.find((c) => c.criterion === "recency").weight,
+    1.5,
+  );
+
+  // 4. Explicitly disabled default criteria stay disabled even with other preferences or weights.
+  const disabledDefaults = await engine.search(
+    {
+      query: "Frontend Engineer",
+      preferences: {
+        skills: ["React"],
+        preferQueryRelevance: false,
+        preferRecent: false,
+        preferEvidenceQuality: false,
+        preferSourceReliability: false,
+        preferEligibilityCertainty: false,
+        weights: { recency: 5 },
+      },
+    },
+    { providers: ["a"] },
+  );
+  assert.deepEqual(
+    disabledDefaults.opportunities[0].contributions.map((c) => c.criterion),
+    ["skills"],
+  );
+
+  // 5. Explicit replace mode uses ONLY caller-configured ranking criteria.
+  const replaced = await engine.search(
+    {
+      query: "Frontend Engineer",
+      preferences: {
+        mode: "replace",
+        skills: ["React", "TypeScript"],
+      },
+    },
+    { providers: ["a"] },
+  );
+  assert.deepEqual(
+    replaced.opportunities[0].contributions.map((c) => c.criterion),
+    ["skills"],
+  );
+  // In replace mode with skills-only, irrelevantWithSkills ties relevantWithSkills at score 1.0.
+  assert.equal(replaced.opportunities[0].score, 1);
+  assert.equal(replaced.opportunities[1].score, 1);
+  assert.equal(replaced.opportunities[2].score, 0);
+});
+
+test("ranking handles missing or unknown metadata safely and breaks ties deterministically", async () => {
+  const time = manualClock();
+  const explicitUnknownRemote = job("a", "unk-remote", {
+    title: "Frontend Engineer",
+    remoteEligible: true,
+    fieldStates: { remoteEligible: "unknown" },
+    publishedAt: null,
+  });
+  const confirmedRemote = job("a", "conf-remote", {
+    title: "Frontend Engineer",
+    remoteEligible: true,
+    fieldStates: { remoteEligible: "confirmed" },
+    publishedAt: null,
+  });
+  const engine = setup(
+    { a: () => page([explicitUnknownRemote, confirmedRemote]) },
+    time,
+  );
+
+  // Explicit unknown remoteEligible must NOT receive a remote match score of 1!
+  const remotePref = await engine.search(
+    {
+      query: "Frontend Engineer",
+      preferences: { remote: true },
+    },
+    { providers: ["a"] },
+  );
+  assert.equal(remotePref.opportunities[0].job.sources[0].postingId, "conf-remote");
+  const unkEntry = remotePref.opportunities.find(
+    (o) => o.job.sources[0].postingId === "unk-remote",
+  );
+  assert.equal(
+    unkEntry.contributions.find((c) => c.criterion === "remote").score,
+    0,
+  );
+  // Missing publishedAt gets neutral 0.5 in augment default ranking when preferRecent is unset.
+  assert.equal(
+    unkEntry.contributions.find((c) => c.criterion === "recency").score,
+    0.5,
+  );
+
+  // Deterministic tie-breaking: confirmed precedes uncertain, then deterministic identity.
+  const tieA = job("a", "tie-a", {
+    title: "Frontend Engineer",
+    remoteEligible: true,
+    fieldStates: { remoteEligible: "confirmed" },
+  });
+  const tieB = job("a", "tie-b", {
+    title: "Frontend Engineer",
+    remoteEligible: true,
+    fieldStates: { remoteEligible: "inferred" },
+  });
+  const tieC = job("a", "tie-c", {
+    title: "Frontend Engineer",
+    remoteEligible: true,
+    fieldStates: { remoteEligible: "confirmed" },
+  });
+  const tieEngine = setup({ a: () => page([tieC, tieB, tieA]) }, time);
+  const tied = await tieEngine.search(
+    {
+      query: "Frontend Engineer",
+      filters: { remote: true, unknownPolicy: "strict" },
+      preferences: { mode: "replace", skills: ["TypeScript"] },
+    },
+    { providers: ["a"] },
+  );
+  assert.deepEqual(
+    tied.opportunities.map((o) => [
+      o.job.sources[0].postingId,
+      o.matchStatus,
+    ]),
+    [
+      ["tie-a", "confirmed"],
+      ["tie-c", "confirmed"],
+      ["tie-b", "uncertain"],
+    ],
+  );
+});
+
+test("cross-provider temporal merging detects conflicting publication windows, reconciles date-only with exact timestamps, and preserves explicit unknown state", async () => {
+  const time = {
+    ...manualClock(),
+    now: () => Date.parse("2026-06-02T12:00:00Z"),
+  };
+  const sharedUrl = "https://boards.greenhouse.io/acme/jobs/9901";
+
+  // 1. Disjoint publishedWindow observations (no publishedAt) must become conflicting, NOT silently pick first!
+  const winA = job("a", "tw-a", {
+    publishedAt: null,
+    publishedWindow: {
+      precision: "relative",
+      earliest: "2026-06-01T00:00:00Z",
+      latest: "2026-06-01T12:00:00Z",
+      originalText: "yesterday",
+    },
+    sources: [
+      {
+        provider: "a",
+        postingId: "tw-a",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T12:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const winB = job("b", "tw-b", {
+    publishedAt: null,
+    publishedWindow: {
+      precision: "relative",
+      earliest: "2026-05-01T00:00:00Z",
+      latest: "2026-05-02T00:00:00Z",
+      originalText: "30+ days ago",
+    },
+    sources: [
+      {
+        provider: "b",
+        postingId: "tw-b",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T12:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const conflictWinRes = await run(
+    setup({ a: () => page([winA]), b: () => page([winB]) }, time),
+    ["a", "b"],
+  );
+  assert.equal(conflictWinRes.opportunities[0].job.publishedAt, null);
+  assert.equal(conflictWinRes.opportunities[0].job.publishedWindow, undefined);
+  assert.equal(
+    conflictWinRes.opportunities[0].job.fieldStates?.publishedAt,
+    "conflicting",
+  );
+
+  // 2. Conflicting relative_posted_at evidence across sources must evaluate as conflicting, NOT pick first!
+  const relConflictA = job("a", "rc-a", {
+    publishedAt: null,
+    sources: [
+      {
+        provider: "a",
+        postingId: "rc-a",
+        url: "https://boards.greenhouse.io/acme/jobs/9902",
+        retrievedAt: "2026-06-02T12:00:00Z",
+        evidence: [
+          {
+            field: "relative_posted_at",
+            excerpt: "14 hours ago",
+            status: "inferred",
+          },
+        ],
+      },
+    ],
+  });
+  const relConflictB = job("b", "rc-b", {
+    publishedAt: null,
+    sources: [
+      {
+        provider: "b",
+        postingId: "rc-b",
+        url: "https://boards.greenhouse.io/acme/jobs/9902",
+        retrievedAt: "2026-06-02T12:00:00Z",
+        evidence: [
+          {
+            field: "relative_posted_at",
+            excerpt: "20 days ago",
+            status: "inferred",
+          },
+        ],
+      },
+    ],
+  });
+  const relConflictEng = setup(
+    { a: () => page([relConflictA]), b: () => page([relConflictB]) },
+    time,
+  );
+  const relStrict = await run(
+    relConflictEng,
+    ["a", "b"],
+    {},
+    { publishedFrom: "2026-06-01T00:00:00Z", unknownPolicy: "strict" },
+  );
+  assert.equal(relStrict.opportunities.length, 0);
+  const relInclude = await run(
+    relConflictEng,
+    ["a", "b"],
+    {},
+    { publishedFrom: "2026-06-01T00:00:00Z", unknownPolicy: "include" },
+  );
+  assert.equal(relInclude.opportunities.length, 1);
+  assert.equal(relInclude.opportunities[0].matchStatus, "uncertain");
+
+  // 3. Explicit unknown fieldStates.publishedAt must NOT be upgraded to confirmed even if publishedWindow exists.
+  const explicitUnknownWin = job("a", "unk-win", {
+    publishedAt: null,
+    publishedWindow: {
+      precision: "date-only",
+      earliest: "2026-06-02T00:00:00Z",
+      latest: "2026-06-02T23:59:59.999Z",
+      originalText: "2026-06-02",
+    },
+    fieldStates: { publishedAt: "unknown" },
+  });
+  const unkWinEng = setup({ a: () => page([explicitUnknownWin]) }, time);
+  const unkWinStrict = await run(
+    unkWinEng,
+    ["a"],
+    {},
+    { publishedFrom: "2026-06-01T00:00:00Z", unknownPolicy: "strict" },
+  );
+  assert.equal(unkWinStrict.opportunities.length, 0);
+
+  // 4. Date-only observation + exact observation on same UTC calendar day reconciles to exact window;
+  //    date-only on a different day conflicts.
+  const dateOnlyRec = job("a", "do-a", {
+    publishedAt: "2026-06-01T00:00:00Z",
+    publishedWindow: {
+      precision: "date-only",
+      earliest: "2026-06-01T00:00:00Z",
+      latest: "2026-06-01T23:59:59.999Z",
+      originalText: "2026-06-01",
+    },
+    sources: [
+      {
+        provider: "a",
+        postingId: "do-a",
+        url: "https://boards.greenhouse.io/acme/jobs/9903",
+        retrievedAt: "2026-06-02T12:00:00Z",
+        evidence: [
+          { field: "publishedAt", excerpt: "2026-06-01", status: "confirmed" },
+        ],
+      },
+    ],
+  });
+  const exactSameDay = job("b", "do-b", {
+    publishedAt: "2026-06-01T18:30:00Z",
+    publishedWindow: {
+      precision: "exact",
+      earliest: "2026-06-01T18:30:00Z",
+      latest: "2026-06-01T18:30:00Z",
+    },
+    sources: [
+      {
+        provider: "b",
+        postingId: "do-b",
+        url: "https://boards.greenhouse.io/acme/jobs/9903",
+        retrievedAt: "2026-06-02T12:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const mergedExact = await run(
+    setup({ a: () => page([dateOnlyRec]), b: () => page([exactSameDay]) }, time),
+    ["a", "b"],
+  );
+  assert.equal(mergedExact.opportunities[0].job.publishedAt, "2026-06-01T18:30:00Z");
+  assert.equal(
+    mergedExact.opportunities[0].job.publishedWindow?.precision,
+    "exact",
+  );
+});
+
+test("deduplication preserves complementary bounded searchable content without duplicating text or leaking internal content", async () => {
+  const { attachSearchableContent, getSearchableContent } =
+    await import("@workspace/core");
+  const sharedUrl = "https://boards.greenhouse.io/acme/jobs/7788";
+
+  const longA = job("a", "sc-a", {
+    title: "Staff Platform Engineer",
+    excerpt: "Long primary description about TypeScript and distributed systems.",
+    requiredSkills: null,
+    sources: [
+      {
+        provider: "a",
+        postingId: "sc-a",
+        url: sharedUrl,
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  attachSearchableContent(
+    longA,
+    "Long primary description about TypeScript and distributed systems. " +
+      "Platform engineering responsibilities. ".repeat(60),
+  );
+
+  const compB = job("b", "sc-b", {
+    title: "Staff Platform Engineer",
+    excerpt: "Short summary mentioning WebAssembly and GraphQL federation.",
+    requiredSkills: null,
+    sources: [
+      {
+        provider: "b",
+        postingId: "sc-b",
+        url: "https://job-boards.greenhouse.io/acme/jobs/7788",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  attachSearchableContent(
+    compB,
+    "Platform engineering responsibilities. Short summary mentioning WebAssembly and GraphQL federation.",
+  );
+
+  const engine = setup({ a: () => page([longA]), b: () => page([compB]) });
+  // Keyword present ONLY in the shorter duplicate source MUST still match includeKeywords!
+  const matched = await run(
+    engine,
+    ["a", "b"],
+    {},
+    { includeKeywords: ["TypeScript", "WebAssembly"] },
+  );
+  assert.equal(matched.opportunities.length, 1);
+  // Keyword present ONLY in the shorter duplicate source MUST also trigger excludeKeywords!
+  const excluded = await run(
+    engine,
+    ["a", "b"],
+    {},
+    { excludeKeywords: ["GraphQL"] },
+  );
+  assert.equal(excluded.opportunities.length, 0);
+
+  // Display excerpt stays clean (longest display excerpt) and raw searchable text never leaks in JSON.
+  assert.equal(
+    matched.opportunities[0].job.excerpt,
+    "Long primary description about TypeScript and distributed systems.",
+  );
+  assert.ok(!JSON.stringify(matched).includes("WebAssembly"));
+  const internalMerged = getSearchableContent(matched.opportunities[0].job);
+  assert.ok(internalMerged);
+  assert.ok(internalMerged.length <= 32_768);
+  assert.match(internalMerged, /WebAssembly/);
+
+  // Equivalent descriptions must NOT be duplicated.
+  const dup1 = job("a", "dup-eq-a", {
+    title: "Backend Engineer",
+    excerpt: "Build resilient Go services.",
+    sources: [
+      {
+        provider: "a",
+        postingId: "dup-eq-a",
+        url: "https://boards.greenhouse.io/acme/jobs/7789",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const dup2 = job("b", "dup-eq-b", {
+    title: "Backend Engineer",
+    excerpt: "Build   resilient  go  services.",
+    sources: [
+      {
+        provider: "b",
+        postingId: "dup-eq-b",
+        url: "https://boards.greenhouse.io/acme/jobs/7789",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  attachSearchableContent(dup1, "Build resilient Go services.");
+  attachSearchableContent(dup2, "Build   resilient  go  services.");
+  const eqRes = await run(
+    setup({ a: () => page([dup1]), b: () => page([dup2]) }),
+    ["a", "b"],
+  );
+  assert.equal(
+    getSearchableContent(eqRes.opportunities[0].job),
+    "Build resilient Go services.",
+  );
+
+  // Even when Source A hits the 32 KiB cap, complementary text from Source B stays bounded <= 32 KiB and searchable!
+  const hugeA = job("a", "huge-a", {
+    title: "Systems Engineer",
+    sources: [
+      {
+        provider: "a",
+        postingId: "huge-a",
+        url: "https://boards.greenhouse.io/acme/jobs/7790",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const smallB = job("b", "huge-b", {
+    title: "Systems Engineer",
+    sources: [
+      {
+        provider: "b",
+        postingId: "huge-b",
+        url: "https://boards.greenhouse.io/acme/jobs/7790",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  attachSearchableContent(hugeA, "Core systems engineering work. ".repeat(1200));
+  attachSearchableContent(smallB, "Unique requirement: Zig and eBPF kernel tracing.");
+  const hugeRes = await run(
+    setup({ a: () => page([hugeA]), b: () => page([smallB]) }),
+    ["a", "b"],
+    {},
+    { includeKeywords: ["Zig", "eBPF"] },
+  );
+  assert.equal(hugeRes.opportunities.length, 1);
+  assert.ok(getSearchableContent(hugeRes.opportunities[0].job).length <= 32_768);
+});
+
+
+
+

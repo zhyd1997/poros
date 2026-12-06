@@ -14,9 +14,9 @@ const cliVersion = (() => {
     const pkg = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "0.1.1";
+    return pkg.version ?? "0.1.2";
   } catch {
-    return "0.1.1";
+    return "0.1.2";
   }
 })();
 
@@ -33,13 +33,24 @@ function searchText(result: SearchResult) {
   ];
   if (result.metadata.providers.some((p) => p.provider === "mock"))
     lines.push("Mock fixture provider selected.");
-  for (const { job, score, matchStatus } of result.opportunities) {
+  for (const {
+    job,
+    score,
+    matchStatus,
+    uncertainFields,
+  } of result.opportunities) {
     const sources = [...new Set(job.sources.map((s) => s.provider))].join(", ");
     const tags: string[] = [];
     if (job.remoteEligible === true) tags.push("remote");
     if (job.geoRestrictions?.length)
       tags.push("geo: " + job.geoRestrictions.join(", "));
-    if (matchStatus === "uncertain") tags.push("uncertain");
+    if (matchStatus === "uncertain") {
+      tags.push(
+        uncertainFields?.length
+          ? "uncertain (" + uncertainFields.join(", ") + ")"
+          : "uncertain",
+      );
+    }
     lines.push(
       terminal(
         [job.title, job.company, ...(job.locations ?? [])]

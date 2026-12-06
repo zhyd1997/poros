@@ -3,6 +3,7 @@ import {
   createDateOnlyPublicationWindow,
   createExactPublicationWindow,
   getSearchableContent,
+  isValidIsoCalendarDate,
   type FieldState,
   type JobOpportunity,
   type ProviderContext,
@@ -342,6 +343,7 @@ export function normalizeIsoTimestamp(
 ): { timestamp: string; dateOnly: boolean } | null {
   if (!raw) return null;
   const trimmed = raw.trim();
+  if (!isValidIsoCalendarDate(trimmed)) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     const iso = trimmed + "T00:00:00Z";
     return Number.isFinite(Date.parse(iso))

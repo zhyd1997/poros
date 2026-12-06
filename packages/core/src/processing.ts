@@ -6,28 +6,30 @@ import type {
 } from "./result.js";
 import type {
   RankingCriterion,
+  RankingMode,
   SearchRequest,
   UnknownPolicy,
 } from "./request.js";
 import {
   canonicalGeoToken,
+  effectiveGeoFieldState,
   evaluateGeoEligibilityField,
   evaluateGeoOutcome,
+  reconcileGeoEligibility,
   splitGeoSegments,
 } from "./geography.js";
 import {
   attachSearchableContent,
   buildJobSearchableText,
-  getSearchableContent,
   matchesKeyword,
+  mergeSearchableContents,
   scoreTermMatches,
   tokenizeSearchQuery,
 } from "./keywords.js";
 import {
-  createDateOnlyPublicationWindow,
-  createExactPublicationWindow,
   evaluatePublicationWindow,
   publicationRecencyScore,
+  reconcilePublicationTemporal,
   resolveJobPublicationWindow,
 } from "./temporal.js";
 
@@ -414,48 +416,6 @@ function reconcileSalaries(salaries: Salary[]): Salary | null {
   return { min, max, currency, period };
 }
 
-function isDateOnlyTimestamp(iso: string, record: JobOpportunity): boolean {
-  if (!/T00:00:00(?:\.000)?Z$/.test(iso)) return false;
-  const datePart = iso.slice(0, 10);
-  return (
-    record.sources.some((s) =>
-      s.evidence.some(
-        (e) => e.field === "publishedAt" && e.excerpt.trim() === datePart,
-      ),
-    ) || iso.endsWith("T00:00:00Z")
-  );
-}
-
-function reconcilePublishedAt(
-  observations: Observation<string>[],
-): string | null {
-  const uniqueInstants = new Set(observations.map((o) => Date.parse(o.value)));
-  if (uniqueInstants.size === 1) {
-    // Prefer confirmed, then lexicographically canonical ISO string.
-    const sorted = [...observations].sort(
-      (a, b) =>
-        (a.state === b.state ? 0 : a.state === "confirmed" ? -1 : 1) ||
-        compare(a.value, b.value),
-    );
-    return sorted[0]!.value;
-  }
-  // Check if all timestamps refer to the same UTC calendar date and all differences
-  // are between date-only (00:00:00Z) and a single full-precision timestamp on that date.
-  const dates = new Set(
-    observations.map((o) =>
-      new Date(Date.parse(o.value)).toISOString().slice(0, 10),
-    ),
-  );
-  if (dates.size !== 1) return null;
-  const precise = observations.filter(
-    (o) => !isDateOnlyTimestamp(o.value, o.record),
-  );
-  if (precise.length === 0) return observations[0]!.value;
-  const preciseInstants = new Set(precise.map((o) => Date.parse(o.value)));
-  if (preciseInstants.size === 1) return precise[0]!.value;
-  return null;
-}
-
 function valueSignature(value: unknown): string {
   if (Array.isArray(value)) {
     return JSON.stringify(
@@ -707,8 +667,24 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
     return sorted[0]!.value;
   });
 
-  // PublishedAt: preserve temporal precision across same-day date-only vs ISO timestamps.
-  mergeWithPrecedence("publishedAt", reconcilePublishedAt);
+  // Publication temporal reconciliation: keep publishedAt, publishedWindow, and fieldStates consistent.
+  {
+    const reconciledTime = reconcilePublicationTemporal(records);
+    job.publishedAt = reconciledTime.publishedAt;
+    if (reconciledTime.publishedWindow) {
+      job.publishedWindow = reconciledTime.publishedWindow;
+    } else {
+      delete job.publishedWindow;
+    }
+    if (reconciledTime.state !== null) {
+      mergedStates.publishedAt = reconciledTime.state;
+    } else {
+      delete mergedStates.publishedAt;
+    }
+    for (const ev of reconciledTime.extraEvidence) {
+      addRecordEvidence(ev.recordIndex, ev.field, ev.excerpt, ev.status);
+    }
+  }
 
   // Locations: distinguish aliases and hierarchical specificity from genuine conflicts.
   mergeWithPrecedence("locations", (obs) =>
@@ -734,7 +710,6 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
 
   for (const key of [
     "remoteEligible",
-    "geoRestrictions",
     "visaSponsorship",
     "timezones",
     "workingHourOverlap",
@@ -745,64 +720,72 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
     mergeWithPrecedence(key, exactReconcile);
   }
 
+  // Geographic eligibility: explicitly reconcile structured geoEligibility and legacy geoRestrictions.
+  {
+    const reconciledGeo = reconcileGeoEligibility(records);
+    job.geoRestrictions = reconciledGeo.geoRestrictions;
+    if (reconciledGeo.geoEligibility) {
+      job.geoEligibility = reconciledGeo.geoEligibility;
+    } else {
+      delete job.geoEligibility;
+    }
+    delete mergedStates.geoEligibility;
+    if (reconciledGeo.state !== null) {
+      mergedStates.geoRestrictions = reconciledGeo.state;
+      if (reconciledGeo.geoEligibility) {
+        mergedStates.geoEligibility = reconciledGeo.state;
+      }
+    } else {
+      delete mergedStates.geoRestrictions;
+    }
+    for (const ev of reconciledGeo.extraEvidence) {
+      addRecordEvidence(ev.recordIndex, ev.field, ev.excerpt, ev.status);
+    }
+  }
+
+  // Candidate classification confidence: preserve uncertainty unless corroborated by a confirmed job source.
+  {
+    const anyExplicitCls = records.some(
+      (r) =>
+        r.fieldStates?.candidateClassification !== undefined ||
+        r.sources.some((s) =>
+          s.evidence.some((e) => e.field === "candidate_kind"),
+        ),
+    );
+    if (anyExplicitCls) {
+      const states = records.map((r) => {
+        const cls = effectiveCandidateClassificationState(r);
+        // Structured job/ATS adapters without candidateClassification are confirmed job sources.
+        return cls ?? "confirmed";
+      });
+      if (states.includes("confirmed")) {
+        mergedStates.candidateClassification = "confirmed";
+      } else if (states.includes("inferred")) {
+        mergedStates.candidateClassification = "inferred";
+      } else if (states.includes("conflicting")) {
+        mergedStates.candidateClassification = "conflicting";
+      } else {
+        mergedStates.candidateClassification = "unknown";
+      }
+    }
+  }
+
   // Ensure fieldStates never contradicts merged values (strip stale confirmed/inferred on null).
   for (const [field, state] of Object.entries(mergedStates)) {
     if (
       (state === "confirmed" || state === "inferred") &&
       field in job &&
-      !hasKnownValue(job[field as keyof JobOpportunity])
+      !hasKnownValue(job[field as keyof JobOpportunity]) &&
+      !(
+        field === "publishedAt" &&
+        job.publishedWindow !== undefined &&
+        job.publishedWindow.precision !== "unknown"
+      )
     ) {
       delete mergedStates[field];
     }
   }
   if (Object.keys(mergedStates).length > 0) job.fieldStates = mergedStates;
-
-  // Keep publishedWindow consistent with merged publishedAt and conflict status.
-  if (mergedStates.publishedAt === "conflicting") {
-    delete job.publishedWindow;
-  } else if (job.publishedAt) {
-    const exactMatch = records.find(
-      (r) =>
-        r.publishedAt !== null &&
-        r.publishedAt === job.publishedAt &&
-        (!r.publishedWindow || r.publishedWindow.precision === "exact") &&
-        !isDateOnlyTimestamp(r.publishedAt, r),
-    );
-    if (exactMatch) {
-      if (records.some((r) => r.publishedWindow !== undefined)) {
-        job.publishedWindow = createExactPublicationWindow(job.publishedAt);
-      }
-    } else {
-      const dateWin = records.find(
-        (r) => r.publishedWindow?.precision === "date-only",
-      )?.publishedWindow;
-      if (dateWin) {
-        job.publishedWindow = dateWin;
-      } else if (records.some((r) => r.publishedWindow !== undefined)) {
-        const created = createDateOnlyPublicationWindow(
-          job.publishedAt.slice(0, 10),
-        );
-        if (created) job.publishedWindow = created;
-      }
-    }
-  } else {
-    const relativeWin = records.find(
-      (r) => r.publishedWindow && r.publishedWindow.precision !== "unknown",
-    )?.publishedWindow;
-    if (relativeWin) job.publishedWindow = relativeWin;
-    else delete job.publishedWindow;
-  }
-
-  // Keep geoEligibility consistent with merged geoRestrictions.
-  if (mergedStates.geoRestrictions === "conflicting") {
-    delete job.geoEligibility;
-  } else {
-    const structuredGeo = records.find(
-      (r) => r.geoEligibility !== undefined,
-    )?.geoEligibility;
-    if (structuredGeo) job.geoEligibility = structuredGeo;
-    else delete job.geoEligibility;
-  }
 
   // Assemble deduplicated source provenance preserving retrieval evidence and conflict observations.
   const sourceMap = new Map<string, JobSource>();
@@ -824,13 +807,10 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
   }
   job.sources = [...sourceMap.values()];
 
-  // Preserve the richest bounded internal searchable content across merged records.
-  const searchableTexts = records
-    .map((r) => getSearchableContent(r))
-    .filter((t): t is string => t !== null)
-    .sort((a, b) => b.length - a.length || compare(a, b));
-  if (searchableTexts.length > 0) {
-    attachSearchableContent(job, searchableTexts[0]!);
+  // Preserve bounded complementary internal searchable content across merged records.
+  const mergedSearchable = mergeSearchableContents(records);
+  if (mergedSearchable) {
+    attachSearchableContent(job, mergedSearchable);
   }
   return job;
 }
@@ -931,18 +911,34 @@ function applyPolicy(
   }
 }
 
-function effectiveGeoFieldState(job: JobOpportunity): FieldState {
-  const explicit = job.fieldStates?.geoRestrictions;
-  if (explicit === "unknown" || explicit === "conflicting") return explicit;
-  const hasGeo =
-    hasKnownValue(job.geoRestrictions) ||
-    (job.geoEligibility !== undefined &&
-      (job.geoEligibility.worldwide ||
-        job.geoEligibility.allowedCountries.length > 0 ||
-        job.geoEligibility.allowedRegions.length > 0 ||
-        job.geoEligibility.excludedCountries.length > 0));
-  if (!hasGeo) return "unknown";
-  return explicit ?? "confirmed";
+function effectiveCandidateClassificationState(
+  job: JobOpportunity,
+): FieldState | null {
+  const explicit = job.fieldStates?.candidateClassification;
+  if (explicit) return explicit;
+  let sawInferred = false;
+  let sawUnknown = false;
+  let sawConflicting = false;
+  let sawConfirmed = false;
+  for (const source of job.sources) {
+    for (const ev of source.evidence) {
+      if (ev.field !== "candidate_kind") continue;
+      if (ev.excerpt === "uncertain" || ev.status === "unknown") {
+        sawUnknown = true;
+      } else if (ev.status === "conflicting") {
+        sawConflicting = true;
+      } else if (ev.status === "inferred") {
+        sawInferred = true;
+      } else if (ev.status === "confirmed") {
+        sawConfirmed = true;
+      }
+    }
+  }
+  if (sawConfirmed) return "confirmed";
+  if (sawInferred) return "inferred";
+  if (sawConflicting) return "conflicting";
+  if (sawUnknown) return "unknown";
+  return null;
 }
 
 function evaluateFilters(
@@ -961,6 +957,17 @@ function evaluateFilters(
     matchStatus: "confirmed" as const,
     uncertainFields,
   });
+
+  // Preserve candidate classification uncertainty even when no eligibility filters are requested.
+  const clsState = effectiveCandidateClassificationState(job);
+  if (
+    clsState === "inferred" ||
+    clsState === "unknown" ||
+    clsState === "conflicting"
+  ) {
+    if (policy === "confirmed-only") return reject();
+    uncertainFields.push("candidateClassification");
+  }
 
   if (filters.remote !== undefined) {
     const evalResult = evaluateField(
@@ -1214,11 +1221,17 @@ function recencyScore(
 }
 
 function eligibilityCertaintyScore(
+  job: JobOpportunity,
   matchStatus: "confirmed" | "uncertain",
   uncertainFields: string[],
 ): number {
   if (matchStatus === "confirmed") return 1;
-  return clamp01(0.7 - 0.1 * Math.max(0, uncertainFields.length - 1));
+  const clsState = effectiveCandidateClassificationState(job);
+  const clsPenalty =
+    clsState === "unknown" || clsState === "conflicting" ? 0.25 : 0;
+  return clamp01(
+    0.7 - clsPenalty - 0.1 * Math.max(0, uncertainFields.length - 1),
+  );
 }
 
 function weightedAverage(
@@ -1258,6 +1271,19 @@ const DEFAULT_RANKING_WEIGHTS: Record<
   eligibilityCertainty: 0.1,
 };
 
+const DEFAULT_PREFERENCE_WEIGHT = 0.25;
+
+function isFieldKnownForPreference(
+  job: JobOpportunity,
+  field: keyof JobOpportunity,
+): boolean {
+  const state =
+    field === "geoRestrictions"
+      ? effectiveGeoFieldState(job)
+      : fieldStateOf(job, field);
+  return state === "confirmed" || state === "inferred";
+}
+
 function rank(
   job: JobOpportunity,
   request: SearchRequest,
@@ -1266,132 +1292,223 @@ function rank(
   uncertainFields: string[],
 ): RankedOpportunity {
   const prefs = request.preferences ?? {};
+  const mode: RankingMode = prefs.mode ?? "augment";
   const weights = prefs.weights;
   const hasCustomWeights =
     weights !== undefined && Object.keys(weights).length > 0;
   const contributions: RankedOpportunity["contributions"] = [];
+  const seen = new Set<RankingCriterion>();
+
   const add = (
     criterion: RankingCriterion,
     score: number,
     defaultWeight?: number,
   ) => {
+    if (seen.has(criterion)) return;
+    seen.add(criterion);
     const bounded = clamp01(score);
-    if (hasCustomWeights) {
+    if (mode === "augment") {
+      contributions.push({
+        criterion,
+        score: bounded,
+        weight:
+          weights?.[criterion] ?? defaultWeight ?? DEFAULT_PREFERENCE_WEIGHT,
+      });
+    } else if (hasCustomWeights) {
       contributions.push({
         criterion,
         score: bounded,
         weight: weights[criterion] ?? defaultWeight ?? 1,
-      });
-    } else if (defaultWeight !== undefined) {
-      contributions.push({
-        criterion,
-        score: bounded,
-        weight: defaultWeight,
       });
     } else {
       contributions.push({ criterion, score: bounded });
     }
   };
 
-  if (prefs.skills)
-    add(
-      "skills",
-      overlap(prefs.skills, job.requiredSkills) /
-        new Set(prefs.skills.map(normalize)).size,
-    );
-  if (prefs.locations)
-    add(
-      "locations",
-      Number(segmentOverlap(prefs.locations, job.locations) > 0),
-    );
-  if (prefs.employmentTypes)
-    add(
-      "employmentTypes",
-      Number(overlap(prefs.employmentTypes, job.employmentTypes) > 0),
-    );
-  if (prefs.timezones)
-    add("timezones", Number(overlap(prefs.timezones, job.timezones) > 0));
-  if (prefs.remote !== undefined)
-    add("remote", Number(prefs.remote === job.remoteEligible));
-  if (prefs.seniority)
-    add(
-      "seniority",
-      Number(normalize(prefs.seniority) === normalize(job.seniority ?? "")),
-    );
-  if (prefs.preferRecent || weights?.recency !== undefined) {
-    add("recency", recencyScore(job, reference, false));
+  const queryRelevanceDisabled = prefs.preferQueryRelevance === false;
+  const titleRelevanceDisabled =
+    prefs.preferTitleRelevance === false ||
+    (queryRelevanceDisabled && prefs.preferTitleRelevance !== true);
+  const evidenceQualityDisabled = prefs.preferEvidenceQuality === false;
+  const sourceReliabilityDisabled = prefs.preferSourceReliability === false;
+  const recencyDisabled = prefs.preferRecent === false;
+  const eligibilityCertaintyDisabled =
+    prefs.preferEligibilityCertainty === false;
+
+  // 1. Caller-supplied preference criteria (preserving deterministic order).
+  if (prefs.skills) {
+    const score = isFieldKnownForPreference(job, "requiredSkills")
+      ? overlap(prefs.skills, job.requiredSkills) /
+        new Set(prefs.skills.map(normalize)).size
+      : 0;
+    add("skills", score, DEFAULT_PREFERENCE_WEIGHT);
   }
-  if (prefs.geoRestrictions)
+  if (prefs.locations) {
+    const score = isFieldKnownForPreference(job, "locations")
+      ? Number(segmentOverlap(prefs.locations, job.locations) > 0)
+      : 0;
+    add("locations", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.employmentTypes) {
+    const score = isFieldKnownForPreference(job, "employmentTypes")
+      ? Number(overlap(prefs.employmentTypes, job.employmentTypes) > 0)
+      : 0;
+    add("employmentTypes", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.timezones) {
+    const score = isFieldKnownForPreference(job, "timezones")
+      ? Number(overlap(prefs.timezones, job.timezones) > 0)
+      : 0;
+    add("timezones", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.remote !== undefined) {
+    const score = isFieldKnownForPreference(job, "remoteEligible")
+      ? Number(prefs.remote === job.remoteEligible)
+      : 0;
+    add("remote", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.seniority) {
+    const score = isFieldKnownForPreference(job, "seniority")
+      ? Number(normalize(prefs.seniority) === normalize(job.seniority ?? ""))
+      : 0;
+    add("seniority", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (
+    !recencyDisabled &&
+    (prefs.preferRecent === true || weights?.recency !== undefined)
+  ) {
     add(
-      "geoRestrictions",
-      Number(evaluateGeoOutcome(prefs.geoRestrictions, job) === "match"),
+      "recency",
+      recencyScore(job, reference, false),
+      Math.max(DEFAULT_RANKING_WEIGHTS.recency, DEFAULT_PREFERENCE_WEIGHT),
     );
-  if (prefs.workingHourOverlap)
+  }
+  if (prefs.geoRestrictions) {
+    const score = isFieldKnownForPreference(job, "geoRestrictions")
+      ? Number(evaluateGeoOutcome(prefs.geoRestrictions, job) === "match")
+      : 0;
+    add("geoRestrictions", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.workingHourOverlap) {
+    const score = isFieldKnownForPreference(job, "workingHourOverlap")
+      ? Number(
+          segmentOverlap(prefs.workingHourOverlap, job.workingHourOverlap) > 0,
+        )
+      : 0;
+    add("workingHourOverlap", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (prefs.visaSponsorship !== undefined) {
+    const score = isFieldKnownForPreference(job, "visaSponsorship")
+      ? Number(prefs.visaSponsorship === job.visaSponsorship)
+      : 0;
+    add("visaSponsorship", score, DEFAULT_PREFERENCE_WEIGHT);
+  }
+  if (
+    !queryRelevanceDisabled &&
+    (prefs.preferQueryRelevance === true ||
+      weights?.queryRelevance !== undefined)
+  ) {
     add(
-      "workingHourOverlap",
-      Number(
-        segmentOverlap(prefs.workingHourOverlap, job.workingHourOverlap) > 0,
+      "queryRelevance",
+      queryRelevanceScore(request.query, job),
+      DEFAULT_RANKING_WEIGHTS.queryRelevance,
+    );
+  }
+  if (
+    !titleRelevanceDisabled &&
+    (prefs.preferTitleRelevance === true ||
+      weights?.titleRelevance !== undefined)
+  ) {
+    add(
+      "titleRelevance",
+      titleRelevanceScore(request.query, job),
+      DEFAULT_RANKING_WEIGHTS.titleRelevance,
+    );
+  }
+  if (
+    !evidenceQualityDisabled &&
+    (prefs.preferEvidenceQuality === true ||
+      weights?.evidenceQuality !== undefined)
+  ) {
+    add(
+      "evidenceQuality",
+      evidenceQualityScore(job),
+      Math.max(
+        DEFAULT_RANKING_WEIGHTS.evidenceQuality,
+        DEFAULT_PREFERENCE_WEIGHT,
       ),
     );
-  if (prefs.visaSponsorship !== undefined)
+  }
+  if (
+    !sourceReliabilityDisabled &&
+    (prefs.preferSourceReliability === true ||
+      weights?.sourceReliability !== undefined)
+  ) {
     add(
-      "visaSponsorship",
-      Number(prefs.visaSponsorship === job.visaSponsorship),
+      "sourceReliability",
+      sourceReliabilityScore(job),
+      Math.max(
+        DEFAULT_RANKING_WEIGHTS.sourceReliability,
+        DEFAULT_PREFERENCE_WEIGHT,
+      ),
     );
-  if (prefs.preferQueryRelevance || weights?.queryRelevance !== undefined)
-    add("queryRelevance", queryRelevanceScore(request.query, job));
-  if (weights?.titleRelevance !== undefined)
-    add("titleRelevance", titleRelevanceScore(request.query, job));
-  if (prefs.preferEvidenceQuality || weights?.evidenceQuality !== undefined)
-    add("evidenceQuality", evidenceQualityScore(job));
-  if (prefs.preferSourceReliability || weights?.sourceReliability !== undefined)
-    add("sourceReliability", sourceReliabilityScore(job));
-  if (weights?.eligibilityCertainty !== undefined)
+  }
+  if (
+    !eligibilityCertaintyDisabled &&
+    (prefs.preferEligibilityCertainty === true ||
+      weights?.eligibilityCertainty !== undefined)
+  ) {
     add(
       "eligibilityCertainty",
-      eligibilityCertaintyScore(matchStatus, uncertainFields),
+      eligibilityCertaintyScore(job, matchStatus, uncertainFields),
+      DEFAULT_RANKING_WEIGHTS.eligibilityCertainty,
     );
+  }
 
-  // Sensible deterministic default ranking when no explicit ranking preferences are configured.
-  if (contributions.length === 0) {
-    if (prefs.preferQueryRelevance !== false) {
+  // 2. Default ranking profile (active in augment mode unless explicitly disabled).
+  if (mode === "augment") {
+    if (!queryRelevanceDisabled) {
       add(
         "queryRelevance",
         queryRelevanceScore(request.query, job),
         DEFAULT_RANKING_WEIGHTS.queryRelevance,
       );
+    }
+    if (!titleRelevanceDisabled) {
       add(
         "titleRelevance",
         titleRelevanceScore(request.query, job),
         DEFAULT_RANKING_WEIGHTS.titleRelevance,
       );
     }
-    if (prefs.preferEvidenceQuality !== false) {
+    if (!evidenceQualityDisabled) {
       add(
         "evidenceQuality",
         evidenceQualityScore(job),
         DEFAULT_RANKING_WEIGHTS.evidenceQuality,
       );
     }
-    if (prefs.preferSourceReliability !== false) {
+    if (!sourceReliabilityDisabled) {
       add(
         "sourceReliability",
         sourceReliabilityScore(job),
         DEFAULT_RANKING_WEIGHTS.sourceReliability,
       );
     }
-    if (prefs.preferRecent !== false) {
+    if (!recencyDisabled) {
       add(
         "recency",
         recencyScore(job, reference, true),
         DEFAULT_RANKING_WEIGHTS.recency,
       );
     }
-    add(
-      "eligibilityCertainty",
-      eligibilityCertaintyScore(matchStatus, uncertainFields),
-      DEFAULT_RANKING_WEIGHTS.eligibilityCertainty,
-    );
+    if (!eligibilityCertaintyDisabled) {
+      add(
+        "eligibilityCertainty",
+        eligibilityCertaintyScore(job, matchStatus, uncertainFields),
+        DEFAULT_RANKING_WEIGHTS.eligibilityCertainty,
+      );
+    }
   }
 
   const score = weightedAverage(contributions);

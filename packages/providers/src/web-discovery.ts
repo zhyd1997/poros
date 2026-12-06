@@ -359,20 +359,35 @@ const BOUNTY_KEYWORDS =
   /\b(?:bounty|bounties|reward|algora|issuehunt|polar\.sh|gitcoin)\b|(?:悬赏|赏金)/i;
 const PAID_OSS_KEYWORDS =
   /\b(?:paid\s+open[- ]?source|open[- ]?source\s+(?:grant|grants|fellowship|stipend)|funded\s+(?:open[- ]?source|contributor)|paid\s+contributor|stipend|grant\s+program)\b|(?:付费开源|开源资助|开源奖学金)/i;
+const EXPLICIT_UNPAID_SIGNAL =
+  /\b(?:unpaid\s+(?:issue|task|role|work|internship|opportunity)|no\s+(?:bounty|reward|compensation|pay)|not\s+(?:a\s+)?paid|without\s+(?:pay|compensation)|volunteer[- ]only)\b|(?:无报酬|无偿|无赏金|不提供报酬)/i;
+const BOUNTY_DISCUSSION_SIGNAL =
+  /\b(?:bounty\s+(?:program|policy|guidelines|discussion|ideas?)|how\s+bounties\s+work|should\s+we\s+(?:add|offer|introduce|start)\b[^.?!]{0,40}\bbount(?:y|ies)|^rfc:)/i;
+const EXPLICIT_INACTIVE_SIGNAL =
+  /(?:\b(?:this\s+(?:job|role|position|opening|posting|opportunity|listing|bounty|task)\s+(?:is\s+(?:now\s+)?(?:closed|filled|expired|archived|cancelled|canceled|completed|inactive)|has\s+(?:been\s+)?(?:closed|filled|expired|cancelled|canceled|completed|removed)|is\s+no\s+longer\s+(?:available|open|active|accepting\s+applications))|(?:position|role|job|opening|vacancy)\s+(?:is\s+|has\s+been\s+)?(?:closed|filled|expired)|no\s+longer\s+accepting\s+(?:applications|candidates|submissions)|applications?\s+(?:are|is)\s+(?:now\s+)?closed|posting\s+(?:has\s+)?expired|bounty\s+(?:has\s+been\s+)?(?:claimed|awarded|completed|closed|cancelled|canceled)|(?:cancelled|canceled)\s+bounty)\b|\[(?:closed|filled|expired|solved|completed|已关闭|已招满|已结束|已失效)\]|【(?:已关闭|已招满|已结束|已失效)】|该(?:职位|岗位|招聘|悬赏|任务)?已(?:关闭|招满|下线|失效|过期|结束|停止招聘|取消|完成)|(?:职位|岗位|招聘)已(?:关闭|招满|下线|停止|过期|结束)|已停止招聘|停止接收简历|停止投递)/i;
+const AGGREGATE_RECRUITMENT_TITLE =
+  /(?:\b(?:ask\s+hn:\s*)?who(?:'s|’s|\s+is)\s+hiring\b|\b(?:monthly|weekly|quarterly)?\s*(?:hiring|job|jobs|who(?:'s|’s|\s+is)\s+hiring)\s+(?:mega)?thread\b|\b(?:open|all|active|explore)\s+bounties\b|\bbounty\s+directory\b|(?:招聘汇总|招聘合集|内推汇总|岗位汇总|悬赏列表))/i;
+const COMPANY_WIDE_HIRING_ANNOUNCEMENT =
+  /\b(?:hiring\s+across\s+(?:multiple|all|engineering|product|design|several|our)\b|multiple\s+(?:open\s+)?(?:roles|positions)|all\s+open\s+(?:engineering|product|design)?\s*(?:roles|positions)|hiring\s+for\s+multiple\s+roles)\b|(?:多个岗位|全线扩招|社招校招多个岗位)/i;
 const HIRING_SIGNAL_EN =
-  /\b(?:we(?:'re|’re|\s+are)\s+hiring|is\s+hiring|now\s+hiring|who\s+is\s+hiring|\[hiring\]|hiring\s+(?:a|an|for|remote|full[- ]?time|senior|staff|lead|frontend|backend|fullstack|engineer|developer|designer)|apply\s+now|job\s+description|open\s+position)\b/i;
+  /(?:\[hiring\]|\b(?:we(?:'re|’re|\s+are)\s+hiring|is\s+hiring|now\s+hiring|hiring\s+(?:a|an|for|remote|full[- ]?time|senior|staff|lead|frontend|backend|fullstack|engineer|developer|designer)|looking\s+for\s+(?:a|an)\s+(?:freelance|contract|remote|senior|staff|lead|frontend|backend|full[- ]?stack|software|react|next\.?js|typescript)?\s*(?:engineer|developer|contractor|designer)|need\s+(?:a|an)\s+(?:freelance|contract|remote)?\s*(?:engineer|developer|contractor|designer)|apply\s+now|job\s+description|open\s+position)\b)/i;
 const HIRING_SIGNAL_ZH =
-  /(?:招聘|诚聘|急招|内推|招人|求贤|岗位职责|任职要求|薪资|月薪|年薪|投递简历|远程全职|远程兼职)/;
+  /(?:招聘|诚聘|急招|内推|招人|求贤|岗位职责|任职要求|投递简历|寻找.*(?:工程师|开发|外包|设计师))/;
 const FREELANCE_SIGNAL =
-  /\b(?:freelance|freelancer|contractor|contract\s+(?:work|gig|project|role)|gig|hourly\s+rate|fixed[- ]price)\b|(?:外包|兼职项目|自由职业|按小时计费|接单)/i;
+  /\b(?:freelance|freelancer|contractor|contract\s+(?:work|gig|project|role)|gig|hourly\s+rate|fixed[- ]price)\b|(?:外包|兼职项目|自由职业|按小时计费)/i;
 const ROLE_TITLE_SIGNAL =
   /\b(?:engineer|developer|architect|designer|product\s+manager|scientist|analyst|sre|devops|programmer|researcher|cto|vp\s+engineering|tech\s+lead|frontend|backend|full[- ]?stack|mobile|ios|android|ml|ai)\b|(?:工程师|开发|架构师|设计师|产品经理|前端|后端|全栈|算法)/i;
-const FOR_HIRE_SEEKER_SIGNAL =
-  /\[for\s+hire\]|\b(?:looking\s+for\s+(?:a\s+job|work|roles)|available\s+for\s+hire|seeking\s+(?:a\s+)?(?:role|position))\b|(?:求职|找工作|自荐)/i;
+const JOB_SEEKER_OR_SELF_PROMO_SIGNAL =
+  /(?:\[for\s+hire\]|\b(?:looking\s+for\s+(?:a\s+job|my\s+next\s+(?:role|job|position|opportunity)|freelance\s+work|contract\s+work|work\b|roles\b)|available\s+for\s+(?:hire|freelance|contract\s+work|projects)|hire\s+me\b|open\s+to\s+work\b|seeking\s+(?:a\s+)?(?:new\s+)?(?:role|position|job|opportunities)|freelance\s+(?:services|availability)|offering\s+(?:custom\s+)?(?:freelance|web|software|full[- ]?stack)?\s*development\s+services|\bmy\s+portfolio\b)\b|(?:求职|找工作|自荐|个人接单|可接单|承接(?:各类|远程)?(?:外包|项目|开发)|提供[^\n。]{0,20}(?:外包)?开发服务|期望薪资))/i;
+const PORTFOLIO_TITLE_SIGNAL = /\bportfolio\b|\bfreelance\s+services\b/i;
 const CAREER_LANDING_TITLE =
   /^(?:careers?(?:\s+(?:at|@|-|\|).*)?|jobs?(?:\s+(?:at|@|-|\|).*)?|all\s+(?:open\s+)?(?:jobs|roles|positions)|open\s+(?:roles|positions)|join\s+(?:our\s+)?team|work\s+(?:with|at)\s+us|hiring(?:\s+at\s+.*)?)$/i;
 const LISTING_AGGREGATION_TITLE =
-  /^(?:top\s+\d+.*\bjobs\b|\d[\d,]*\+?\s+.*\bjobs\b|remote\s+.*\bjobs\b|search\s+jobs|browse\s+jobs|latest\s+.*\bjobs\b|job\s+board)/i;
+  /^(?:top\s+\d+.*\bjobs\b|\d[\d,]*\+?\s+.*\bjobs\b|remote\s+.*\bjobs\b|search\s+jobs|browse\s+jobs|find\s+.*\bjobs\b|latest\s+.*\bjobs\b|job\s+board|(?:engineering|software|frontend|backend|developer|design|product)\s+jobs\b)/i;
+const CATEGORY_JOB_PATH_SEGMENT =
+  /^\/(?:jobs?|careers?|roles?|openings?|remote-jobs)\/(?:engineering|design|product|marketing|sales|operations|finance|legal|remote|all|search|list|categories?|tags?|remote-[a-z0-9-]+-jobs)$/i;
+const BOUNTY_DIRECTORY_PATH =
+  /^\/(?:$|bounties|explore|leaderboard|orgs?|[^/]+\/bounties)$/i;
 const UNRELATED_ARTICLE_TITLE =
   /\b(?:job\s+search\s+tips|how\s+to\s+(?:get\s+hired|prepare\s+for\s+interviews|write\s+a\s+resume)|interview\s+questions|salary\s+guide|career\s+advice|resume\s+template)\b/i;
 const FUNCTIONAL_JOB_ID_PARAMS = [
@@ -386,6 +401,31 @@ const FUNCTIONAL_JOB_ID_PARAMS = [
   "vacancyId",
   "postingId",
 ];
+
+function originTypeForHost(
+  host: string,
+): CandidateClassification["originType"] {
+  if (isAtsHost(host)) return "ats";
+  if (
+    BOUNTY_HOSTS.has(host) ||
+    host === "github.com" ||
+    host === "www.github.com"
+  )
+    return "open-source";
+  if (COMMUNITY_HOSTS.has(host)) return "community";
+  if (JOB_BOARD_HOSTS.has(host)) return "job-board";
+  if (/^(?:careers|jobs|apply|talent|hiring)\./i.test(host))
+    return "career-site";
+  return "web";
+}
+
+function isJobSeekerOrSelfPromo(title: string, combined: string): boolean {
+  if (/\[hiring\]/i.test(title)) return false;
+  return (
+    JOB_SEEKER_OR_SELF_PROMO_SIGNAL.test(combined) ||
+    PORTFOLIO_TITLE_SIGNAL.test(title)
+  );
+}
 
 /**
  * Deterministically classify a discovered web search result without an LLM.
@@ -415,6 +455,18 @@ export function classifyCandidate(input: {
     };
   }
 
+  // 0.5. Reject explicitly inactive/closed/filled/expired postings (including ATS URLs).
+  if (EXPLICIT_INACTIVE_SIGNAL.test(combined)) {
+    return {
+      kind: "unrelated",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["explicitly-inactive-opportunity"],
+      isAtsPosting: false,
+      originType: originTypeForHost(host),
+    };
+  }
+
   // 1. Recognized ATS hosts.
   if (isAtsHost(host)) {
     if (isIndividualAtsPostingUrl(url)) {
@@ -440,16 +492,40 @@ export function classifyCandidate(input: {
 
   // 2. Dedicated bounty platforms.
   if (BOUNTY_HOSTS.has(host)) {
+    if (
+      BOUNTY_DIRECTORY_PATH.test(path) ||
+      AGGREGATE_RECRUITMENT_TITLE.test(title) ||
+      LISTING_AGGREGATION_TITLE.test(title)
+    ) {
+      return {
+        kind: "listing-page",
+        confidence: "confirmed",
+        accepted: false,
+        signals: ["bounty-directory-or-listing"],
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
+    if (
+      EXPLICIT_UNPAID_SIGNAL.test(combined) ||
+      BOUNTY_DISCUSSION_SIGNAL.test(combined)
+    ) {
+      return {
+        kind: "unrelated",
+        confidence: "confirmed",
+        accepted: false,
+        signals: ["bounty-unpaid-or-discussion"],
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
     const isDetailPath =
       path !== "/" && path.split("/").filter(Boolean).length >= 2;
-    if (
-      isDetailPath &&
-      (COMPENSATION_EVIDENCE.test(combined) || BOUNTY_KEYWORDS.test(combined))
-    ) {
-      signals.push("bounty-platform-posting");
+    if (isDetailPath && COMPENSATION_EVIDENCE.test(combined)) {
+      signals.push("bounty-platform-posting-with-compensation");
       return {
         kind: "bounty",
-        confidence: "confirmed",
+        confidence: "inferred",
         accepted: true,
         signals,
         inferredEmploymentType: "paid-open-source",
@@ -459,9 +535,13 @@ export function classifyCandidate(input: {
     }
     return {
       kind: isDetailPath ? "uncertain" : "listing-page",
-      confidence: "inferred",
+      confidence: isDetailPath ? "unknown" : "confirmed",
       accepted: false,
-      signals: ["bounty-platform-without-compensation-detail"],
+      signals: [
+        isDetailPath
+          ? "bounty-uncertain-compensation"
+          : "bounty-directory-or-listing",
+      ],
       isAtsPosting: false,
       originType: "open-source",
     };
@@ -478,6 +558,20 @@ export function classifyCandidate(input: {
         confidence: "confirmed",
         accepted: false,
         signals: ["github-non-issue-page"],
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
+    if (
+      EXPLICIT_UNPAID_SIGNAL.test(combined) ||
+      BOUNTY_DISCUSSION_SIGNAL.test(combined) ||
+      AGGREGATE_RECRUITMENT_TITLE.test(title)
+    ) {
+      return {
+        kind: "unrelated",
+        confidence: "confirmed",
+        accepted: false,
+        signals: ["github-unpaid-or-bounty-discussion"],
         isAtsPosting: false,
         originType: "open-source",
       };
@@ -509,7 +603,18 @@ export function classifyCandidate(input: {
         originType: "open-source",
       };
     }
+    if (hasBounty || hasPaidOss) {
+      return {
+        kind: "uncertain",
+        confidence: "unknown",
+        accepted: false,
+        signals: ["bounty-uncertain-compensation"],
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
     if (
+      !isJobSeekerOrSelfPromo(title, combined) &&
       (HIRING_SIGNAL_EN.test(combined) || HIRING_SIGNAL_ZH.test(combined)) &&
       ROLE_TITLE_SIGNAL.test(combined) &&
       hasComp
@@ -536,7 +641,17 @@ export function classifyCandidate(input: {
 
   // 4. Community recruitment platforms (Hacker News, Reddit, V2EX, Eleduck).
   if (COMMUNITY_HOSTS.has(host)) {
-    if (FOR_HIRE_SEEKER_SIGNAL.test(title)) {
+    if (AGGREGATE_RECRUITMENT_TITLE.test(title)) {
+      return {
+        kind: "listing-page",
+        confidence: "confirmed",
+        accepted: false,
+        signals: ["community-aggregate-recruitment-thread"],
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
+    if (isJobSeekerOrSelfPromo(title, combined)) {
       return {
         kind: "unrelated",
         confidence: "confirmed",
@@ -565,12 +680,25 @@ export function classifyCandidate(input: {
         originType: "community",
       };
     }
+    if (COMPANY_WIDE_HIRING_ANNOUNCEMENT.test(combined)) {
+      return {
+        kind: "listing-page",
+        confidence: "inferred",
+        accepted: false,
+        signals: ["company-wide-hiring-announcement"],
+        isAtsPosting: false,
+        originType: "community",
+      };
+    }
     const hasHiring =
       HIRING_SIGNAL_EN.test(combined) || HIRING_SIGNAL_ZH.test(combined);
     const hasRole = ROLE_TITLE_SIGNAL.test(combined);
     const hasFreelance = FREELANCE_SIGNAL.test(combined);
     const hasBounty =
-      BOUNTY_KEYWORDS.test(combined) && COMPENSATION_EVIDENCE.test(combined);
+      BOUNTY_KEYWORDS.test(combined) &&
+      COMPENSATION_EVIDENCE.test(combined) &&
+      !EXPLICIT_UNPAID_SIGNAL.test(combined) &&
+      !BOUNTY_DISCUSSION_SIGNAL.test(combined);
 
     if (hasBounty) {
       signals.push("community-bounty-post");
@@ -584,7 +712,7 @@ export function classifyCandidate(input: {
         originType: "community",
       };
     }
-    if (hasFreelance && (hasHiring || hasRole)) {
+    if (hasFreelance && hasHiring && hasRole) {
       signals.push("community-freelance-post");
       return {
         kind: "freelance-opportunity",
@@ -629,22 +757,27 @@ export function classifyCandidate(input: {
 
   // 5. Public job boards & startup hiring platforms.
   if (JOB_BOARD_HOSTS.has(host)) {
+    const isCategoryListingPath = CATEGORY_JOB_PATH_SEGMENT.test(path);
     const isIndividualBoardPosting =
-      (host.endsWith("wellfound.com") && /^\/jobs\/\d+/i.test(path)) ||
-      (host.endsWith("workatastartup.com") && /^\/jobs\/\d+/i.test(path)) ||
-      (host.endsWith("ycombinator.com") &&
-        /^\/companies\/[^/]+\/jobs\/[^/]+$/i.test(path)) ||
-      (host.endsWith("remoteok.com") && /^\/remote-jobs\/[^/]+$/i.test(path)) ||
-      (host.endsWith("weworkremotely.com") &&
-        /^\/remote-jobs\/[^/]+$/i.test(path)) ||
-      (host.endsWith("himalayas.app") &&
-        /^\/companies\/[^/]+\/jobs\/[^/]+$/i.test(path)) ||
-      (host.endsWith("remotive.com") &&
-        /^\/remote-jobs\/[^/]+\/[^/]+$/i.test(path));
+      !isCategoryListingPath &&
+      ((host.endsWith("wellfound.com") && /^\/jobs\/\d+/i.test(path)) ||
+        (host.endsWith("workatastartup.com") && /^\/jobs\/\d+/i.test(path)) ||
+        (host.endsWith("ycombinator.com") &&
+          /^\/companies\/[^/]+\/jobs\/[^/]+$/i.test(path)) ||
+        (host.endsWith("remoteok.com") &&
+          /^\/remote-jobs\/[^/]+$/i.test(path) &&
+          !/-jobs$/i.test(path)) ||
+        (host.endsWith("weworkremotely.com") &&
+          /^\/remote-jobs\/[^/]+$/i.test(path)) ||
+        (host.endsWith("himalayas.app") &&
+          /^\/companies\/[^/]+\/jobs\/[^/]+$/i.test(path)) ||
+        (host.endsWith("remotive.com") &&
+          /^\/remote-jobs\/[^/]+\/[^/]+$/i.test(path)));
 
     if (
       isIndividualBoardPosting &&
       !LISTING_AGGREGATION_TITLE.test(title) &&
+      !AGGREGATE_RECRUITMENT_TITLE.test(title) &&
       !CAREER_LANDING_TITLE.test(title)
     ) {
       signals.push("job-board-posting-url");
@@ -679,6 +812,17 @@ export function classifyCandidate(input: {
     };
   }
 
+  if (isJobSeekerOrSelfPromo(title, combined)) {
+    return {
+      kind: "unrelated",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["job-seeker-or-self-promotion"],
+      isAtsPosting: false,
+      originType: "web",
+    };
+  }
+
   const hasJobIdParam = FUNCTIONAL_JOB_ID_PARAMS.some((k) =>
     Boolean(url.searchParams.get(k)),
   );
@@ -690,7 +834,25 @@ export function classifyCandidate(input: {
       ));
   const isListingPath =
     !hasJobIdParam &&
-    /^\/(?:search|list|all|categories?|tags?|remote-[a-z-]+-jobs)$/i.test(path);
+    (/^\/(?:search|list|all|categories?|tags?|remote-[a-z-]+-jobs|bounties)$/i.test(
+      path,
+    ) ||
+      CATEGORY_JOB_PATH_SEGMENT.test(path));
+
+  if (
+    AGGREGATE_RECRUITMENT_TITLE.test(title) ||
+    LISTING_AGGREGATION_TITLE.test(title) ||
+    isListingPath
+  ) {
+    return {
+      kind: "listing-page",
+      confidence: "confirmed",
+      accepted: false,
+      signals: ["job-listing-or-aggregation-page"],
+      isAtsPosting: false,
+      originType: "web",
+    };
+  }
 
   if (
     CAREER_LANDING_TITLE.test(title) ||
@@ -707,14 +869,15 @@ export function classifyCandidate(input: {
       originType: "career-site",
     };
   }
-  if (LISTING_AGGREGATION_TITLE.test(title) || isListingPath) {
+
+  if (COMPANY_WIDE_HIRING_ANNOUNCEMENT.test(combined)) {
     return {
-      kind: "listing-page",
-      confidence: "confirmed",
+      kind: "career-landing-page",
+      confidence: "inferred",
       accepted: false,
-      signals: ["job-listing-or-aggregation-page"],
+      signals: ["company-wide-hiring-announcement"],
       isAtsPosting: false,
-      originType: "web",
+      originType: "career-site",
     };
   }
 
@@ -723,35 +886,41 @@ export function classifyCandidate(input: {
     /\/(?:jobs?|careers?|positions?|postings?|openings?|requisitions?|vacancies|listing|roles?)\/[^/]+$/i.test(
       path,
     ) &&
-    !/\/(?:apply|search|list|all|openings|jobs|careers|index)$/i.test(path);
+    !/\/(?:apply|search|list|all|openings|jobs|careers|index)$/i.test(path) &&
+    !CATEGORY_JOB_PATH_SEGMENT.test(path);
   const hasRole = ROLE_TITLE_SIGNAL.test(combined);
   const hasHiring =
     HIRING_SIGNAL_EN.test(combined) || HIRING_SIGNAL_ZH.test(combined);
   const hasComp = COMPENSATION_EVIDENCE.test(combined);
 
-  if (BOUNTY_KEYWORDS.test(combined) && hasComp) {
-    signals.push("web-bounty-with-compensation");
-    return {
-      kind: "bounty",
-      confidence: "inferred",
-      accepted: true,
-      signals,
-      inferredEmploymentType: "paid-open-source",
-      isAtsPosting: false,
-      originType: "open-source",
-    };
-  }
-  if (PAID_OSS_KEYWORDS.test(combined) && hasComp) {
-    signals.push("web-paid-open-source-with-compensation");
-    return {
-      kind: "paid-open-source",
-      confidence: "inferred",
-      accepted: true,
-      signals,
-      inferredEmploymentType: "paid-open-source",
-      isAtsPosting: false,
-      originType: "open-source",
-    };
+  if (
+    !EXPLICIT_UNPAID_SIGNAL.test(combined) &&
+    !BOUNTY_DISCUSSION_SIGNAL.test(combined)
+  ) {
+    if (BOUNTY_KEYWORDS.test(combined) && hasComp) {
+      signals.push("web-bounty-with-compensation");
+      return {
+        kind: "bounty",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        inferredEmploymentType: "paid-open-source",
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
+    if (PAID_OSS_KEYWORDS.test(combined) && hasComp) {
+      signals.push("web-paid-open-source-with-compensation");
+      return {
+        kind: "paid-open-source",
+        confidence: "inferred",
+        accepted: true,
+        signals,
+        inferredEmploymentType: "paid-open-source",
+        isAtsPosting: false,
+        originType: "open-source",
+      };
+    }
   }
   if ((isCareerHost && path !== "/") || hasIndividualJobPath || hasJobIdParam) {
     if (hasRole || hasHiring) {
@@ -775,7 +944,7 @@ export function classifyCandidate(input: {
     };
   }
 
-  if (FREELANCE_SIGNAL.test(combined) && hasRole && (hasHiring || hasComp)) {
+  if (FREELANCE_SIGNAL.test(combined) && hasRole && hasHiring) {
     signals.push("web-freelance-opportunity");
     return {
       kind: "freelance-opportunity",
@@ -788,7 +957,7 @@ export function classifyCandidate(input: {
     };
   }
 
-  if (hasHiring && hasRole && !FOR_HIRE_SEEKER_SIGNAL.test(title)) {
+  if (hasHiring && hasRole) {
     signals.push("web-recruitment-post");
     return {
       kind: "recruitment-post",
@@ -917,6 +1086,28 @@ export function buildWebOpportunity(input: {
       status: classification.confidence,
     },
   ];
+  if (classification.signals.length > 0) {
+    evidence.push({
+      field: "classification_signals",
+      excerpt: classification.signals.join(", "),
+      status: classification.confidence,
+    });
+  }
+  if (
+    classification.kind === "bounty" ||
+    classification.kind === "paid-open-source"
+  ) {
+    const compMatch = COMPENSATION_EVIDENCE.exec(
+      [title, excerpt].filter(Boolean).join(" "),
+    );
+    if (compMatch) {
+      evidence.push({
+        field: "compensation_evidence",
+        excerpt: compMatch[0],
+        status: classification.confidence,
+      });
+    }
+  }
   const job = opportunity(title, {
     provider,
     postingId: deriveWebPostingId(url),
@@ -924,6 +1115,7 @@ export function buildWebOpportunity(input: {
     retrievedAt,
     evidence,
   });
+  setFieldState(job, "candidateClassification", classification.confidence);
   if (
     classification.isAtsPosting ||
     classification.originType === "job-board" ||
