@@ -53,10 +53,13 @@ export {
 export {
   evaluateGeoOutcome,
   geoEligibilitySchema,
+  hasMeaningfulGeoEligibility,
   normalizeCountryCode,
   normalizeRegionCode,
+  reconcileGeoEligibility,
   type GeoEligibility,
   type GeoMatchOutcome,
+  type ReconciledGeoResult,
 } from "./geography.js";
 export {
   attachSearchableContent,

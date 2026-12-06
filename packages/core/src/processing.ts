@@ -11,8 +11,10 @@ import type {
 } from "./request.js";
 import {
   canonicalGeoToken,
+  effectiveGeoFieldState,
   evaluateGeoEligibilityField,
   evaluateGeoOutcome,
+  reconcileGeoEligibility,
   splitGeoSegments,
 } from "./geography.js";
 import {
@@ -734,7 +736,6 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
 
   for (const key of [
     "remoteEligible",
-    "geoRestrictions",
     "visaSponsorship",
     "timezones",
     "workingHourOverlap",
@@ -743,6 +744,29 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
     "seniority",
   ] as const) {
     mergeWithPrecedence(key, exactReconcile);
+  }
+
+  // Geographic eligibility: explicitly reconcile structured geoEligibility and legacy geoRestrictions.
+  {
+    const reconciledGeo = reconcileGeoEligibility(records);
+    job.geoRestrictions = reconciledGeo.geoRestrictions;
+    if (reconciledGeo.geoEligibility) {
+      job.geoEligibility = reconciledGeo.geoEligibility;
+    } else {
+      delete job.geoEligibility;
+    }
+    delete mergedStates.geoEligibility;
+    if (reconciledGeo.state !== null) {
+      mergedStates.geoRestrictions = reconciledGeo.state;
+      if (reconciledGeo.geoEligibility) {
+        mergedStates.geoEligibility = reconciledGeo.state;
+      }
+    } else {
+      delete mergedStates.geoRestrictions;
+    }
+    for (const ev of reconciledGeo.extraEvidence) {
+      addRecordEvidence(ev.recordIndex, ev.field, ev.excerpt, ev.status);
+    }
   }
 
   // Ensure fieldStates never contradicts merged values (strip stale confirmed/inferred on null).
@@ -791,17 +815,6 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
     )?.publishedWindow;
     if (relativeWin) job.publishedWindow = relativeWin;
     else delete job.publishedWindow;
-  }
-
-  // Keep geoEligibility consistent with merged geoRestrictions.
-  if (mergedStates.geoRestrictions === "conflicting") {
-    delete job.geoEligibility;
-  } else {
-    const structuredGeo = records.find(
-      (r) => r.geoEligibility !== undefined,
-    )?.geoEligibility;
-    if (structuredGeo) job.geoEligibility = structuredGeo;
-    else delete job.geoEligibility;
   }
 
   // Assemble deduplicated source provenance preserving retrieval evidence and conflict observations.
@@ -929,20 +942,6 @@ function applyPolicy(
       }
       return false;
   }
-}
-
-function effectiveGeoFieldState(job: JobOpportunity): FieldState {
-  const explicit = job.fieldStates?.geoRestrictions;
-  if (explicit === "unknown" || explicit === "conflicting") return explicit;
-  const hasGeo =
-    hasKnownValue(job.geoRestrictions) ||
-    (job.geoEligibility !== undefined &&
-      (job.geoEligibility.worldwide ||
-        job.geoEligibility.allowedCountries.length > 0 ||
-        job.geoEligibility.allowedRegions.length > 0 ||
-        job.geoEligibility.excludedCountries.length > 0));
-  if (!hasGeo) return "unknown";
-  return explicit ?? "confirmed";
 }
 
 function evaluateFilters(

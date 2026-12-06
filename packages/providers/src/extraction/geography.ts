@@ -120,8 +120,16 @@ export function extractGeography(
     }
   }
 
-  if (legacyLabels.length > 0) {
-    job.geoRestrictions = legacyLabels;
+  if (legacyLabels.length > 0 || excludedCountries.length > 0) {
+    const formattedLegacy =
+      excludedCountries.length > 0
+        ? legacyLabels.length === 0
+          ? [`Except ${excludedCountries.join(", ")}`]
+          : legacyLabels.length === 1
+            ? [`${legacyLabels[0]} (except ${excludedCountries.join(", ")})`]
+            : [...legacyLabels, `Except ${excludedCountries.join(", ")}`]
+        : legacyLabels;
+    job.geoRestrictions = formattedLegacy;
     const structured: GeoEligibility = {
       worldwide,
       allowedCountries,

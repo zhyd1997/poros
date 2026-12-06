@@ -1,7 +1,10 @@
 import type { LlmSelection } from "./expansion.js";
 import { z } from "zod";
 import { employmentType, providerId, text, timestamp } from "./request.js";
-import { geoEligibilitySchema } from "./geography.js";
+import {
+  geoEligibilitySchema,
+  hasMeaningfulGeoEligibility,
+} from "./geography.js";
 import { publicationWindowSchema } from "./temporal.js";
 
 const url = z.url({ protocol: /^https?$/ }).refine((value) => {
@@ -53,6 +56,7 @@ const STATEFUL_JOB_FIELDS = new Set([
   "locations",
   "remoteEligible",
   "geoRestrictions",
+  "geoEligibility",
   "employmentTypes",
   "salary",
   "requiredSkills",
@@ -100,10 +104,14 @@ export const jobOpportunitySchema = z
     for (const [field, state] of Object.entries(job.fieldStates)) {
       if (!STATEFUL_JOB_FIELDS.has(field)) continue;
       const value = job[field as keyof typeof job];
-      if (
-        (state === "confirmed" || state === "inferred") &&
-        !hasKnownValue(value)
-      ) {
+      const known =
+        field === "geoEligibility"
+          ? hasMeaningfulGeoEligibility(job.geoEligibility)
+          : field === "geoRestrictions"
+            ? hasKnownValue(value) ||
+              hasMeaningfulGeoEligibility(job.geoEligibility)
+            : hasKnownValue(value);
+      if ((state === "confirmed" || state === "inferred") && !known) {
         ctx.addIssue({
           code: "custom",
           path: ["fieldStates", field],

@@ -7,9 +7,23 @@ export const geoEligibilitySchema = z.strictObject({
   allowedCountries: z.array(text.max(64)).max(50).default([]),
   allowedRegions: z.array(text.max(64)).max(25).default([]),
   excludedCountries: z.array(text.max(64)).max(50).default([]),
+  exclusionsConfirmed: z.boolean().optional(),
   originalWording: z.array(text.max(200)).max(20).default([]),
 });
 export type GeoEligibility = z.infer<typeof geoEligibilitySchema>;
+
+export function hasMeaningfulGeoEligibility(
+  geo: GeoEligibility | undefined,
+): boolean {
+  return (
+    geo !== undefined &&
+    (geo.worldwide ||
+      geo.allowedCountries.length > 0 ||
+      geo.allowedRegions.length > 0 ||
+      geo.excludedCountries.length > 0 ||
+      geo.exclusionsConfirmed === true)
+  );
+}
 
 const normalizeText = (raw: string) =>
   raw.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
@@ -230,12 +244,16 @@ export function splitGeoSegments(raw: string): string[] {
   return [...new Set(out)];
 }
 
+const EXPLICIT_NO_EXCLUSIONS_PATTERN =
+  /\b(?:no\s+(?:country\s+)?(?:restrictions?|exclusions?)|without\s+(?:any\s+)?(?:country\s+)?(?:restrictions?|exclusions?)|all\s+countries\s+(?:welcome|eligible))\b/i;
+
 export interface EffectiveGeoEligibility {
   worldwide: boolean;
   allowedCountries: Set<string>;
   allowedRegions: Set<string>;
   allowedOther: Set<string>;
   excludedCountries: Set<string>;
+  exclusionsConfirmed: boolean;
 }
 
 /**
@@ -245,12 +263,7 @@ export interface EffectiveGeoEligibility {
 export function resolveEffectiveGeoEligibility(
   job: Pick<JobOpportunity, "geoRestrictions" | "geoEligibility">,
 ): EffectiveGeoEligibility | null {
-  const hasStructured =
-    job.geoEligibility !== undefined &&
-    (job.geoEligibility.worldwide ||
-      job.geoEligibility.allowedCountries.length > 0 ||
-      job.geoEligibility.allowedRegions.length > 0 ||
-      job.geoEligibility.excludedCountries.length > 0);
+  const hasStructured = hasMeaningfulGeoEligibility(job.geoEligibility);
   const hasLegacy = Boolean(job.geoRestrictions?.length);
   if (!hasStructured && !hasLegacy) return null;
 
@@ -260,6 +273,7 @@ export function resolveEffectiveGeoEligibility(
     allowedRegions: new Set<string>(),
     allowedOther: new Set<string>(),
     excludedCountries: new Set<string>(),
+    exclusionsConfirmed: job.geoEligibility?.exclusionsConfirmed === true,
   };
 
   if (job.geoEligibility) {
@@ -277,11 +291,23 @@ export function resolveEffectiveGeoEligibility(
       const code = normalizeCountryCode(ex);
       if (code) result.excludedCountries.add(code);
     }
+    if (
+      !result.exclusionsConfirmed &&
+      result.excludedCountries.size === 0 &&
+      job.geoEligibility.originalWording.some((w) =>
+        EXPLICIT_NO_EXCLUSIONS_PATTERN.test(w),
+      )
+    ) {
+      result.exclusionsConfirmed = true;
+    }
   }
 
   for (const raw of job.geoRestrictions ?? []) {
     const cleaned = normalizeText(raw);
     if (!cleaned) continue;
+    if (EXPLICIT_NO_EXCLUSIONS_PATTERN.test(cleaned)) {
+      result.exclusionsConfirmed = true;
+    }
     // Support inline exclusion wording like "Worldwide (except US, CN)" in legacy strings.
     const exceptMatch =
       /\b(?:except|excluding|not\s+including)\s+([^)]+)/i.exec(cleaned);
@@ -293,6 +319,7 @@ export function resolveEffectiveGeoEligibility(
     }
     const basePart = cleaned
       .replace(/\(?\b(?:except|excluding|not\s+including)\b[^)]*\)?/gi, "")
+      .replace(EXPLICIT_NO_EXCLUSIONS_PATTERN, "")
       .trim();
     const parts = basePart
       .split(/[,/|;()·•]+/)
@@ -338,6 +365,12 @@ export function evaluateGeoOutcome(
   const effective = resolveEffectiveGeoEligibility(job);
   if (!effective) return null;
 
+  const hasPositiveScope =
+    effective.worldwide ||
+    effective.allowedCountries.size > 0 ||
+    effective.allowedRegions.size > 0 ||
+    effective.allowedOther.size > 0;
+
   let sawUncertain = false;
 
   for (const rawWanted of wantedTerms) {
@@ -359,6 +392,11 @@ export function evaluateGeoOutcome(
       }
       if (effective.allowedCountries.has(wantedCountry)) return "match";
       if (effective.worldwide) return "match";
+      if (!hasPositiveScope && effective.excludedCountries.size > 0) {
+        // Exclusion-only claim neither proves nor disproves non-excluded countries.
+        sawUncertain = true;
+        continue;
+      }
       for (const region of effective.allowedRegions) {
         if (REGION_POSSIBLE_COUNTRIES[region]?.has(wantedCountry)) {
           sawUncertain = true;
@@ -403,4 +441,401 @@ export function evaluateGeoEligibilityField(
     return state === "confirmed" ? "confirmed-match" : "inferred-match";
   }
   return state === "confirmed" ? "confirmed-mismatch" : "inferred-mismatch";
+}
+
+export function effectiveGeoFieldState(
+  job: Pick<
+    JobOpportunity,
+    "geoRestrictions" | "geoEligibility" | "fieldStates"
+  >,
+): FieldState {
+  const restState = job.fieldStates?.geoRestrictions;
+  const eligState = job.fieldStates?.geoEligibility;
+  if (restState === "conflicting" || eligState === "conflicting")
+    return "conflicting";
+  if (
+    eligState === "unknown" ||
+    (restState === "unknown" && eligState === undefined)
+  )
+    return "unknown";
+  const hasGeo =
+    Boolean(job.geoRestrictions?.length) ||
+    hasMeaningfulGeoEligibility(job.geoEligibility);
+  if (!hasGeo) return "unknown";
+  if (restState === "inferred" || eligState === "inferred") return "inferred";
+  return restState ?? eligState ?? "confirmed";
+}
+
+interface GeoObservation {
+  recordIndex: number;
+  state: "confirmed" | "inferred";
+  effective: EffectiveGeoEligibility;
+  hasInclusion: boolean;
+  inclusionKey: string;
+  exclusionsState: "present" | "confirmed-none" | "unspecified";
+  exclusionKey: string;
+  wordings: string[];
+  hadStructured: boolean;
+  rawLegacy: string[] | null;
+}
+
+export interface ReconciledGeoResult {
+  geoRestrictions: string[] | null;
+  geoEligibility?: GeoEligibility;
+  state: FieldState | null;
+  extraEvidence: {
+    recordIndex: number;
+    field: string;
+    excerpt: string;
+    status: FieldState;
+  }[];
+}
+
+function geoInclusionSignature(eff: EffectiveGeoEligibility): string {
+  return JSON.stringify({
+    worldwide: eff.worldwide,
+    allowedCountries: [...eff.allowedCountries].sort(),
+    allowedRegions: [...eff.allowedRegions].sort(),
+    allowedOther: [...eff.allowedOther].sort(),
+  });
+}
+
+function scopeIsStrictlyBroader(
+  broader: EffectiveGeoEligibility,
+  narrower: EffectiveGeoEligibility,
+): boolean {
+  if (geoInclusionSignature(broader) === geoInclusionSignature(narrower))
+    return false;
+  if (broader.worldwide) return true;
+  if (narrower.worldwide) return false;
+  for (const c of narrower.allowedCountries) {
+    if (!broader.allowedCountries.has(c)) return false;
+  }
+  for (const r of narrower.allowedRegions) {
+    if (!broader.allowedRegions.has(r)) return false;
+  }
+  for (const o of narrower.allowedOther) {
+    if (!broader.allowedOther.has(o)) return false;
+  }
+  return true;
+}
+
+function summarizeGeoObservation(eff: EffectiveGeoEligibility): string {
+  const parts: string[] = [];
+  if (eff.worldwide) parts.push("Worldwide");
+  for (const c of [...eff.allowedCountries].sort()) parts.push(c);
+  for (const r of [...eff.allowedRegions].sort()) parts.push(r);
+  for (const o of [...eff.allowedOther].sort()) parts.push(o);
+  const excl = [...eff.excludedCountries].sort();
+  if (excl.length > 0) {
+    if (parts.length === 0) return `Except ${excl.join(", ")}`;
+    if (parts.length === 1) return `${parts[0]} (except ${excl.join(", ")})`;
+    return `${parts.join(", ")} (except ${excl.join(", ")})`;
+  }
+  if (eff.exclusionsConfirmed && parts.length > 0) {
+    return `${parts.join(", ")} (no exclusions)`;
+  }
+  return parts.join(", ") || "unknown";
+}
+
+function formatLegacyGeoRestrictions(
+  eff: EffectiveGeoEligibility,
+  excludedCountries: string[],
+  singleLegacyOnlyRaw: string[] | null,
+): string[] {
+  if (singleLegacyOnlyRaw && excludedCountries.length === 0) {
+    return singleLegacyOnlyRaw;
+  }
+  const baseLabels: string[] = [];
+  if (eff.worldwide) baseLabels.push("Worldwide");
+  for (const c of [...eff.allowedCountries].sort()) baseLabels.push(c);
+  for (const r of [...eff.allowedRegions].sort()) baseLabels.push(r);
+  for (const o of [...eff.allowedOther].sort()) baseLabels.push(o);
+
+  if (excludedCountries.length > 0) {
+    if (baseLabels.length === 0) {
+      return [`Except ${excludedCountries.join(", ")}`];
+    }
+    if (baseLabels.length === 1) {
+      return [`${baseLabels[0]} (except ${excludedCountries.join(", ")})`];
+    }
+    return [...baseLabels, `Except ${excludedCountries.join(", ")}`];
+  }
+  return baseLabels;
+}
+
+/**
+ * Reconcile structured `geoEligibility` and legacy `geoRestrictions` across
+ * deduplicated records deterministically without depending on record order.
+ * - Preserves inclusion and exclusion evidence.
+ * - Distinguishes missing exclusion info from explicitly confirmed no-exclusions.
+ * - Never promotes inferred geographic claims or exclusions to confirmed facts.
+ * - Never automatically unions allowed countries or conflicting exclusions.
+ */
+export function reconcileGeoEligibility(
+  records: JobOpportunity[],
+): ReconciledGeoResult {
+  const observations: GeoObservation[] = [];
+  let anyConflicting = false;
+  let anyStructured = false;
+
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i]!;
+    const state = effectiveGeoFieldState(record);
+    if (state === "conflicting") {
+      anyConflicting = true;
+      continue;
+    }
+    if (state === "unknown") continue;
+    const effective = resolveEffectiveGeoEligibility(record);
+    if (!effective) continue;
+
+    const hadStructured = hasMeaningfulGeoEligibility(record.geoEligibility);
+    if (hadStructured) anyStructured = true;
+    const hasInclusion =
+      effective.worldwide ||
+      effective.allowedCountries.size > 0 ||
+      effective.allowedRegions.size > 0 ||
+      effective.allowedOther.size > 0;
+    const exclusionsState =
+      effective.excludedCountries.size > 0
+        ? "present"
+        : effective.exclusionsConfirmed
+          ? "confirmed-none"
+          : "unspecified";
+    const wordings = [
+      ...(record.geoEligibility?.originalWording ?? []),
+      ...(record.geoEligibility?.originalWording?.length
+        ? []
+        : (record.geoRestrictions ?? [])),
+    ];
+
+    observations.push({
+      recordIndex: i,
+      state,
+      effective,
+      hasInclusion,
+      inclusionKey: geoInclusionSignature(effective),
+      exclusionsState,
+      exclusionKey: JSON.stringify([...effective.excludedCountries].sort()),
+      wordings,
+      hadStructured,
+      rawLegacy: record.geoRestrictions,
+    });
+  }
+
+  if (observations.length === 0) {
+    return {
+      geoRestrictions: null,
+      state: anyConflicting ? "conflicting" : null,
+      extraEvidence: [],
+    };
+  }
+
+  const conflictAll = (): ReconciledGeoResult => ({
+    geoRestrictions: null,
+    state: "conflicting",
+    extraEvidence: observations.map((obs) => ({
+      recordIndex: obs.recordIndex,
+      field: "geoRestrictions",
+      excerpt: summarizeGeoObservation(obs.effective),
+      status: "conflicting",
+    })),
+  });
+
+  if (anyConflicting) return conflictAll();
+
+  const extraEvidence: ReconciledGeoResult["extraEvidence"] = [];
+
+  // 1. Reconcile positive inclusion scope (worldwide / allowedCountries / allowedRegions / allowedOther).
+  const withInclusion = observations.filter((o) => o.hasInclusion);
+  let resolvedInclusion: EffectiveGeoEligibility = {
+    worldwide: false,
+    allowedCountries: new Set<string>(),
+    allowedRegions: new Set<string>(),
+    allowedOther: new Set<string>(),
+    excludedCountries: new Set<string>(),
+    exclusionsConfirmed: false,
+  };
+  let inclusionState: "confirmed" | "inferred" = observations.some(
+    (o) => o.state === "confirmed",
+  )
+    ? "confirmed"
+    : "inferred";
+  let inclusionContested = false;
+
+  if (withInclusion.length > 0) {
+    const uniqueIncKeys = new Set(withInclusion.map((o) => o.inclusionKey));
+    if (uniqueIncKeys.size === 1) {
+      resolvedInclusion = withInclusion[0]!.effective;
+      inclusionState = withInclusion.some((o) => o.state === "confirmed")
+        ? "confirmed"
+        : "inferred";
+    } else {
+      const confirmedInc = withInclusion.filter((o) => o.state === "confirmed");
+      const inferredInc = withInclusion.filter((o) => o.state === "inferred");
+      const confirmedKeys = new Set(confirmedInc.map((o) => o.inclusionKey));
+      if (confirmedKeys.size === 1 && inferredInc.length > 0) {
+        const confirmedTarget = confirmedInc[0]!.effective;
+        const disagreeingInferred = inferredInc.filter(
+          (o) => o.inclusionKey !== confirmedInc[0]!.inclusionKey,
+        );
+        // Only retain confirmed scope when every disagreeing inferred claim is strictly
+        // broader (so retaining the confirmed scope cannot silently drop a hiring restriction).
+        const allDisagreeingAreBroader = disagreeingInferred.every((o) =>
+          scopeIsStrictlyBroader(o.effective, confirmedTarget),
+        );
+        if (!allDisagreeingAreBroader) {
+          return conflictAll();
+        }
+        resolvedInclusion = confirmedTarget;
+        inclusionState = "inferred";
+        inclusionContested = true;
+        for (const obs of disagreeingInferred) {
+          extraEvidence.push({
+            recordIndex: obs.recordIndex,
+            field: "geoRestrictions",
+            excerpt: summarizeGeoObservation(obs.effective),
+            status: "conflicting",
+          });
+        }
+        for (const obs of confirmedInc) {
+          extraEvidence.push({
+            recordIndex: obs.recordIndex,
+            field: "geoRestrictions",
+            excerpt: summarizeGeoObservation(obs.effective),
+            status: "confirmed",
+          });
+        }
+      } else {
+        return conflictAll();
+      }
+    }
+  }
+
+  // 2. Reconcile exclusions explicitly (distinguishing unspecified from confirmed-none and present).
+  const presentObs = observations.filter(
+    (o) => o.exclusionsState === "present",
+  );
+  const confirmedNoneObs = observations.filter(
+    (o) => o.exclusionsState === "confirmed-none",
+  );
+
+  let excludedCountries: string[] = [];
+  let exclusionsConfirmed = false;
+  let finalState: "confirmed" | "inferred" = inclusionState;
+
+  if (presentObs.length === 0) {
+    if (confirmedNoneObs.length > 0) {
+      const hasConfirmedNone = confirmedNoneObs.some(
+        (o) => o.state === "confirmed",
+      );
+      if (hasConfirmedNone || finalState === "inferred") {
+        exclusionsConfirmed = true;
+      }
+    }
+  } else if (confirmedNoneObs.length > 0) {
+    // Disagreement between explicitly confirmed no-exclusions and explicit exclusions.
+    const confirmedSaysNone = confirmedNoneObs.some(
+      (o) => o.state === "confirmed",
+    );
+    const confirmedPresent = presentObs.filter((o) => o.state === "confirmed");
+    const confirmedPresentKeys = new Set(
+      confirmedPresent.map((o) => o.exclusionKey),
+    );
+    if (confirmedSaysNone || confirmedPresentKeys.size !== 1) {
+      return conflictAll();
+    }
+    // Confirmed exclusion vs inferred no-exclusions: keep confirmed exclusion, downgrade to inferred.
+    excludedCountries = [
+      ...confirmedPresent[0]!.effective.excludedCountries,
+    ].sort();
+    finalState = "inferred";
+    for (const obs of confirmedNoneObs) {
+      extraEvidence.push({
+        recordIndex: obs.recordIndex,
+        field: "geoRestrictions",
+        excerpt: summarizeGeoObservation(obs.effective),
+        status: "conflicting",
+      });
+    }
+    for (const obs of confirmedPresent) {
+      extraEvidence.push({
+        recordIndex: obs.recordIndex,
+        field: "geoRestrictions",
+        excerpt: summarizeGeoObservation(obs.effective),
+        status: "confirmed",
+      });
+    }
+  } else {
+    // Some observations specify exclusions; others have unspecified exclusions (missing info).
+    const uniqueExclKeys = new Set(presentObs.map((o) => o.exclusionKey));
+    if (uniqueExclKeys.size > 1) {
+      // Do not automatically union conflicting exclusions.
+      return conflictAll();
+    }
+    excludedCountries = [...presentObs[0]!.effective.excludedCountries].sort();
+    const hasConfirmedExclusion = presentObs.some(
+      (o) => o.state === "confirmed",
+    );
+    if (!hasConfirmedExclusion) {
+      // Never promote an inferred exclusion to a confirmed fact.
+      finalState = "inferred";
+      for (const obs of observations) {
+        extraEvidence.push({
+          recordIndex: obs.recordIndex,
+          field: "geoRestrictions",
+          excerpt: summarizeGeoObservation(obs.effective),
+          status: obs.state,
+        });
+      }
+    }
+  }
+
+  // 3. Build consistent structured geoEligibility and legacy geoRestrictions.
+  const allWordings = [
+    ...new Set(
+      observations
+        .flatMap((o) => o.wordings)
+        .map((w) => w.trim())
+        .filter(Boolean),
+    ),
+  ]
+    .sort()
+    .slice(0, 20);
+
+  const singleLegacyOnlyRaw =
+    records.length === 1 &&
+    !anyStructured &&
+    !inclusionContested &&
+    excludedCountries.length === 0 &&
+    observations[0]?.rawLegacy?.length
+      ? observations[0].rawLegacy
+      : null;
+
+  const geoRestrictions = formatLegacyGeoRestrictions(
+    resolvedInclusion,
+    excludedCountries,
+    singleLegacyOnlyRaw,
+  );
+
+  const shouldEmitStructured =
+    anyStructured || excludedCountries.length > 0 || exclusionsConfirmed;
+  const geoEligibility: GeoEligibility | undefined = shouldEmitStructured
+    ? {
+        worldwide: resolvedInclusion.worldwide,
+        allowedCountries: [...resolvedInclusion.allowedCountries].sort(),
+        allowedRegions: [...resolvedInclusion.allowedRegions].sort(),
+        excludedCountries,
+        ...(exclusionsConfirmed ? { exclusionsConfirmed: true } : {}),
+        originalWording: allWordings,
+      }
+    : undefined;
+
+  return {
+    geoRestrictions: geoRestrictions.length > 0 ? geoRestrictions : null,
+    ...(geoEligibility ? { geoEligibility } : {}),
+    state: finalState,
+    extraEvidence,
+  };
 }
