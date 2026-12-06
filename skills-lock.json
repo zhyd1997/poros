@@ -7,6 +7,41 @@
       "source": "vercel/turborepo",
       "sourceType": "github"
     },
+    "build-with-exa": {
+      "commit": "53c2b03941c619606d9d4c2d619bce5c3d15a380",
+      "computedHash": "54d77c703d8c3b0809a753658ac1c7236fa26a887e9eaf9ffabe661ccb7cf91a",
+      "skillPath": "skills/build-with-exa/SKILL.md",
+      "source": "exa-labs/agent-skills",
+      "sourceType": "github"
+    },
+    "firecrawl-build": {
+      "commit": "1d4b0728d0f448cafef2eb8370c907fde7cb6f42",
+      "computedHash": "fb5196c2140986eaa6f6f6853fbcc5c59aec89a6e9dc6c235aefa3d0c6379348",
+      "skillPath": "skills/build/firecrawl-build/SKILL.md",
+      "source": "firecrawl/skills",
+      "sourceType": "github"
+    },
+    "jobspipe-agent-discovery": {
+      "commit": "a46c86c36110ab78810461ac5be9252e279ae8a3",
+      "computedHash": "66addcc4c851ebfbc945ca28eded2b7489e7da11edb5db56bf16ed6ab0e96fb5",
+      "skillPath": "skills/jobspipe-agent-discovery/SKILL.md",
+      "source": "jobspipe/skills",
+      "sourceType": "github"
+    },
+    "jobspipe-job-search": {
+      "commit": "a46c86c36110ab78810461ac5be9252e279ae8a3",
+      "computedHash": "3c24cc4bc5c08e2942b14ef2cea4dc62a49fb195cf148ac439ccceeeace0ce7c",
+      "skillPath": "skills/jobspipe-job-search/SKILL.md",
+      "source": "jobspipe/skills",
+      "sourceType": "github"
+    },
+    "serpapi-web-search": {
+      "commit": "046af39d11d6b3fa91662e80e28fd6d6e4095448",
+      "computedHash": "6170f2336e96ad921427b3cc714c09d9f15be46631a8ca24f36091fcb7ed6271",
+      "skillPath": "skills/serpapi-web-search/SKILL.md",
+      "source": "serpapi/skills",
+      "sourceType": "github"
+    },
     "turborepo": {
       "commit": "a5b0479fb0627bf2bfac9699d380b2588267741f",
       "computedHash": "49bb6427015253ce5d93f15dfa6c9ade3f8528f0fbe54769b6da1e1458f058d4",
