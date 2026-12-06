@@ -14,9 +14,9 @@ const cliVersion = (() => {
     const pkg = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "0.1.0";
+    return pkg.version ?? "0.1.1";
   } catch {
-    return "0.1.0";
+    return "0.1.1";
   }
 })();
 
@@ -113,9 +113,15 @@ async function main(argv: string[]) {
         );
     }
     const filters: SearchFilters = { ...config.request?.filters };
+    if (values["include-unknown"] && values["confirmed-only"]) {
+      throw new InputError(
+        "Use either --include-unknown or --confirmed-only, not both.",
+      );
+    }
     if (values.remote) filters.remote = true;
     if (values["visa-sponsorship"]) filters.visaSponsorship = true;
     if (values["include-unknown"]) filters.unknownPolicy = "include";
+    if (values["confirmed-only"]) filters.unknownPolicy = "confirmed-only";
     if (values.location !== undefined)
       filters.locations = splitCsv(values.location, "--location");
     if (values["employment-type"] !== undefined) {
@@ -138,15 +144,24 @@ async function main(argv: string[]) {
       throw new InputError(
         "Supply a nonempty search query and a valid filter range.",
       );
+    const parsePositiveInt = (raw: string, flag: string) => {
+      if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))
+        throw new InputError(`${flag} requires a positive integer.`);
+      return Number(raw);
+    };
     const policy = { ...config.execution };
-    if (values.limit !== undefined) {
-      if (
-        !/^[1-9]\d*$/.test(values.limit) ||
-        !Number.isSafeInteger(Number(values.limit))
-      )
-        throw new InputError("--limit requires a positive integer.");
-      policy.maxResults = Number(values.limit);
-    }
+    if (values.limit !== undefined)
+      policy.maxResults = parsePositiveInt(values.limit, "--limit");
+    if (values["max-candidates"] !== undefined)
+      policy.maxCandidates = parsePositiveInt(
+        values["max-candidates"],
+        "--max-candidates",
+      );
+    if (values["page-size"] !== undefined)
+      policy.providerPageSize = parsePositiveInt(
+        values["page-size"],
+        "--page-size",
+      );
     const engine = new SearchEngine(registry, undefined, expanders);
     const llm = config.llm && {
       provider: config.llm.provider,
