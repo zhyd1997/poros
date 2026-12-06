@@ -7,12 +7,26 @@ const url = z.url({ protocol: /^https?$/ }).refine((value) => {
   const parsed = new URL(value);
   return !parsed.username && !parsed.password;
 }, "URL must omit credentials");
+export const fieldStateSchema = z.enum([
+  "confirmed",
+  "inferred",
+  "unknown",
+  "conflicting",
+]);
+export type FieldState = z.infer<typeof fieldStateSchema>;
+
 const sourceSchema = z.strictObject({
   provider: providerId,
   url,
   postingId: text.nullable(),
   retrievedAt: timestamp,
-  evidence: z.array(z.strictObject({ field: text, excerpt: text })),
+  evidence: z.array(
+    z.strictObject({
+      field: text,
+      excerpt: text,
+      status: fieldStateSchema.optional(),
+    }),
+  ),
 });
 const salary = z
   .strictObject({
@@ -36,14 +50,18 @@ export const jobOpportunitySchema = z.strictObject({
   excerpt: text.nullable(),
   locations: z.array(text).nullable(),
   remoteEligible: z.boolean().nullable(),
+  geoRestrictions: z.array(text).nullable().default(null),
   employmentTypes: z.array(employmentType).nullable(),
   salary: salary.nullable(),
   requiredSkills: z.array(text).nullable(),
   publishedAt: timestamp.nullable(),
+  updatedAt: timestamp.nullable().default(null),
   applicationUrl: url.nullable(),
   visaSponsorship: z.boolean().nullable(),
   timezones: z.array(text).nullable(),
+  workingHourOverlap: z.array(text).nullable().default(null),
   seniority: text.nullable(),
+  fieldStates: z.record(text, fieldStateSchema).optional(),
   sources: z.array(sourceSchema).min(1),
 });
 export type JobSource = z.infer<typeof sourceSchema>;
@@ -108,13 +126,16 @@ export interface SearchMetadata {
   };
   usage: UsageMetrics;
 }
+export interface RankedOpportunity {
+  job: JobOpportunity;
+  score: number;
+  matchStatus: "confirmed" | "uncertain";
+  uncertainFields?: string[];
+  contributions: { criterion: string; score: number; weight?: number }[];
+}
 export interface SearchResult {
   schemaVersion: 1;
-  opportunities: {
-    job: JobOpportunity;
-    score: number;
-    contributions: { criterion: string; score: number }[];
-  }[];
+  opportunities: RankedOpportunity[];
   metadata: SearchMetadata;
   errors: SearchError[];
 }

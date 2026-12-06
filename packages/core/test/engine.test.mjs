@@ -657,3 +657,301 @@ test("a retry of the original query consumes the expansion budget", async () => 
   assert.equal(result.metadata.usage.retries, 1);
   assert.equal(result.metadata.usage.modelInvocations, 1);
 });
+
+test("unknownPolicy distinguishes confirmed matches from uncertain candidates and never confuses remote with worldwide or APAC with Mainland China", async () => {
+  const confirmedWorldwide = job("a", "1", {
+    remoteEligible: true,
+    geoRestrictions: ["Worldwide"],
+    visaSponsorship: true,
+  });
+  const apacOnly = job("a", "2", {
+    remoteEligible: true,
+    geoRestrictions: ["APAC"],
+    visaSponsorship: null,
+  });
+  const remoteUnknownGeo = job("a", "3", {
+    remoteEligible: true,
+    geoRestrictions: null,
+    visaSponsorship: null,
+  });
+  const usOnly = job("a", "4", {
+    remoteEligible: true,
+    geoRestrictions: ["US"],
+    visaSponsorship: false,
+  });
+  const inferredRemote = job("a", "5", {
+    remoteEligible: true,
+    geoRestrictions: ["CN"],
+    visaSponsorship: true,
+    fieldStates: { geoRestrictions: "inferred", remoteEligible: "inferred" },
+  });
+  const engine = setup({
+    a: () =>
+      page([
+        confirmedWorldwide,
+        apacOnly,
+        remoteUnknownGeo,
+        usOnly,
+        inferredRemote,
+      ]),
+  });
+  const strict = await run(
+    engine,
+    ["a"],
+    {},
+    { remote: true, geoRestrictions: ["CN"], unknownPolicy: "strict" },
+  );
+  // APAC does NOT match CN; unknown geo fails strict; US-only fails; worldwide & inferred CN pass.
+  assert.deepEqual(
+    strict.opportunities.map((o) => [
+      o.job.sources[0].postingId,
+      o.matchStatus,
+      o.uncertainFields ?? [],
+    ]),
+    [
+      ["1", "confirmed", []],
+      ["5", "uncertain", ["remote", "geoRestrictions"]],
+    ],
+  );
+  const inclusive = await run(
+    engine,
+    ["a"],
+    {},
+    {
+      remote: true,
+      geoRestrictions: ["CN"],
+      visaSponsorship: true,
+      unknownPolicy: "include",
+    },
+  );
+  // Confirmed worldwide ranks before uncertain candidates; explicit contradicting US-only & APAC are excluded.
+  assert.deepEqual(
+    inclusive.opportunities.map((o) => [
+      o.job.sources[0].postingId,
+      o.matchStatus,
+      o.uncertainFields ?? [],
+    ]),
+    [
+      ["1", "confirmed", []],
+      ["3", "uncertain", ["visaSponsorship", "geoRestrictions"]],
+      ["5", "uncertain", ["remote", "geoRestrictions"]],
+    ],
+  );
+});
+
+test("cross-provider ATS canonicalization merges equivalent Greenhouse/Lever/Ashby URLs while keeping distinct requisitions separate", async () => {
+  const gh1 = job("a", "gh-a", {
+    title: "Frontend Engineer",
+    locations: ["London, UK"],
+    sources: [
+      {
+        provider: "a",
+        postingId: "gh-a",
+        url: "https://boards.greenhouse.io/acme/jobs/42?utm_source=feed",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const gh2 = job("b", "gh-b", {
+    title: "Frontend Engineer",
+    locations: ["London"],
+    sources: [
+      {
+        provider: "b",
+        postingId: "gh-b",
+        url: "https://job-boards.greenhouse.io/acme/jobs/42/?gh_src=abc",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const lever1 = job("a", "lv-a", {
+    title: "Staff Engineer",
+    sources: [
+      {
+        provider: "a",
+        postingId: "lv-a",
+        url: "https://jobs.lever.co/acme/12345678-1234-1234-1234-123456789abc",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const lever2 = job("b", "lv-b", {
+    title: "Staff Engineer",
+    applicationUrl:
+      "https://jobs.lever.co/acme/12345678-1234-1234-1234-123456789abc/apply?lever-origin=applied",
+    sources: [
+      {
+        provider: "b",
+        postingId: "lv-b",
+        url: "https://jobs.lever.co/acme/12345678-1234-1234-1234-123456789abc/apply",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  // Separate requisition with identical title and company but distinct URL must NOT merge.
+  const distinctReq = job("b", "lv-other", {
+    title: "Staff Engineer",
+    sources: [
+      {
+        provider: "b",
+        postingId: "lv-other",
+        url: "https://jobs.lever.co/acme/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        retrievedAt: "2026-06-02T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+  const engine = setup({
+    a: () => page([gh1, lever1]),
+    b: () => page([gh2, lever2, distinctReq]),
+  });
+  const result = await run(engine, ["a", "b"]);
+  assert.equal(result.metadata.counts.unique, 3);
+  const ghMerged = result.opportunities.find(
+    (o) => o.job.title === "Frontend Engineer",
+  );
+  assert.equal(ghMerged.job.sources.length, 2);
+  assert.equal(ghMerged.job.fieldStates.locations, "conflicting");
+  const leverMerged = result.opportunities.find(
+    (o) => o.job.sources.length === 2 && o.job.title === "Staff Engineer",
+  );
+  assert.ok(leverMerged);
+});
+
+test("configurable ranking weights prioritize weighted criteria deterministically", async () => {
+  const time = manualClock();
+  const strongSkills = job("a", "1", {
+    title: "Frontend Engineer",
+    requiredSkills: ["TypeScript", "React"],
+    publishedAt: "2026-05-05T00:00:00Z",
+    applicationUrl: "https://acme.org/jobs/1",
+  });
+  const veryRecent = job("a", "2", {
+    title: "Backend Developer",
+    requiredSkills: [],
+    publishedAt: "2026-06-02T00:00:00Z",
+    applicationUrl: null,
+  });
+  const engine = setup({ a: () => page([veryRecent, strongSkills]) }, time);
+  const skillsFirst = await run(
+    engine,
+    ["a"],
+    {},
+    {},
+    {
+      skills: ["TypeScript", "React"],
+      preferRecent: true,
+      preferQueryRelevance: true,
+      preferEvidenceQuality: true,
+      preferSourceReliability: true,
+      weights: { skills: 5, recency: 1 },
+    },
+  );
+  assert.equal(skillsFirst.opportunities[0].job.sources[0].postingId, "1");
+  assert.equal(skillsFirst.opportunities[0].contributions[0].weight, 5);
+  const recencyFirst = await run(
+    engine,
+    ["a"],
+    {},
+    {},
+    {
+      skills: ["TypeScript", "React"],
+      preferRecent: true,
+      weights: { skills: 1, recency: 10 },
+    },
+  );
+  assert.equal(recencyFirst.opportunities[0].job.sources[0].postingId, "2");
+});
+
+test("totalRequestBudget caps dispatches across all providers and timeout after dispatch counts request with unknown cost", async () => {
+  const time = manualClock();
+  let callsA = 0,
+    callsB = 0;
+  const engine = setup(
+    {
+      a: () => {
+        callsA++;
+        return {
+          ...page([job("a", String(callsA))], "p" + callsA),
+          usage: { ...usage, reportedCost: { amount: 0, currency: "USD" } },
+        };
+      },
+      b: () => {
+        callsB++;
+        return new Promise(() => {});
+      },
+    },
+    time,
+  );
+  const pending = run(engine, ["a", "b"], {
+    totalRequestBudget: 2,
+    requestBudget: 5,
+    timeoutMs: 20,
+    retries: 0,
+  });
+  await time.advance(20);
+  const result = await pending;
+  assert.equal(callsA + callsB, 2);
+  assert.equal(result.metadata.usage.requests, 2);
+  // Confirmed zero from provider A + unknown cost from timed-out provider B must yield unknown (null) total cost.
+  assert.equal(result.metadata.usage.reportedCost, null);
+  assert.equal(result.metadata.providers[0].stopReason, "budget");
+});
+
+test("retry jitter adds deterministic bounded delay and cancellation wakes queued tasks immediately", async () => {
+  const time = { ...manualClock(), random: () => 0.5 };
+  let calls = 0;
+  const engine = setup(
+    {
+      a: () =>
+        ++calls === 1
+          ? page([], null, [
+              {
+                provider: "a",
+                code: "unavailable",
+                message: "temp",
+                retryable: true,
+              },
+            ])
+          : page([job("a", "1")]),
+    },
+    time,
+  );
+  const pending = run(engine, ["a"], { retryJitterRatio: 0.5, retries: 1 });
+  // Base 100ms + 50% * 0.5 = 125ms
+  await time.advance(124);
+  assert.equal(calls, 1);
+  await time.advance(1);
+  const outcome = await pending;
+  assert.equal(outcome.metadata.status, "complete");
+  assert.equal(calls, 2);
+
+  // Queued cancellation test
+  const gate = deferred();
+  const controller = new AbortController();
+  let startedB = false;
+  const engine2 = setup({
+    a: () => gate.promise,
+    b: () => {
+      startedB = true;
+      return page();
+    },
+  });
+  const queued = engine2.search(
+    { query: "x" },
+    {
+      providers: ["a", "b"],
+      policy: { concurrency: 1 },
+      signal: controller.signal,
+    },
+  );
+  await tick();
+  controller.abort();
+  const cancelled = await queued;
+  assert.equal(startedB, false);
+  assert.equal(cancelled.metadata.providers[1].stopReason, "cancelled");
+});

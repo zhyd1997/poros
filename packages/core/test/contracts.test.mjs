@@ -88,3 +88,55 @@ test("capability selection only forwards supported filters and preserves origina
   );
   assert.deepEqual(filters.locations, ["London"]);
 });
+test("new filters, ranking weights, totalRequestBudget, and retryJitterRatio validate cleanly", () => {
+  const req = searchRequestSchema.parse({
+    query: "TypeScript Engineer",
+    filters: {
+      geoRestrictions: ["CN", "US"],
+      visaSponsorship: true,
+      unknownPolicy: "include",
+    },
+    preferences: {
+      geoRestrictions: ["Worldwide"],
+      workingHourOverlap: ["UTC+8"],
+      visaSponsorship: true,
+      preferQueryRelevance: true,
+      preferEvidenceQuality: true,
+      preferSourceReliability: true,
+      weights: { skills: 3, recency: 2, queryRelevance: 1.5 },
+    },
+  });
+  assert.equal(req.filters.unknownPolicy, "include");
+  assert.equal(req.preferences.weights.skills, 3);
+  assert.equal(
+    searchRequestSchema.safeParse({
+      query: "dev",
+      preferences: { weights: { skills: 0 } },
+    }).success,
+    false,
+  );
+  const policy = executionPolicySchema.parse({
+    totalRequestBudget: 5,
+    retryJitterRatio: 0.25,
+  });
+  assert.equal(policy.totalRequestBudget, 5);
+  assert.equal(policy.retryJitterRatio, 0.25);
+  assert.equal(
+    executionPolicySchema.safeParse({ retryJitterRatio: 1.5 }).success,
+    false,
+  );
+  assert.equal(
+    executionPolicySchema.safeParse({ totalRequestBudget: 0 }).success,
+    false,
+  );
+  const registry = new ProviderRegistry();
+  assert.throws(() =>
+    registry.register({
+      id: "bad-cap",
+      capabilities: { pagination: false, filters: ["unknownPolicy"] },
+      async searchPage() {
+        throw Error("unused");
+      },
+    }),
+  );
+});

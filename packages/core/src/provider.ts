@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  filterSchema,
   providerId,
+  upstreamFilterKeySchema,
   type SearchFilters,
   type SearchQuery,
 } from "./request.js";
@@ -9,7 +9,7 @@ import type { JobOpportunity, SearchError, UsageMetrics } from "./result.js";
 
 const capabilitiesSchema = z.strictObject({
   pagination: z.boolean(),
-  filters: z.array(filterSchema.keyof()),
+  filters: z.array(upstreamFilterKeySchema),
 });
 export type ProviderCapabilities = z.infer<typeof capabilitiesSchema>;
 export interface ProviderContext {
