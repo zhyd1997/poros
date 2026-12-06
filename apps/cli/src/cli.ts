@@ -3,6 +3,7 @@ import {
   SearchEngine,
   employmentType,
   searchRequestSchema,
+  type ProviderExecution,
   type SearchFilters,
   type SearchResult,
 } from "@workspace/core";
@@ -14,14 +15,46 @@ const cliVersion = (() => {
     const pkg = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "0.1.2";
+    return pkg.version ?? "0.1.3";
   } catch {
-    return "0.1.2";
+    return "0.1.3";
   }
 })();
 
 function terminal(text: string) {
   return text.replace(/[\p{Cc}\p{Cf}]/gu, " ");
+}
+
+function formatProviderPlanSummary(p: ProviderExecution): string | null {
+  if (!p.strategy && !p.scopes?.length) return null;
+  const parts: string[] = [];
+  if (p.strategy) parts.push(p.strategy);
+  if (p.scopes?.length) {
+    const executed = p.scopes.filter((s) => s.status !== "skipped");
+    const skipped = p.scopes.filter((s) => s.status === "skipped");
+    const failed = p.scopes.filter((s) => s.status === "failed");
+    parts.push(`${executed.length}/${p.scopes.length} scopes executed`);
+    if (skipped.length) {
+      parts.push(
+        "skipped: " +
+          skipped.map((s) => `${s.scope} (${s.stopReason})`).join(", "),
+      );
+    }
+    if (failed.length) {
+      parts.push(
+        "failed: " +
+          failed.map((s) => `${s.scope} (${s.stopReason})`).join(", "),
+      );
+    }
+  } else {
+    if (p.configuredScopes?.length) {
+      parts.push("scopes: " + p.configuredScopes.join(", "));
+    }
+    if (p.plannedUnits !== undefined && p.executedUnits !== undefined) {
+      parts.push(`${p.executedUnits}/${p.plannedUnits} units`);
+    }
+  }
+  return `${p.provider} [${parts.join(" · ")}]`;
 }
 
 function searchText(result: SearchResult) {
@@ -33,6 +66,10 @@ function searchText(result: SearchResult) {
   ];
   if (result.metadata.providers.some((p) => p.provider === "mock"))
     lines.push("Mock fixture provider selected.");
+  for (const p of result.metadata.providers) {
+    const summary = formatProviderPlanSummary(p);
+    if (summary) lines.push(terminal(summary));
+  }
   for (const {
     job,
     score,
@@ -184,13 +221,24 @@ async function main(argv: string[]) {
       llm,
       signal: interrupt.signal,
     });
-    for (const issue of result.errors)
-      console.error((issue.provider ?? "query-expansion") + " — " + issue.code);
-    for (const p of result.metadata.providers)
-      if (p.status !== "complete")
+    for (const issue of result.errors) {
+      const target = issue.provider
+        ? issue.scope
+          ? `${issue.provider} [${issue.scope}]`
+          : issue.provider
+        : "query-expansion";
+      console.error(target + " — " + issue.code);
+    }
+    for (const p of result.metadata.providers) {
+      if (p.status !== "complete") {
+        const planSummary = formatProviderPlanSummary(p);
         console.error(
-          p.provider + " — " + p.status + " (" + p.stopReason + ")",
+          planSummary
+            ? `${p.provider} — ${p.status} (${p.stopReason}) · ${planSummary.slice(p.provider.length + 1)}`
+            : `${p.provider} — ${p.status} (${p.stopReason})`,
         );
+      }
+    }
     emit(result, json ? "" : searchText(result));
     return interrupt.signal.aborted
       ? 130
