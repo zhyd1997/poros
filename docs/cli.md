@@ -35,9 +35,12 @@ poros search --config ./search.json --format json
 - `--remote`: Require confirmed remote eligibility (or mark unknowns `uncertain` with `--include-unknown`).
 - `--location VALUE`: Comma-separated location filter.
 - `--employment-type TYPES`: Comma-separated types (`full-time`, `part-time`, `contract`, `freelance`, `contract-to-hire`, `paid-open-source`).
-- `--visa-sponsorship`: Require confirmed visa sponsorship.
-- `--include-unknown`: Switch `filters.unknownPolicy` from `"strict"` to `"include"` so candidates with unknown eligibility are retained and explicitly tagged `uncertain`.
-- `--limit N`: Override `execution.maxResults`.
+- `--visa-sponsorship`: Require visa sponsorship.
+- `--include-unknown`: Switch `filters.unknownPolicy` from `"strict"` to `"include"` so candidates with unknown, conflicting, or inferred eligibility are retained and explicitly tagged `uncertain`.
+- `--confirmed-only`: Switch `filters.unknownPolicy` to `"confirmed-only"` so only confirmed filter matches pass (excluding inferred matches as well as unknown/conflicting fields).
+- `--limit N`: Override `execution.maxResults` (final returned opportunities).
+- `--max-candidates N`: Override `execution.maxCandidates` (bounded candidate pool across providers before final ranking).
+- `--page-size N`: Override `execution.providerPageSize` (per-page limit requested from each provider).
 
 ## Configuration
 
@@ -60,6 +63,12 @@ Flags take precedence over file values, which take precedence over engine defaul
     }
   },
   "providers": {
+    "exa": {
+      "enabled": true,
+      "options": {
+        "scopes": ["ats", "career-sites", "job-boards", "community", "open-source"]
+      }
+    },
     "greenhouse": {
       "enabled": true,
       "options": { "boards": ["your-board-token"] }
@@ -70,6 +79,8 @@ Flags take precedence over file values, which take precedence over engine defaul
   },
   "execution": {
     "maxResults": 10,
+    "maxCandidates": 60,
+    "providerPageSize": 25,
     "totalRequestBudget": 6,
     "providerBudgets": { "greenhouse": 2, "jobspipe": 2 }
   }
@@ -77,7 +88,7 @@ Flags take precedence over file values, which take precedence over engine defaul
 ```
 
 - `providers` accepts any built-in provider ID from `poros providers list` (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `jobo`, `jobpostings`, `jobspipe`, `mock`, `serpapi`, `theirstack`).
-- `execution` accepts `concurrency`, `maxResults`, `timeoutMs`, `deadlineMs`, `retries`, `retryJitterRatio`, `requestBudget`, `totalRequestBudget`, and `providerBudgets`.
+- `execution` accepts `concurrency`, `maxResults`, `maxCandidates`, `providerPageSize`, `maxCandidatesPerProvider`, `timeoutMs`, `deadlineMs`, `retries`, `retryJitterRatio`, `requestBudget`, `totalRequestBudget`, and `providerBudgets`.
 - `llm` (optional) supports either deterministic fixtures or an OpenAI-compatible HTTPS endpoint:
   - Mock: `{"provider": "mock", "model": "demo", "queries": ["UI Engineer"]}`
   - OpenAI-compatible: `{"provider": "openai-compatible", "model": "gpt-4o-mini", "options": {"baseUrl": "https://api.openai.com/v1", "credentialEnvVar": "OPENAI_API_KEY"}}` (supply `OPENAI_API_KEY` in the runtime environment).
