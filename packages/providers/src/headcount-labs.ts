@@ -6,6 +6,8 @@ import type {
 import { z } from "zod";
 import { enrichOpportunityFromText } from "./extract.js";
 import {
+  applyDescriptionContent,
+  applyNormalizedPublishedAt,
   cleanText,
   containsSecret,
   fail,
@@ -293,19 +295,12 @@ export function createHeadcountLabsProvider(
         const postedRaw =
           unwrap(data.posted_at).value ??
           (primaryPosting ? unwrap(primaryPosting.posted_at).value : null);
-        const posted = normalizeIsoTimestamp(postedRaw);
-        if (posted) {
-          job.publishedAt = posted.timestamp;
-          setFieldState(
-            job,
-            "publishedAt",
-            unwrap(data.posted_at).value
-              ? unwrap(data.posted_at).fieldState
-              : primaryPosting
-                ? unwrap(primaryPosting.posted_at).fieldState
-                : "confirmed",
-          );
-        }
+        const postedState = unwrap(data.posted_at).value
+          ? unwrap(data.posted_at).fieldState
+          : primaryPosting
+            ? unwrap(primaryPosting.posted_at).fieldState
+            : "confirmed";
+        applyNormalizedPublishedAt(job, postedRaw, postedState);
 
         const updated = normalizeIsoTimestamp(data.job_updated_at);
         if (updated) {
@@ -332,7 +327,7 @@ export function createHeadcountLabsProvider(
 
         const descField = unwrap(data.description);
         const desc = descField.value ? plainText(descField.value) : "";
-        if (desc) job.excerpt = desc.slice(0, 2000) || null;
+        applyDescriptionContent(job, desc);
         enrichOpportunityFromText(job, {
           title,
           text: desc,

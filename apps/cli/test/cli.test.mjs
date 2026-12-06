@@ -195,6 +195,46 @@ test("malformed flags and unknown providers produce one safe invocation envelope
     json(dir, ["search", "--config", "missing.json"], 2).body.error.code,
     "invalid-input",
   );
+  assert.equal(
+    json(
+      dir,
+      ["search", "Frontend", "--include-unknown", "--confirmed-only"],
+      2,
+    ).body.error.code,
+    "invalid-input",
+  );
+  assert.equal(
+    json(dir, ["search", "Frontend", "--max-candidates", "0"], 2).body.error
+      .code,
+    "invalid-input",
+  );
+  assert.equal(
+    json(dir, ["search", "Frontend", "--page-size", "0"], 2).body.error.code,
+    "invalid-input",
+  );
+  const capped = json(
+    dir,
+    [
+      "search",
+      "Frontend",
+      "--providers",
+      "mock",
+      "--max-candidates",
+      "1",
+      "--page-size",
+      "1",
+    ],
+    3,
+  );
+  assert.equal(capped.body.metadata.providers[0].stopReason, "candidate-limit");
+  assert.equal(capped.body.opportunities.length, 1);
+  const confirmedOnly = json(dir, [
+    "search",
+    "Frontend",
+    "--remote",
+    "--confirmed-only",
+  ]);
+  assert.equal(confirmedOnly.body.opportunities.length, 0);
 });
 test("config validation checks schema, adapters, and LLM options without credentials or HTTP", (t) => {
   const dir = workspace(t);
@@ -204,6 +244,10 @@ test("config validation checks schema, adapters, and LLM options without credent
     { schemaVersion: 1, execution: { providerBudgets: { missing: 1 } } },
     { schemaVersion: 1, providers: { unknown: { enabled: true } } },
     { schemaVersion: 1, providers: { exa: { options: { apiKey: secret } } } },
+    {
+      schemaVersion: 1,
+      providers: { exa: { options: { scopes: ["custom"] } } },
+    },
     { schemaVersion: 1, providers: { greenhouse: { enabled: true } } },
     { schemaVersion: 1, llm: { provider: "other", model: "x", queries: [] } },
     {
@@ -235,9 +279,33 @@ test("config validation checks schema, adapters, and LLM options without credent
     join(dir, "poros.json"),
     JSON.stringify({
       schemaVersion: 1,
+      execution: {
+        maxResults: 10,
+        maxCandidates: 50,
+        providerPageSize: 25,
+      },
       providers: {
         greenhouse: { enabled: true, options: { boards: ["example"] } },
-        exa: { enabled: true },
+        exa: {
+          enabled: true,
+          options: {
+            scopes: [
+              "ats",
+              "career-sites",
+              "job-boards",
+              "community",
+              "open-source",
+            ],
+            searchType: "auto",
+          },
+        },
+        firecrawl: {
+          enabled: true,
+          options: {
+            scopes: ["ats", "job-boards"],
+            tbs: "qdr:w",
+          },
+        },
         jobspipe: { enabled: true, options: { sandbox: true } },
         theirstack: { enabled: true, options: { defaultMaxAgeDays: 14 } },
       },

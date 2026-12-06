@@ -1,6 +1,8 @@
 import type { LlmSelection } from "./expansion.js";
 import { z } from "zod";
 import { employmentType, providerId, text, timestamp } from "./request.js";
+import { geoEligibilitySchema } from "./geography.js";
+import { publicationWindowSchema } from "./temporal.js";
 
 const url = z.url({ protocol: /^https?$/ }).refine((value) => {
   if (!URL.canParse(value)) return false;
@@ -43,27 +45,73 @@ const salary = z
     "Invalid salary range",
   );
 
-export const jobOpportunitySchema = z.strictObject({
-  title: text,
-  language: text.nullable().default(null),
-  company: text.nullable(),
-  excerpt: text.nullable(),
-  locations: z.array(text).nullable(),
-  remoteEligible: z.boolean().nullable(),
-  geoRestrictions: z.array(text).nullable().default(null),
-  employmentTypes: z.array(employmentType).nullable(),
-  salary: salary.nullable(),
-  requiredSkills: z.array(text).nullable(),
-  publishedAt: timestamp.nullable(),
-  updatedAt: timestamp.nullable().default(null),
-  applicationUrl: url.nullable(),
-  visaSponsorship: z.boolean().nullable(),
-  timezones: z.array(text).nullable(),
-  workingHourOverlap: z.array(text).nullable().default(null),
-  seniority: text.nullable(),
-  fieldStates: z.record(text, fieldStateSchema).optional(),
-  sources: z.array(sourceSchema).min(1),
-});
+const STATEFUL_JOB_FIELDS = new Set([
+  "title",
+  "language",
+  "company",
+  "excerpt",
+  "locations",
+  "remoteEligible",
+  "geoRestrictions",
+  "employmentTypes",
+  "salary",
+  "requiredSkills",
+  "publishedAt",
+  "updatedAt",
+  "applicationUrl",
+  "visaSponsorship",
+  "timezones",
+  "workingHourOverlap",
+  "seniority",
+]);
+
+function hasKnownValue(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+}
+
+export const jobOpportunitySchema = z
+  .strictObject({
+    title: text,
+    language: text.nullable().default(null),
+    company: text.nullable(),
+    excerpt: text.nullable(),
+    locations: z.array(text).nullable(),
+    remoteEligible: z.boolean().nullable(),
+    geoRestrictions: z.array(text).nullable().default(null),
+    geoEligibility: geoEligibilitySchema.optional(),
+    employmentTypes: z.array(employmentType).nullable(),
+    salary: salary.nullable(),
+    requiredSkills: z.array(text).nullable(),
+    publishedAt: timestamp.nullable(),
+    publishedWindow: publicationWindowSchema.optional(),
+    updatedAt: timestamp.nullable().default(null),
+    applicationUrl: url.nullable(),
+    visaSponsorship: z.boolean().nullable(),
+    timezones: z.array(text).nullable(),
+    workingHourOverlap: z.array(text).nullable().default(null),
+    seniority: text.nullable(),
+    fieldStates: z.record(text, fieldStateSchema).optional(),
+    sources: z.array(sourceSchema).min(1),
+  })
+  .superRefine((job, ctx) => {
+    if (!job.fieldStates) return;
+    for (const [field, state] of Object.entries(job.fieldStates)) {
+      if (!STATEFUL_JOB_FIELDS.has(field)) continue;
+      const value = job[field as keyof typeof job];
+      if (
+        (state === "confirmed" || state === "inferred") &&
+        !hasKnownValue(value)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["fieldStates", field],
+          message: `Field '${field}' cannot be '${state}' without a known value`,
+        });
+      }
+    }
+  });
 export type JobSource = z.infer<typeof sourceSchema>;
 export type JobOpportunity = z.infer<typeof jobOpportunitySchema>;
 
@@ -93,7 +141,7 @@ export interface SearchError {
 }
 export interface ProviderExecution {
   provider: string;
-  status: "complete" | "partial" | "failed";
+  status: "complete" | "partial" | "skipped" | "failed";
   latencyMs: number;
   attempts: number;
   retrieved: number;
@@ -101,6 +149,8 @@ export interface ProviderExecution {
   stopReason:
     | "exhausted"
     | "budget"
+    | "candidate-limit"
+    | "unauthorized"
     | "deadline"
     | "cancelled"
     | "error"

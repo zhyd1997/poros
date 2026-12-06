@@ -188,3 +188,35 @@ test("SearchEngine integrates OpenAI-compatible expander and falls back cleanly 
   assert.equal(fallbackResult.metadata.status, "complete");
   assert.ok(!JSON.stringify(fallbackResult).includes(sentinel));
 });
+
+test("hostPolicy restricts allowed baseUrl origins and credentialEnvVar names for future Trusted Gateway use", () => {
+  const hostPolicy = {
+    allowedBaseUrlOrigins: ["https://api.openai.com"],
+    allowedCredentialEnvVars: ["OPENAI_API_KEY"],
+  };
+  assert.doesNotThrow(() =>
+    createOpenAICompatibleQueryExpander(
+      {
+        baseUrl: "https://api.openai.com/v1",
+        credentialEnvVar: "OPENAI_API_KEY",
+      },
+      { hostPolicy },
+    ),
+  );
+  assert.throws(
+    () =>
+      createOpenAICompatibleQueryExpander(
+        { baseUrl: "https://openrouter.ai/api/v1" },
+        { hostPolicy },
+      ),
+    /origin is not permitted/,
+  );
+  assert.throws(
+    () =>
+      createOpenAICompatibleQueryExpander(
+        { credentialEnvVar: "AWS_SECRET_ACCESS_KEY" },
+        { hostPolicy },
+      ),
+    /credentialEnvVar is not permitted/,
+  );
+});

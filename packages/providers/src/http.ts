@@ -1,9 +1,13 @@
-import type {
-  FieldState,
-  JobOpportunity,
-  ProviderContext,
-  ProviderSearchResult,
-  SearchError,
+import {
+  attachSearchableContent,
+  createDateOnlyPublicationWindow,
+  createExactPublicationWindow,
+  getSearchableContent,
+  type FieldState,
+  type JobOpportunity,
+  type ProviderContext,
+  type ProviderSearchResult,
+  type SearchError,
 } from "@workspace/core";
 
 export type CredentialResolver = (
@@ -19,6 +23,7 @@ export function environmentCredentialResolver(
 export interface HttpDependencies {
   fetch?: typeof fetch;
   now?: () => Date;
+  maxResponseBytes?: number;
 }
 
 export interface ProviderRuntimeDependencies extends HttpDependencies {
@@ -83,11 +88,13 @@ export function containsSecret(job: JobOpportunity, secret: string): boolean {
     job.title,
     job.company,
     job.excerpt,
+    getSearchableContent(job),
     job.applicationUrl,
     job.seniority,
     job.language,
     ...(job.locations ?? []),
     ...(job.geoRestrictions ?? []),
+    ...(job.geoEligibility?.originalWording ?? []),
     ...(job.requiredSkills ?? []),
     ...(job.timezones ?? []),
     ...(job.workingHourOverlap ?? []),
@@ -102,8 +109,24 @@ export function containsSecret(job: JobOpportunity, secret: string): boolean {
   );
 }
 
-const maxBytes = 4 * 1024 * 1024;
-async function readJson(response: Response): Promise<unknown> {
+const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const HARD_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+function resolveResponseByteLimit(configured?: number): number {
+  if (
+    typeof configured === "number" &&
+    Number.isSafeInteger(configured) &&
+    configured >= 1024
+  ) {
+    return Math.min(configured, HARD_MAX_RESPONSE_BYTES);
+  }
+  return DEFAULT_MAX_RESPONSE_BYTES;
+}
+
+async function readJson(
+  response: Response,
+  byteLimit: number,
+): Promise<unknown> {
   if (!response.body) throw Error();
   const reader = response.body.getReader();
   let bytes = 0,
@@ -114,7 +137,7 @@ async function readJson(response: Response): Promise<unknown> {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > maxBytes) throw Error();
+      if (bytes > byteLimit) throw Error();
       text += decoder.decode(value, { stream: true });
     }
     return JSON.parse(text + decoder.decode());
@@ -192,7 +215,10 @@ export async function requestJson(
     return;
   }
   try {
-    return await readJson(response);
+    return await readJson(
+      response,
+      resolveResponseByteLimit(deps.maxResponseBytes),
+    );
   } catch {
     fail(page, provider, ctx.signal.aborted ? "cancelled" : "invalid-response");
     return;
@@ -223,6 +249,9 @@ export function plainText(html: string) {
   return cleanText(decode(decode(html)).replace(/<[^<>]*>/g, " "));
 }
 
+const TRACKING_QUERY_PARAMS =
+  /^(?:utm_[a-z0-9_]+|gclid|fbclid|msclkid|mc_cid|mc_eid|ref|ref_src|trk|trkinfo|lever-origin|lever-source|gh_src|iis|iisn|_ga|_gl)$/i;
+
 export function publicUrl(raw: string) {
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);
@@ -230,8 +259,7 @@ export function publicUrl(raw: string) {
     return null;
   url.hash = "";
   for (const key of new URLSearchParams(url.search).keys()) {
-    if (!["gh_jid", "jobId", "job_id", "jk", "ashby_jid"].includes(key))
-      url.searchParams.delete(key);
+    if (TRACKING_QUERY_PARAMS.test(key)) url.searchParams.delete(key);
   }
   return url;
 }
@@ -329,4 +357,45 @@ export function normalizeIsoTimestamp(
     return { timestamp: trimmed, dateOnly: false };
   }
   return null;
+}
+
+/**
+ * Populate `excerpt` (capped for display) and attach bounded internal
+ * searchable content so keyword matching and relevance scoring can search
+ * beyond the truncated display excerpt without exposing raw full text in JSON.
+ */
+export function applyDescriptionContent(
+  job: JobOpportunity,
+  description: string,
+): void {
+  if (!description) return;
+  job.excerpt = description.slice(0, 2000) || null;
+  attachSearchableContent(job, description);
+}
+
+/**
+ * Normalize a publication timestamp while preserving date-only precision via
+ * `publishedWindow` and original evidence rather than inventing midnight UTC.
+ */
+export function applyNormalizedPublishedAt(
+  job: JobOpportunity,
+  raw: string | null | undefined,
+  state: FieldState = "confirmed",
+): void {
+  const parsed = normalizeIsoTimestamp(raw);
+  if (!parsed) return;
+  job.publishedAt = parsed.timestamp;
+  setFieldState(job, "publishedAt", state);
+  if (parsed.dateOnly && raw) {
+    const dateStr = raw.trim();
+    const win = createDateOnlyPublicationWindow(dateStr);
+    if (win) job.publishedWindow = win;
+    job.sources[0]?.evidence.push({
+      field: "publishedAt",
+      excerpt: dateStr,
+      status: state,
+    });
+  } else {
+    job.publishedWindow = createExactPublicationWindow(parsed.timestamp);
+  }
 }

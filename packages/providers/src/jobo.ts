@@ -2,6 +2,8 @@ import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
 import { z } from "zod";
 import { enrichOpportunityFromText } from "./extract.js";
 import {
+  applyDescriptionContent,
+  applyNormalizedPublishedAt,
   cleanText,
   containsSecret,
   fail,
@@ -297,18 +299,14 @@ export function createJoboProvider(
             status: "confirmed",
           });
         }
-        const posted = normalizeIsoTimestamp(data.date_posted);
-        if (posted) {
-          job.publishedAt = posted.timestamp;
-          setFieldState(job, "publishedAt", "confirmed");
-        }
+        applyNormalizedPublishedAt(job, data.date_posted, "confirmed");
         const updated = normalizeIsoTimestamp(data.updated_at);
         if (updated) {
           job.updatedAt = updated.timestamp;
           setFieldState(job, "updatedAt", "confirmed");
         }
         const desc = plainText(data.description ?? data.summary ?? "");
-        if (desc) job.excerpt = desc.slice(0, 2000) || null;
+        applyDescriptionContent(job, desc);
         enrichOpportunityFromText(job, {
           title,
           text: desc,

@@ -724,7 +724,8 @@ test("unknownPolicy distinguishes confirmed matches from uncertain candidates an
       unknownPolicy: "include",
     },
   );
-  // Confirmed worldwide ranks before uncertain candidates; explicit contradicting US-only & APAC are excluded.
+  // Confirmed worldwide ranks first; explicit contradicting US-only is excluded;
+  // APAC is uncertain regional eligibility for CN (excluded under strict, retained as uncertain under include).
   assert.deepEqual(
     inclusive.opportunities.map((o) => [
       o.job.sources[0].postingId,
@@ -733,6 +734,7 @@ test("unknownPolicy distinguishes confirmed matches from uncertain candidates an
     ]),
     [
       ["1", "confirmed", []],
+      ["2", "uncertain", ["visaSponsorship", "geoRestrictions"]],
       ["3", "uncertain", ["visaSponsorship", "geoRestrictions"]],
       ["5", "uncertain", ["remote", "geoRestrictions"]],
     ],
@@ -815,7 +817,9 @@ test("cross-provider ATS canonicalization merges equivalent Greenhouse/Lever/Ash
     (o) => o.job.title === "Frontend Engineer",
   );
   assert.equal(ghMerged.job.sources.length, 2);
-  assert.equal(ghMerged.job.fieldStates.locations, "conflicting");
+  // "London" and "London, UK" reconcile cleanly to the more specific canonical location.
+  assert.deepEqual(ghMerged.job.locations, ["London, UK"]);
+  assert.equal(ghMerged.job.fieldStates.locations, "confirmed");
   const leverMerged = result.opportunities.find(
     (o) => o.job.sources.length === 2 && o.job.title === "Staff Engineer",
   );
@@ -954,4 +958,543 @@ test("retry jitter adds deterministic bounded delay and cancellation wakes queue
   const cancelled = await queued;
   assert.equal(startedB, false);
   assert.equal(cancelled.metadata.providers[1].stopReason, "cancelled");
+});
+
+test("unified 6-state filter evaluation enforces strict, confirmed-only, and include policies consistently", async () => {
+  const confirmedMatch = job("a", "confirmed-match", {
+    remoteEligible: true,
+    fieldStates: { remoteEligible: "confirmed" },
+  });
+  const confirmedMismatch = job("a", "confirmed-mismatch", {
+    remoteEligible: false,
+    fieldStates: { remoteEligible: "confirmed" },
+  });
+  const inferredMatch = job("a", "inferred-match", {
+    remoteEligible: true,
+    fieldStates: { remoteEligible: "inferred" },
+  });
+  const inferredMismatch = job("a", "inferred-mismatch", {
+    remoteEligible: false,
+    fieldStates: { remoteEligible: "inferred" },
+  });
+  const unknownRemote = job("a", "unknown", {
+    remoteEligible: null,
+  });
+  const conflictingRemote = job("a", "conflicting", {
+    remoteEligible: null,
+    fieldStates: { remoteEligible: "conflicting" },
+  });
+  const explicitUnknownWithValue = job("a", "explicit-unknown", {
+    remoteEligible: true,
+    fieldStates: { remoteEligible: "unknown" },
+  });
+
+  const engine = setup({
+    a: () =>
+      page([
+        confirmedMatch,
+        confirmedMismatch,
+        inferredMatch,
+        inferredMismatch,
+        unknownRemote,
+        conflictingRemote,
+        explicitUnknownWithValue,
+      ]),
+  });
+
+  const strict = await run(
+    engine,
+    ["a"],
+    {},
+    { remote: true, unknownPolicy: "strict" },
+  );
+  assert.deepEqual(
+    strict.opportunities.map((o) => [
+      o.job.sources[0].postingId,
+      o.matchStatus,
+    ]),
+    [
+      ["confirmed-match", "confirmed"],
+      ["inferred-match", "uncertain"],
+    ],
+  );
+
+  const confirmedOnly = await run(
+    engine,
+    ["a"],
+    {},
+    { remote: true, unknownPolicy: "confirmed-only" },
+  );
+  assert.deepEqual(
+    confirmedOnly.opportunities.map((o) => [
+      o.job.sources[0].postingId,
+      o.matchStatus,
+    ]),
+    [["confirmed-match", "confirmed"]],
+  );
+
+  const inclusive = await run(
+    engine,
+    ["a"],
+    {},
+    { remote: true, unknownPolicy: "include" },
+  );
+  const inclusiveIds = inclusive.opportunities
+    .map((o) => o.job.sources[0].postingId)
+    .sort();
+  assert.deepEqual(inclusiveIds, [
+    "confirmed-match",
+    "conflicting",
+    "explicit-unknown",
+    "inferred-match",
+    "inferred-mismatch",
+    "unknown",
+  ]);
+  // Confirmed mismatch must still be excluded even under include.
+  assert.ok(!inclusiveIds.includes("confirmed-mismatch"));
+  // Explicit unknown value must never be reported as confirmed.
+  const explicitEntry = inclusive.opportunities.find(
+    (o) => o.job.sources[0].postingId === "explicit-unknown",
+  );
+  assert.equal(explicitEntry.matchStatus, "uncertain");
+  assert.deepEqual(explicitEntry.uncertainFields, ["remote"]);
+});
+
+test("filter pushdown withholds upstream filters under unknownPolicy=include so uncertain candidates survive", async () => {
+  const seenFilters = [];
+  const engine = setup({
+    a: (q) => {
+      seenFilters.push(q.filters);
+      const rows = [
+        job("a", "known-remote", { remoteEligible: true }),
+        job("a", "unknown-remote", { remoteEligible: null }),
+      ];
+      // Simulate upstream API dropping unknown-remote when remote=true is pushed down.
+      return page(
+        q.filters.remote === true
+          ? rows.filter((r) => r.remoteEligible === true)
+          : rows,
+      );
+    },
+  });
+
+  const inclusive = await run(
+    engine,
+    ["a"],
+    {},
+    { remote: true, unknownPolicy: "include" },
+  );
+  assert.deepEqual(seenFilters[0], {});
+  assert.equal(inclusive.opportunities.length, 2);
+  assert.equal(
+    inclusive.opportunities.find(
+      (o) => o.job.sources[0].postingId === "unknown-remote",
+    ).matchStatus,
+    "uncertain",
+  );
+
+  const strict = await run(
+    engine,
+    ["a"],
+    {},
+    { remote: true, unknownPolicy: "strict" },
+  );
+  assert.deepEqual(seenFilters[1], { remote: true });
+  assert.equal(strict.opportunities.length, 1);
+});
+
+test("default ranking produces explainable non-zero relevance ordering and stays numerically stable for extreme weights", async () => {
+  const time = manualClock();
+  const exactTitle = job("a", "exact", {
+    title: "Frontend Engineer",
+    excerpt: "TypeScript and React UI architecture",
+    publishedAt: "2026-06-01T00:00:00Z",
+    applicationUrl: "https://acme.org/jobs/exact",
+  });
+  const weakMatch = job("a", "weak", {
+    title: "Platform Operations Specialist",
+    excerpt: "General infrastructure support",
+    publishedAt: "2026-05-05T00:00:00Z",
+    applicationUrl: null,
+  });
+  const undatedExact = job("a", "undated", {
+    title: "Frontend Engineer",
+    excerpt: "TypeScript and React UI architecture",
+    publishedAt: null,
+    applicationUrl: "https://acme.org/jobs/undated",
+  });
+  const engine = setup(
+    { a: () => page([weakMatch, undatedExact, exactTitle]) },
+    time,
+  );
+  const res = await engine.search(
+    { query: "Frontend Engineer" },
+    { providers: ["a"] },
+  );
+  assert.equal(res.opportunities[0].job.sources[0].postingId, "exact");
+  assert.equal(res.opportunities[1].job.sources[0].postingId, "undated");
+  assert.equal(res.opportunities[2].job.sources[0].postingId, "weak");
+  assert.ok(res.opportunities[0].score > res.opportunities[1].score);
+  assert.ok(res.opportunities[1].score > res.opportunities[2].score);
+  assert.ok(res.opportunities[2].score > 0);
+  assert.ok(
+    res.opportunities[0].contributions.some(
+      (c) => c.criterion === "queryRelevance",
+    ),
+  );
+  // Missing publishedAt gets a neutral score (0.5), not 0.
+  assert.equal(
+    res.opportunities[1].contributions.find((c) => c.criterion === "recency")
+      .score,
+    0.5,
+  );
+
+  // Large bounded weights must stay numerically stable without Infinity/NaN.
+  const extreme = await engine.search(
+    {
+      query: "Frontend Engineer",
+      preferences: {
+        preferQueryRelevance: true,
+        preferEvidenceQuality: true,
+        weights: { queryRelevance: 1_000_000, evidenceQuality: 1_000_000 },
+      },
+    },
+    { providers: ["a"] },
+  );
+  for (const entry of extreme.opportunities) {
+    assert.ok(Number.isFinite(entry.score));
+    assert.ok(entry.score >= 0 && entry.score <= 1);
+  }
+});
+
+test("candidate retrieval limits decouple maxResults from providerPageSize, cap memory, and preserve multi-provider fairness", async () => {
+  const seenLimits = [];
+  const makePaginated = (id, count) => (_, ctx) => {
+    seenLimits.push([id, ctx.limit]);
+    const start = ctx.cursor === null ? 0 : Number(ctx.cursor);
+    const batch = [];
+    for (let i = start; i < Math.min(count, start + ctx.limit); i++) {
+      batch.push(job(id, `${id}-${i}`, { title: `Frontend Engineer ${i}` }));
+    }
+    const next =
+      start + batch.length < count ? String(start + batch.length) : null;
+    return page(batch, next);
+  };
+
+  // Requesting 5 final results should NOT restrict provider page size to 5.
+  const engine1 = setup({ a: makePaginated("a", 30) });
+  const r1 = await run(engine1, ["a"], { maxResults: 5, requestBudget: 2 });
+  assert.equal(seenLimits[0][1], 25);
+  assert.equal(r1.opportunities.length, 5);
+  assert.equal(r1.metadata.counts.valid, 30);
+
+  // maxCandidates caps in-memory accumulation and shares fairly across providers.
+  const engine2 = setup({
+    a: makePaginated("a", 50),
+    b: makePaginated("b", 50),
+  });
+  const r2 = await run(engine2, ["a", "b"], {
+    maxResults: 5,
+    maxCandidates: 10,
+    providerPageSize: 4,
+    requestBudget: 5,
+  });
+  assert.equal(r2.metadata.counts.valid, 10);
+  assert.equal(r2.opportunities.length, 5);
+  // Each provider gets fair share (5 of 10) and stops cleanly with candidate-limit.
+  assert.deepEqual(
+    r2.metadata.providers.map((p) => [p.provider, p.valid, p.stopReason]),
+    [
+      ["a", 5, "candidate-limit"],
+      ["b", 5, "candidate-limit"],
+    ],
+  );
+});
+
+test("field-specific merging unions skills, prefers richer excerpts, orders updatedAt chronologically, reconciles precision, and preserves confirmed-vs-inferred conflicts", async () => {
+  const sharedUrl = "https://boards.greenhouse.io/acme/jobs/777";
+  const a = job("a", "a-1", {
+    title: "Staff Engineer",
+    company: "Acme, Inc.",
+    excerpt: "Short snippet",
+    requiredSkills: ["TypeScript"],
+    locations: ["London"],
+    updatedAt: "2026-05-01T10:00:00Z",
+    publishedAt: "2026-04-28T00:00:00Z",
+    remoteEligible: true,
+    salary: { min: 150000, max: null, currency: "USD", period: "year" },
+    fieldStates: {
+      company: "confirmed",
+      requiredSkills: "confirmed",
+      locations: "confirmed",
+      updatedAt: "confirmed",
+      publishedAt: "confirmed",
+      remoteEligible: "confirmed",
+      salary: "confirmed",
+    },
+    sources: [
+      {
+        provider: "a",
+        postingId: "a-1",
+        url: sharedUrl,
+        retrievedAt: "2026-06-01T00:00:00Z",
+        evidence: [
+          { field: "publishedAt", excerpt: "2026-04-28", status: "confirmed" },
+        ],
+      },
+    ],
+  });
+  const b = job("b", "b-1", {
+    title: "Staff Engineer",
+    company: "Acme",
+    excerpt:
+      "Detailed staff engineering role leading distributed TypeScript and Rust systems across Europe.",
+    requiredSkills: ["typescript", "Rust", "React"],
+    locations: ["London, UK"],
+    updatedAt: "2026-05-05T15:30:00Z",
+    publishedAt: "2026-04-28T14:20:00Z",
+    remoteEligible: false,
+    salary: { min: 150000, max: 190000, currency: "USD", period: "year" },
+    fieldStates: {
+      company: "confirmed",
+      requiredSkills: "inferred",
+      locations: "confirmed",
+      updatedAt: "confirmed",
+      publishedAt: "confirmed",
+      remoteEligible: "inferred",
+      salary: "confirmed",
+    },
+    sources: [
+      {
+        provider: "b",
+        postingId: "b-1",
+        url: "https://job-boards.greenhouse.io/acme/jobs/777?gh_src=feed",
+        retrievedAt: "2026-06-01T00:00:00Z",
+        evidence: [],
+      },
+    ],
+  });
+
+  const engine = setup({ a: () => page([a]), b: () => page([b]) });
+  const res = await run(engine, ["b", "a"]);
+  assert.equal(res.metadata.counts.unique, 1);
+  const merged = res.opportunities[0].job;
+  assert.deepEqual(merged.requiredSkills, ["TypeScript", "Rust", "React"]);
+  assert.match(merged.excerpt, /distributed TypeScript and Rust/);
+  assert.equal(merged.updatedAt, "2026-05-05T15:30:00Z");
+  assert.equal(merged.fieldStates.updatedAt, "confirmed");
+  assert.equal(merged.publishedAt, "2026-04-28T14:20:00Z");
+  assert.equal(merged.fieldStates.publishedAt, "confirmed");
+  assert.deepEqual(merged.locations, ["London, UK"]);
+  assert.equal(merged.fieldStates.locations, "confirmed");
+  assert.deepEqual(merged.salary, {
+    min: 150000,
+    max: 190000,
+    currency: "USD",
+    period: "year",
+  });
+  // Confirmed true vs inferred false retains confirmed value, downgrades state to inferred,
+  // and preserves contradictory evidence.
+  assert.equal(merged.remoteEligible, true);
+  assert.equal(merged.fieldStates.remoteEligible, "inferred");
+  assert.ok(
+    merged.sources.some((s) =>
+      s.evidence.some(
+        (e) => e.field === "remoteEligible" && e.status === "conflicting",
+      ),
+    ),
+  );
+
+  // Genuine confirmed location conflict (London vs Berlin on same postingId) marks conflicting.
+  const c1 = job("a", "same-id", { locations: ["London"] });
+  const c2 = job("a", "same-id", { locations: ["Berlin"] });
+  const conflictRes = await run(setup({ a: () => page([c1, c2]) }), ["a"]);
+  assert.equal(conflictRes.opportunities[0].job.locations, null);
+  assert.equal(
+    conflictRes.opportunities[0].job.fieldStates.locations,
+    "conflicting",
+  );
+});
+
+test("temporal interval filtering handles 24h/48h boundaries, date-only overlap, relative dates, timezone offsets, and never substitutes updatedAt", async () => {
+  // Reference time: 2026-06-02T12:00:00Z
+  const time = {
+    ...manualClock(),
+    now: () => Date.parse("2026-06-02T12:00:00Z"),
+  };
+  const exactWithin24h = job("a", "exact-tz", {
+    // 2026-06-01T14:00:00-04:00 === 2026-06-01T18:00:00Z (18h ago)
+    publishedAt: "2026-06-01T14:00:00-04:00",
+  });
+  const dateOnlyBoundary48h = job("a", "date-only-overlap", {
+    // Date-only 2026-05-31 covers [2026-05-31T00:00:00Z .. 2026-05-31T23:59:59.999Z],
+    // which overlaps 48h cutoff (2026-05-31T12:00:00Z) without proving inclusion!
+    publishedAt: "2026-05-31T00:00:00Z",
+    publishedWindow: {
+      precision: "date-only",
+      earliest: "2026-05-31T00:00:00Z",
+      latest: "2026-05-31T23:59:59.999Z",
+      originalText: "2026-05-31",
+    },
+  });
+  const relativeWithin24h = job("a", "relative-14h", {
+    publishedAt: null,
+    sources: [
+      {
+        provider: "a",
+        postingId: "relative-14h",
+        url: "https://example.org/jobs/relative-14h",
+        retrievedAt: "2026-06-02T12:00:00Z",
+        evidence: [
+          {
+            field: "relative_posted_at",
+            excerpt: "14 hours ago",
+            status: "inferred",
+          },
+        ],
+      },
+    ],
+  });
+  const updatedOnlyNoPublished = job("a", "updated-only", {
+    publishedAt: null,
+    updatedAt: "2026-06-02T11:00:00Z",
+  });
+  const conflictingPublished = job("a", "conflicting-date", {
+    publishedAt: null,
+    fieldStates: { publishedAt: "conflicting" },
+  });
+
+  const engine = setup(
+    {
+      a: () =>
+        page([
+          exactWithin24h,
+          dateOnlyBoundary48h,
+          relativeWithin24h,
+          updatedOnlyNoPublished,
+          conflictingPublished,
+        ]),
+    },
+    time,
+  );
+
+  // Strict --since 48h (publishedFrom = 2026-05-31T12:00:00Z):
+  // exact-tz (confirmed) and relative-14h (inferred-match) pass;
+  // date-only-overlap (boundary uncertain), updated-only (unknown), conflicting-date fail.
+  const strict48h = await run(
+    engine,
+    ["a"],
+    {},
+    { publishedFrom: "2026-05-31T12:00:00Z", unknownPolicy: "strict" },
+  );
+  assert.deepEqual(
+    strict48h.opportunities.map((o) => [
+      o.job.sources[0].postingId,
+      o.matchStatus,
+    ]),
+    [
+      ["exact-tz", "confirmed"],
+      ["relative-14h", "uncertain"],
+    ],
+  );
+
+  // Confirmed-only --since 48h accepts ONLY exact-tz!
+  const confirmed48h = await run(
+    engine,
+    ["a"],
+    {},
+    { publishedFrom: "2026-05-31T12:00:00Z", unknownPolicy: "confirmed-only" },
+  );
+  assert.deepEqual(
+    confirmed48h.opportunities.map((o) => o.job.sources[0].postingId),
+    ["exact-tz"],
+  );
+
+  // Include --since 48h retains date-only-overlap, updated-only, and conflicting-date as uncertain!
+  const inclusive48h = await run(
+    engine,
+    ["a"],
+    {},
+    { publishedFrom: "2026-05-31T12:00:00Z", unknownPolicy: "include" },
+  );
+  assert.equal(inclusive48h.opportunities.length, 5);
+  const overlapEntry = inclusive48h.opportunities.find(
+    (o) => o.job.sources[0].postingId === "date-only-overlap",
+  );
+  assert.equal(overlapEntry.matchStatus, "uncertain");
+  assert.deepEqual(overlapEntry.uncertainFields, ["publishedAt"]);
+});
+
+test("keyword filtering uses technical boundaries and internal searchable content without false positives", async () => {
+  const { attachSearchableContent } = await import("@workspace/core");
+  const realGo = job("a", "go-role", {
+    title: "Backend Engineer",
+    excerpt: "Short summary only.",
+    requiredSkills: null,
+  });
+  attachSearchableContent(
+    realGo,
+    "Short summary only. " + "x ".repeat(1200) + "Core stack: Golang and C++.",
+  );
+  const falseGo = job("a", "google-role", {
+    title: "Google Cloud Operations",
+    excerpt: "Going forward we use JavaScript and CSS.",
+    requiredSkills: null,
+  });
+
+  const engine = setup({ a: () => page([realGo, falseGo]) });
+  const res = await run(
+    engine,
+    ["a"],
+    {},
+    { includeKeywords: ["Go", "C++"], excludeKeywords: ["Java"] },
+  );
+  assert.deepEqual(
+    res.opportunities.map((o) => o.job.sources[0].postingId),
+    ["go-role"],
+  );
+  // Raw internal searchable text must never leak into serialized JSON output.
+  assert.ok(!JSON.stringify(res).includes("Core stack: Golang"));
+});
+
+test("execution status distinguishes skipped providers, missing credentials (unauthorized), and complete zero-match searches", async () => {
+  const engine = setup({
+    a: () => page([job("a", "1")]),
+    b: () => page([job("b", "2")]),
+    c: () =>
+      page([], null, [
+        {
+          provider: "c",
+          code: "unauthorized",
+          message: "missing key",
+          retryable: false,
+        },
+      ]),
+  });
+
+  // With totalRequestBudget=1 and concurrency=1, provider b is skipped before execution (attempts=0 -> status="skipped").
+  const budgetSkipped = await run(engine, ["a", "b"], {
+    concurrency: 1,
+    totalRequestBudget: 1,
+  });
+  assert.equal(budgetSkipped.metadata.status, "partial");
+  assert.equal(budgetSkipped.metadata.providers[0].status, "complete");
+  assert.equal(budgetSkipped.metadata.providers[1].status, "skipped");
+  assert.equal(budgetSkipped.metadata.providers[1].attempts, 0);
+  assert.equal(budgetSkipped.metadata.providers[1].stopReason, "budget");
+
+  // Missing credentials report stopReason="unauthorized".
+  const unauth = await run(engine, ["c"]);
+  assert.equal(unauth.metadata.status, "failed");
+  assert.equal(unauth.metadata.providers[0].stopReason, "unauthorized");
+
+  // Complete search with zero matching opportunities returns status="complete".
+  const zeroMatch = await run(
+    engine,
+    ["a"],
+    {},
+    { includeKeywords: ["NonExistentKeywordXYZ"] },
+  );
+  assert.equal(zeroMatch.metadata.status, "complete");
+  assert.equal(zeroMatch.opportunities.length, 0);
 });

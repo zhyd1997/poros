@@ -5,6 +5,7 @@ import {
   type SearchProvider,
 } from "./provider.js";
 import {
+  EXECUTION_LIMITS,
   searchRequestSchema,
   executionPolicySchema,
   providerId,
@@ -24,6 +25,7 @@ import {
 } from "./result.js";
 import { diagnostic, emptyUsage, pageSchema, totalUsage } from "./page.js";
 import { processJobs } from "./processing.js";
+import { transferSearchableContent } from "./keywords.js";
 
 import {
   distinctExpansions,
@@ -130,6 +132,29 @@ interface Runtime {
   policy: ExecutionPolicy;
   deadlineController: AbortController;
   totalDispatched: number;
+  totalCandidates: number;
+  providerPageSize: number;
+  maxCandidates: number;
+  maxCandidatesPerProvider: number;
+}
+
+function resolveCandidatePolicy(
+  policy: ExecutionPolicy,
+  providerCount: number,
+) {
+  const providerPageSize =
+    policy.providerPageSize ?? Math.min(100, Math.max(policy.maxResults, 25));
+  const maxCandidates =
+    policy.maxCandidates ?? Math.max(policy.maxResults * 4, 100);
+  const fairShare =
+    providerCount > 1
+      ? Math.max(1, Math.ceil(maxCandidates / providerCount))
+      : maxCandidates;
+  const maxCandidatesPerProvider = Math.min(
+    maxCandidates,
+    policy.maxCandidatesPerProvider ?? fairShare,
+  );
+  return { providerPageSize, maxCandidates, maxCandidatesPerProvider };
 }
 
 async function collect(
@@ -157,21 +182,45 @@ async function collect(
   const hasGlobalBudget = () =>
     policy.totalRequestBudget === undefined ||
     runtime.totalDispatched < policy.totalRequestBudget;
+  const hasCandidateRoom = () =>
+    rows.length < runtime.maxCandidatesPerProvider &&
+    runtime.totalCandidates < runtime.maxCandidates;
   try {
     while (attempts < budget && hasGlobalBudget()) {
+      if (!hasCandidateRoom()) {
+        stop = "candidate-limit";
+        break;
+      }
       const issues: SearchError[] = [];
       let next: string | null = null;
       let budgetBlocked = false;
+      let candidateLimitBlocked = false;
+      let truncatedByCandidateLimit = false;
 
       const previous = rows.length;
       await run(async () => {
         if (time.monotonic() >= runtime.deadline)
           runtime.deadlineController.abort();
         signal.throwIfAborted();
+        if (!hasCandidateRoom()) {
+          candidateLimitBlocked = true;
+          return;
+        }
         if (!hasGlobalBudget()) {
           budgetBlocked = true;
           return;
         }
+        const remainingProvider =
+          runtime.maxCandidatesPerProvider - rows.length;
+        const remainingGlobal = runtime.maxCandidates - runtime.totalCandidates;
+        const pageLimit = Math.max(
+          1,
+          Math.min(
+            runtime.providerPageSize,
+            remainingProvider,
+            remainingGlobal,
+          ),
+        );
         runtime.totalDispatched++;
         const timeout = new AbortController();
         const clear = time.schedule(() => timeout.abort(), policy.timeoutMs);
@@ -185,7 +234,7 @@ async function collect(
             dispatched = true;
             return provider.searchPage(queries[queryIndex]!, {
               cursor,
-              limit: policy.maxResults,
+              limit: pageLimit,
               signal: attemptSignal,
             });
           }, attemptSignal);
@@ -206,9 +255,17 @@ async function collect(
             if (
               parsed.success &&
               parsed.data.sources.some((s) => s.provider === provider.id)
-            )
+            ) {
+              if (!hasCandidateRoom()) {
+                truncatedByCandidateLimit = true;
+                break;
+              }
+              if (item && typeof item === "object") {
+                transferSearchableContent(item, parsed.data);
+              }
               rows.push(parsed.data);
-            else if (!issues.length)
+              runtime.totalCandidates++;
+            } else if (!issues.length)
               issues.push(diagnostic(provider.id, "invalid-response"));
           }
           for (const issue of page.data.errors)
@@ -236,6 +293,10 @@ async function collect(
           clear();
         }
       }, signal);
+      if (candidateLimitBlocked) {
+        stop = "candidate-limit";
+        break;
+      }
       if (budgetBlocked) {
         stop = "budget";
         break;
@@ -285,7 +346,9 @@ async function collect(
           )
         ) {
           errors.push(...issues);
-          stop = "error";
+          stop = issues.some((issue) => issue.code === "unauthorized")
+            ? "unauthorized"
+            : "error";
           break;
         }
       } else {
@@ -302,15 +365,27 @@ async function collect(
         stop = "error";
         break;
       }
+      if (truncatedByCandidateLimit) {
+        stop = "candidate-limit";
+        break;
+      }
       if (next === null) {
         queryIndex++;
         if (queryIndex === queries.length) {
           stop = "exhausted";
           break;
         }
+        if (!hasCandidateRoom()) {
+          stop = "candidate-limit";
+          break;
+        }
         cursor = null;
         seen.clear();
         continue;
+      }
+      if (!hasCandidateRoom()) {
+        stop = "candidate-limit";
+        break;
       }
       if (!provider.capabilities.pagination || seen.has(next)) {
         errors.push(diagnostic(provider.id, "invalid-response"));
@@ -329,14 +404,17 @@ async function collect(
   }
   const metrics = totalUsage(usage);
   metrics.retries += retries;
-  const execution: ProviderExecution = {
-    provider: provider.id,
-    status:
-      stop === "exhausted" && !errors.length
-        ? "complete"
+  const status: ProviderExecution["status"] =
+    stop === "exhausted" && !errors.length
+      ? "complete"
+      : attempts === 0
+        ? "skipped"
         : successfulPages
           ? "partial"
-          : "failed",
+          : "failed";
+  const execution: ProviderExecution = {
+    provider: provider.id,
+    status,
     attempts,
     latencyMs: Math.max(0, time.monotonic() - start),
     retrieved,
@@ -431,7 +509,11 @@ export class SearchEngine {
     const llm = llmSelectionSchema.optional().parse(options.llm);
     if (llm && !this.expanders.has(llm.provider))
       throw new TypeError("Unknown query expander");
-    const ids = z.array(providerId).min(1).parse(options.providers);
+    const ids = z
+      .array(providerId)
+      .min(1)
+      .max(EXECUTION_LIMITS.maxProviders)
+      .parse(options.providers);
     const providers = [...new Set(ids)].sort().map((id) => {
       const provider = this.registry.get(id);
       return {
@@ -464,6 +546,10 @@ export class SearchEngine {
     const signal = options.signal
       ? AbortSignal.any([options.signal, deadline.signal])
       : deadline.signal;
+    const candidatePolicy = resolveCandidatePolicy(
+      plan.policy,
+      plan.providers.length,
+    );
     const runtime: Runtime = {
       policy: plan.policy,
       time: this.time,
@@ -472,6 +558,8 @@ export class SearchEngine {
       deadlineController: deadline,
       run: limiter(plan.policy.concurrency),
       totalDispatched: 0,
+      totalCandidates: 0,
+      ...candidatePolicy,
     };
     const clear = this.time.schedule(
       () => deadline.abort(),
@@ -516,9 +604,11 @@ export class SearchEngine {
           executionId: crypto.randomUUID(),
           status: providers.every((p) => p.status === "complete")
             ? "complete"
-            : providers.every((p) => p.status === "failed")
-              ? "failed"
-              : "partial",
+            : providers.some(
+                  (p) => p.status === "complete" || p.status === "partial",
+                )
+              ? "partial"
+              : "failed",
           providers,
           counts: {
             retrieved: providers.reduce((sum, p) => sum + p.retrieved, 0),

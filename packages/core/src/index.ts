@@ -1,7 +1,10 @@
 export {
   employmentType,
+  enforceExecutionPolicyBounds,
+  EXECUTION_LIMITS,
   executionPolicySchema,
   filterSchema,
+  HOSTED_EXECUTION_BOUNDS,
   rankingCriterionSchema,
   rankingWeightsSchema,
   searchRequestSchema,
@@ -10,6 +13,7 @@ export {
 } from "./request.js";
 export type {
   ExecutionPolicy,
+  ExecutionPolicyBounds,
   RankingCriterion,
   SearchFilters,
   SearchPlan,
@@ -30,3 +34,32 @@ export {
   type LlmSelection,
   type QueryExpander,
 } from "./expansion.js";
+export {
+  analyzeSourceCorroboration,
+  canonicalPostingUrl,
+  type SourceCorroboration,
+} from "./processing.js";
+export {
+  createDateOnlyPublicationWindow,
+  createExactPublicationWindow,
+  deriveRelativeTemporalWindow,
+  evaluatePublicationWindow,
+  publicationWindowSchema,
+  temporalPrecisionSchema,
+  type PublicationWindow,
+  type TemporalEvaluation,
+  type TemporalPrecision,
+} from "./temporal.js";
+export {
+  evaluateGeoOutcome,
+  geoEligibilitySchema,
+  normalizeCountryCode,
+  normalizeRegionCode,
+  type GeoEligibility,
+  type GeoMatchOutcome,
+} from "./geography.js";
+export {
+  attachSearchableContent,
+  getSearchableContent,
+  matchesKeyword,
+} from "./keywords.js";

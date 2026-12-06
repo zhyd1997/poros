@@ -2,6 +2,8 @@ import type { LlmSelection } from "./expansion.js";
 import { z } from "zod";
 
 export const text = z.string().trim().min(1);
+export const queryText = text.max(512);
+export const filterTerm = text.max(128);
 export const timestamp = z.iso.datetime({ offset: true });
 export const providerId = z.string().regex(/^[a-z][a-z0-9-]*$/);
 export const employmentType = z.enum([
@@ -12,17 +14,21 @@ export const employmentType = z.enum([
   "contract-to-hire",
   "paid-open-source",
 ]);
-const terms = z.array(text).min(1);
-export const unknownPolicySchema = z.enum(["strict", "include"]);
+const terms = z.array(filterTerm).min(1).max(25);
+export const unknownPolicySchema = z.enum([
+  "strict",
+  "confirmed-only",
+  "include",
+]);
 export type UnknownPolicy = z.infer<typeof unknownPolicySchema>;
 export const filterSchema = z
   .strictObject({
     locations: terms.optional(),
     geoRestrictions: terms.optional(),
-    employmentTypes: z.array(employmentType).min(1).optional(),
+    employmentTypes: z.array(employmentType).min(1).max(6).optional(),
     remote: z.boolean().optional(),
     visaSponsorship: z.boolean().optional(),
-    language: text.optional(),
+    language: text.max(32).optional(),
     includeKeywords: terms.optional(),
     excludeKeywords: terms.optional(),
     publishedFrom: timestamp.optional(),
@@ -43,6 +49,7 @@ export type UpstreamFilterKey = z.infer<typeof upstreamFilterKeySchema>;
 
 export const rankingCriterionSchema = z.enum([
   "queryRelevance",
+  "titleRelevance",
   "skills",
   "employmentTypes",
   "locations",
@@ -55,26 +62,27 @@ export const rankingCriterionSchema = z.enum([
   "recency",
   "evidenceQuality",
   "sourceReliability",
+  "eligibilityCertainty",
 ]);
 export type RankingCriterion = z.infer<typeof rankingCriterionSchema>;
 export const rankingWeightsSchema = z.partialRecord(
   rankingCriterionSchema,
-  z.number().finite().positive(),
+  z.number().finite().positive().max(1_000_000),
 );
 export const searchRequestSchema = z.strictObject({
-  query: text,
+  query: queryText,
   filters: filterSchema.optional(),
   preferences: z
     .strictObject({
       skills: terms.optional(),
-      employmentTypes: z.array(employmentType).min(1).optional(),
+      employmentTypes: z.array(employmentType).min(1).max(6).optional(),
       locations: terms.optional(),
       geoRestrictions: terms.optional(),
       remote: z.boolean().optional(),
       visaSponsorship: z.boolean().optional(),
       timezones: terms.optional(),
       workingHourOverlap: terms.optional(),
-      seniority: text.optional(),
+      seniority: filterTerm.optional(),
       preferRecent: z.boolean().optional(),
       preferQueryRelevance: z.boolean().optional(),
       preferEvidenceQuality: z.boolean().optional(),
@@ -83,17 +91,156 @@ export const searchRequestSchema = z.strictObject({
     })
     .optional(),
 });
+
+export const EXECUTION_LIMITS = {
+  maxProviders: 32,
+  maxConcurrency: 32,
+  maxResults: 500,
+  maxCandidates: 5000,
+  maxPageSize: 250,
+  maxCandidatesPerProvider: 2500,
+  maxRequestBudget: 50,
+  maxTotalRequestBudget: 200,
+  maxRetries: 5,
+  maxTimeoutMs: 120_000,
+  maxDeadlineMs: 300_000,
+} as const;
+
 export const executionPolicySchema = z.strictObject({
-  concurrency: z.int().positive().default(3),
-  maxResults: z.int().positive().default(25),
-  timeoutMs: z.int().positive().max(2_147_483_647).default(8000),
-  deadlineMs: z.int().positive().max(2_147_483_647).default(30000),
-  retries: z.int().nonnegative().default(1),
+  concurrency: z
+    .int()
+    .positive()
+    .max(EXECUTION_LIMITS.maxConcurrency)
+    .default(3),
+  maxResults: z.int().positive().max(EXECUTION_LIMITS.maxResults).default(25),
+  maxCandidates: z
+    .int()
+    .positive()
+    .max(EXECUTION_LIMITS.maxCandidates)
+    .optional(),
+  providerPageSize: z
+    .int()
+    .positive()
+    .max(EXECUTION_LIMITS.maxPageSize)
+    .optional(),
+  maxCandidatesPerProvider: z
+    .int()
+    .positive()
+    .max(EXECUTION_LIMITS.maxCandidatesPerProvider)
+    .optional(),
+  timeoutMs: z
+    .int()
+    .positive()
+    .max(EXECUTION_LIMITS.maxTimeoutMs)
+    .default(8000),
+  deadlineMs: z
+    .int()
+    .positive()
+    .max(EXECUTION_LIMITS.maxDeadlineMs)
+    .default(30000),
+  retries: z.int().nonnegative().max(EXECUTION_LIMITS.maxRetries).default(1),
   retryJitterRatio: z.number().min(0).max(1).default(0),
-  requestBudget: z.int().positive().default(3),
-  totalRequestBudget: z.int().positive().optional(),
-  providerBudgets: z.record(providerId, z.int().positive()).default({}),
+  requestBudget: z
+    .int()
+    .positive()
+    .max(EXECUTION_LIMITS.maxRequestBudget)
+    .default(3),
+  totalRequestBudget: z
+    .int()
+    .positive()
+    .max(EXECUTION_LIMITS.maxTotalRequestBudget)
+    .optional(),
+  providerBudgets: z
+    .record(
+      providerId,
+      z.int().positive().max(EXECUTION_LIMITS.maxRequestBudget),
+    )
+    .default({}),
 });
+
+export interface ExecutionPolicyBounds {
+  maxConcurrency?: number;
+  maxResults?: number;
+  maxCandidates?: number;
+  maxProviderPageSize?: number;
+  maxRequestBudget?: number;
+  maxTotalRequestBudget?: number;
+  maxRetries?: number;
+  maxTimeoutMs?: number;
+  maxDeadlineMs?: number;
+}
+
+/**
+ * Stricter default policy envelope recommended for future multi-tenant
+ * Trusted Gateway deployments (distinct from local CLI limits).
+ */
+export const HOSTED_EXECUTION_BOUNDS: Readonly<
+  Required<ExecutionPolicyBounds>
+> = {
+  maxConcurrency: 6,
+  maxResults: 100,
+  maxCandidates: 500,
+  maxProviderPageSize: 50,
+  maxRequestBudget: 5,
+  maxTotalRequestBudget: 25,
+  maxRetries: 2,
+  maxTimeoutMs: 10_000,
+  maxDeadlineMs: 30_000,
+};
+
+/**
+ * Clamp a validated ExecutionPolicy against host-enforced upper bounds so
+ * untrusted callers cannot exceed hosted resource ceilings.
+ */
+export function enforceExecutionPolicyBounds(
+  policy: ExecutionPolicy,
+  bounds: ExecutionPolicyBounds,
+): ExecutionPolicy {
+  const clamp = (value: number, limit?: number) =>
+    limit === undefined ? value : Math.min(value, limit);
+  const clampedBudgets: Record<string, number> = {};
+  for (const [id, budget] of Object.entries(policy.providerBudgets)) {
+    clampedBudgets[id] = clamp(budget, bounds.maxRequestBudget);
+  }
+  const maxTotal = bounds.maxTotalRequestBudget;
+  return {
+    ...policy,
+    concurrency: clamp(policy.concurrency, bounds.maxConcurrency),
+    maxResults: clamp(policy.maxResults, bounds.maxResults),
+    ...(policy.maxCandidates !== undefined
+      ? { maxCandidates: clamp(policy.maxCandidates, bounds.maxCandidates) }
+      : bounds.maxCandidates !== undefined
+        ? { maxCandidates: bounds.maxCandidates }
+        : {}),
+    ...(policy.providerPageSize !== undefined
+      ? {
+          providerPageSize: clamp(
+            policy.providerPageSize,
+            bounds.maxProviderPageSize,
+          ),
+        }
+      : {}),
+    ...(policy.maxCandidatesPerProvider !== undefined
+      ? {
+          maxCandidatesPerProvider: clamp(
+            policy.maxCandidatesPerProvider,
+            bounds.maxCandidates,
+          ),
+        }
+      : {}),
+    timeoutMs: clamp(policy.timeoutMs, bounds.maxTimeoutMs),
+    deadlineMs: clamp(policy.deadlineMs, bounds.maxDeadlineMs),
+    retries: clamp(policy.retries, bounds.maxRetries),
+    requestBudget: clamp(policy.requestBudget, bounds.maxRequestBudget),
+    ...(policy.totalRequestBudget !== undefined
+      ? { totalRequestBudget: clamp(policy.totalRequestBudget, maxTotal) }
+      : maxTotal !== undefined
+        ? { totalRequestBudget: maxTotal }
+        : {}),
+    providerBudgets: clampedBudgets,
+  };
+}
+
 export type ExecutionPolicy = z.infer<typeof executionPolicySchema>;
 export type SearchRequest = z.infer<typeof searchRequestSchema>;
 export type SearchFilters = z.infer<typeof filterSchema>;

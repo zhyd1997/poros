@@ -12,12 +12,15 @@ export const help = `Usage: poros <command> [options]
   --format human|json  Select output format (default: human)
   --providers IDS      Select comma-separated provider IDs for this search
   --since DURATION     Require a posting date within Nm, Nh, or Nd
-  --remote             Require confirmed remote eligibility
+  --remote             Require remote eligibility
   --location VALUE     Filter by location (comma-separated)
   --employment-type T  Filter by employment type (comma-separated)
-  --visa-sponsorship   Require confirmed visa sponsorship
-  --include-unknown    Include uncertain candidates with unknown eligibility
-  --limit N            Return at most N opportunities
+  --visa-sponsorship   Require visa sponsorship
+  --include-unknown    Include uncertain candidates with unknown/inferred eligibility
+  --confirmed-only     Require confirmed matches only (exclude inferred and unknown)
+  --limit N            Return at most N final opportunities
+  --max-candidates N   Retrieve at most N candidates across providers before ranking
+  --page-size N        Request up to N candidates per upstream provider page
   --version, -v        Print the Poros CLI version
   --help, -h           Show command help
 
@@ -34,7 +37,10 @@ export function parse(argv: string[]) {
     "employment-type": { type: "string" },
     "visa-sponsorship": { type: "boolean" },
     "include-unknown": { type: "boolean" },
+    "confirmed-only": { type: "boolean" },
     limit: { type: "string" },
+    "max-candidates": { type: "string" },
+    "page-size": { type: "string" },
     version: { type: "boolean", short: "v" },
     help: { type: "boolean", short: "h" },
   } as const;
@@ -68,7 +74,10 @@ export function parse(argv: string[]) {
     values["employment-type"] !== undefined ||
     values["visa-sponsorship"] ||
     values["include-unknown"] ||
-    values.limit !== undefined
+    values["confirmed-only"] ||
+    values.limit !== undefined ||
+    values["max-candidates"] !== undefined ||
+    values["page-size"] !== undefined
   )
     throw new InputError("Search options require the search command.");
   if (!rest.length && first === "providers" && second === "list")
