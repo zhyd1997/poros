@@ -29,6 +29,7 @@ poros search --config ./search.json --format json
 ### Search flags
 
 - `--config FILE`: Load JSON configuration (defaults to `./poros.json` if present).
+- `--execution-mode direct|gateway`: Select execution mode (overrides `POROS_EXECUTION_MODE`; defaults to `direct`).
 - `--format human|json`: Output format (default `human`; JSON writes one versioned document to stdout).
 - `--providers IDS`: Comma-separated provider IDs overriding file enablement for this run.
 - `--since DURATION`: Require `publishedAt` within `Nm`, `Nh`, or `Nd` of invocation time.
@@ -42,9 +43,21 @@ poros search --config ./search.json --format json
 - `--max-candidates N`: Override `execution.maxCandidates` (bounded candidate pool across providers before final ranking).
 - `--page-size N`: Override `execution.providerPageSize` (per-page limit requested from each provider).
 
+## Execution modes (Direct vs. Gateway)
+
+Poros CLI supports two explicit execution modes with precedence `--execution-mode` > `POROS_EXECUTION_MODE` > `direct`:
+
+- **`direct` (default)**: Instantiates providers locally and resolves upstream provider API keys from local environment variables.
+- **`gateway`**: Routes provider operations through a trusted Poros Gateway (`apps/gateway`). Requires **no** upstream provider API keys in the CLI environment:
+  - `POROS_EXECUTION_MODE=gateway`
+  - `POROS_GATEWAY_URL=https://gateway.example.com` (HTTPS required for all non-local hosts; loopback HTTP requires explicit `POROS_GATEWAY_ALLOW_INSECURE_LOCAL=true`)
+  - `POROS_GATEWAY_TOKEN=<token>` (never stored in `poros.json`, never printed in logs or stdout)
+
+Gateway mode **never** silently falls back to direct execution. Missing or invalid Gateway configuration exits with code `2`; unreachable or rejecting Gateways surface normalized provider failures (exit code `3` or `4`). See [Gateway Operations](gateway/operations.md) and [Gateway API](gateway/api.md).
+
 ## Configuration
 
-Flags take precedence over file values, which take precedence over engine defaults. Credentials NEVER belong in `poros.json`; supply them through the runtime environment.
+Flags take precedence over environment/file values, which take precedence over engine defaults. Credentials NEVER belong in `poros.json`; supply them through the runtime environment.
 
 ```json
 {

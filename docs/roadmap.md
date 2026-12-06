@@ -30,14 +30,14 @@
 - **Process-local budgets**: Concurrency, deadlines, and per-provider/total request budgets apply to one search execution inside a single Node.js process.
 - **Blocked provider**: HiringCafe remains disabled until a supported programmatic API and written commercial redistribution rights exist.
 
-## Phase 2 — Trusted Gateway (Planned)
+## Phase 2 — Completed (`v0.2.0` — Trusted Provider Gateway)
 
-1. Expose an authenticated search API accepting validated `SearchRequest` input while keeping provider selection, upstream origins, runtime credential resolution, and execution budgets strictly server-side.
-2. Reuse `@workspace/core`, `@workspace/providers`, and `@workspace/llm` directly inside the Gateway without changing adapter contracts.
-3. Add cross-caller rate limiting, shared quotas, audit logging, and tenant isolation before enabling hosted traffic. Verify provider terms, attribution, and retention obligations (e.g. Headcount Labs ODbL/DbCL, employer copyright) for the hosted display model.
-4. Test the security boundary across concurrent callers with exhausted budgets, cancelled requests, and sentinel credentials to guarantee zero cross-tenant or credential leakage.
+- **Shared Gateway contracts & client (`@workspace/gateway-contracts`, `@workspace/gateway-client`)**: Runtime-agnostic Zod v4 request/response/error schemas, single-source-of-truth OpenAPI 3.1.0 generator (`z.toJSONSchema`), shared secret redaction, `ProviderExecutor` direct/gateway abstraction in `@workspace/core`, strict HTTPS / opt-in loopback validation, `redirect: "manual"` credential isolation, and bounded `searchableContents` parity across the wire boundary.
+- **Cloudflare Workers Gateway (`apps/gateway`)**: Hono versioned API (`/health`, `/v1/capabilities`, `/v1/providers/:providerId/execute`, `/v1/openapi.json`), Web Crypto `SHA-256` + `timingSafeEqual` multi-principal Bearer auth with revocation/expiry, principal provider/operation authorization, Cloudflare Secrets Store per-request credential resolution, Cloudflare Workers Rate Limiting edge burst protection, SQLite-backed `QuotaCoordinator` Durable Object with atomic `transactionSync` daily quotas and 7-day retention pruning, opt-in bounded LLM allowlist support, structured JSON observability logs without secret/query leaks, and offline `@cloudflare/vitest-plugin` + CLI-to-local-Worker E2E parity tests.
+- **CLI Gateway execution (`poros-cli`)**: `--execution-mode direct|gateway` and `POROS_EXECUTION_MODE` / `POROS_GATEWAY_URL` / `POROS_GATEWAY_TOKEN` support with zero silent fallback and equivalent normalized `SearchResult` parity. See [Gateway Architecture](gateway/architecture.md), [Gateway API](gateway/api.md), and [Gateway Operations](gateway/operations.md).
+- **Pending operator-controlled validation**: Provisioning production Cloudflare Secrets Store entries, live deployment (`wrangler deploy --env production`), and live paid upstream API verification.
 
 ## Phase 3+ — Ecosystem & Product Surfaces (Planned)
 
-- MCP server and external agent clients targeting the trusted Gateway.
-- Optional database-backed search history, saved profiles, web search UI, and hosted quotas/billing.
+- External agent runtime compatibility (`v0.3`): MCP server and external agent clients targeting the trusted Gateway.
+- Short-lived credentials / OIDC workload identity, sharded quota coordinators for high volume, optional database-backed search history, saved profiles, and web search UI.
