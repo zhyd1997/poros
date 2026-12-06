@@ -34,6 +34,15 @@
     "@workspace/llm#test": {
       "dependsOn": ["build"]
     },
+    "@workspace/gateway-contracts#test": {
+      "dependsOn": ["build"]
+    },
+    "@workspace/gateway-client#test": {
+      "dependsOn": ["build"]
+    },
+    "@workspace/gateway#test": {
+      "dependsOn": ["^build"]
+    },
     "poros-cli#test": {
       "dependsOn": ["build"]
     }

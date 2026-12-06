@@ -1,0 +1,254 @@
+import {
+  HOSTED_EXECUTION_BOUNDS,
+  filterSchema,
+  jobOpportunitySchema,
+  upstreamFilterKeySchema,
+} from "@workspace/core";
+import { z } from "zod";
+
+export const GATEWAY_API_VERSION = "v1" as const;
+
+export const GATEWAY_LIMITS = {
+  maxRequestBodyBytes: 64 * 1024,
+  maxResponseBodyBytes: 2 * 1024 * 1024,
+  maxPageSize: HOSTED_EXECUTION_BOUNDS.maxProviderPageSize,
+  maxTimeoutMs: HOSTED_EXECUTION_BOUNDS.maxTimeoutMs,
+  maxSearchableContentChars: 32_768,
+  maxGreenhouseBoards: 10,
+} as const;
+
+export const FORBIDDEN_CLIENT_OPTION_KEYS = new Set([
+  "apikey",
+  "api_key",
+  "token",
+  "secret",
+  "secretname",
+  "secret_name",
+  "credential",
+  "credentials",
+  "credentialenvvar",
+  "credential_env_var",
+  "credentialbinding",
+  "credential_binding",
+  "credentialname",
+  "credential_name",
+  "baseurl",
+  "base_url",
+  "url",
+  "endpoint",
+  "host",
+  "origin",
+  "headers",
+  "authorization",
+]);
+
+export const gatewayProviderIdSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]*$/)
+  .max(64);
+
+export const gatewayOperationSchema = z.enum(["search", "expand"]);
+export type GatewayOperation = z.infer<typeof gatewayOperationSchema>;
+
+export const gatewayProviderCategorySchema = z.enum([
+  "job-search",
+  "web-search",
+  "ats",
+  "fixture",
+  "llm",
+]);
+export type GatewayProviderCategory = z.infer<
+  typeof gatewayProviderCategorySchema
+>;
+
+export const healthResponseSchema = z.strictObject({
+  status: z.literal("ok"),
+  apiVersion: z.literal(GATEWAY_API_VERSION),
+});
+export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
+export const providerCapabilitiesSummarySchema = z.strictObject({
+  pagination: z.boolean(),
+  filters: z.array(upstreamFilterKeySchema),
+  inclusiveSafeFilters: z.array(upstreamFilterKeySchema).optional(),
+});
+
+export const gatewayProviderCapabilitySchema = z.strictObject({
+  id: gatewayProviderIdSchema,
+  category: gatewayProviderCategorySchema,
+  operations: z.array(gatewayOperationSchema).min(1),
+  capabilities: providerCapabilitiesSummarySchema.optional(),
+  available: z.boolean(),
+  unavailableReason: z.string().trim().min(1).max(200).optional(),
+  requiresConfig: z.boolean().default(false),
+  fixture: z.boolean().default(false),
+  quotaUnits: z.partialRecord(gatewayOperationSchema, z.int().positive()),
+  allowedModels: z.array(z.string().trim().min(1).max(128)).optional(),
+});
+export type GatewayProviderCapability = z.infer<
+  typeof gatewayProviderCapabilitySchema
+>;
+
+export const capabilitiesResponseSchema = z.strictObject({
+  apiVersion: z.literal(GATEWAY_API_VERSION),
+  principalId: z.string().trim().min(1).max(128),
+  providers: z.array(gatewayProviderCapabilitySchema),
+  limits: z.strictObject({
+    maxRequestBodyBytes: z.int().positive(),
+    maxResponseBodyBytes: z.int().positive(),
+    maxPageSize: z.int().positive(),
+    maxTimeoutMs: z.int().positive(),
+  }),
+});
+export type CapabilitiesResponse = z.infer<typeof capabilitiesResponseSchema>;
+
+const searchQueryPayloadSchema = z.strictObject({
+  text: z.string().trim().min(1).max(512),
+  filters: filterSchema.default({}),
+});
+
+const executionUnitPayloadSchema = z.strictObject({
+  id: z.string().trim().min(1).max(128),
+  group: z.string().trim().min(1).max(64).optional(),
+});
+
+const safeClientOptionsSchema = z
+  .record(z.string().min(1).max(64), z.unknown())
+  .refine(
+    (record) =>
+      Object.keys(record).every(
+        (key) => !FORBIDDEN_CLIENT_OPTION_KEYS.has(key.toLowerCase()),
+      ),
+    "Options must not specify upstream endpoints, headers, or credentials",
+  );
+
+export const searchExecuteInputSchema = z.strictObject({
+  query: searchQueryPayloadSchema,
+  cursor: z.string().trim().min(1).max(1024).nullable().default(null),
+  limit: z.int().positive().max(GATEWAY_LIMITS.maxPageSize).default(25),
+  unit: executionUnitPayloadSchema.optional(),
+  options: safeClientOptionsSchema.optional(),
+});
+export type SearchExecuteInput = z.infer<typeof searchExecuteInputSchema>;
+
+export const expandExecuteInputSchema = z.strictObject({
+  query: z.string().trim().min(1).max(512),
+  model: z.string().trim().min(1).max(128),
+});
+export type ExpandExecuteInput = z.infer<typeof expandExecuteInputSchema>;
+
+export const searchExecuteRequestSchema = z.strictObject({
+  operation: z.literal("search"),
+  input: searchExecuteInputSchema,
+});
+export type SearchExecuteRequest = z.infer<typeof searchExecuteRequestSchema>;
+
+export const expandExecuteRequestSchema = z.strictObject({
+  operation: z.literal("expand"),
+  input: expandExecuteInputSchema,
+});
+export type ExpandExecuteRequest = z.infer<typeof expandExecuteRequestSchema>;
+
+export const gatewayExecuteRequestSchema = z.discriminatedUnion("operation", [
+  searchExecuteRequestSchema,
+  expandExecuteRequestSchema,
+]);
+export type GatewayExecuteRequest = z.infer<typeof gatewayExecuteRequestSchema>;
+
+const nonNegativeInt = z.int().nonnegative();
+const costSchema = z.strictObject({
+  amount: z.number().nonnegative(),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+});
+const estimatedCostSchema = costSchema.extend({
+  basis: z.string().trim().min(1).max(128),
+});
+
+export const gatewayUsageMetricsSchema = z.strictObject({
+  requests: nonNegativeInt,
+  retries: nonNegativeInt,
+  modelInvocations: nonNegativeInt,
+  inputTokens: nonNegativeInt.nullable(),
+  outputTokens: nonNegativeInt.nullable(),
+  reportedCost: costSchema.nullable(),
+  estimatedCost: estimatedCostSchema.nullable(),
+});
+
+export const gatewaySearchErrorSchema = z.strictObject({
+  stage: z.literal("query-expansion").optional(),
+  provider: gatewayProviderIdSchema.nullable(),
+  scope: z.string().trim().min(1).max(64).optional(),
+  code: z.enum([
+    "invalid-response",
+    "unauthorized",
+    "rate-limited",
+    "timeout",
+    "cancelled",
+    "unavailable",
+    "invalid-request",
+  ]),
+  message: z.string().trim().min(1).max(256),
+  retryable: z.boolean(),
+  retryAfterMs: nonNegativeInt.optional(),
+});
+
+export const gatewaySearchDataSchema = z.strictObject({
+  opportunities: z.array(jobOpportunitySchema).max(GATEWAY_LIMITS.maxPageSize),
+  nextCursor: z.string().trim().min(1).max(1024).nullable(),
+  errors: z.array(gatewaySearchErrorSchema),
+  usage: gatewayUsageMetricsSchema,
+  searchableContents: z
+    .record(
+      z.string().regex(/^\d+$/),
+      z.string().max(GATEWAY_LIMITS.maxSearchableContentChars),
+    )
+    .optional(),
+});
+export type GatewaySearchData = z.infer<typeof gatewaySearchDataSchema>;
+
+export const gatewayExpandDataSchema = z.strictObject({
+  queries: z.array(z.string().trim().min(1).max(512)).max(2),
+  usage: z
+    .strictObject({
+      inputTokens: nonNegativeInt.nullable().optional(),
+      outputTokens: nonNegativeInt.nullable().optional(),
+      reportedCost: costSchema.nullable().optional(),
+      estimatedCost: estimatedCostSchema.nullable().optional(),
+    })
+    .optional(),
+});
+export type GatewayExpandData = z.infer<typeof gatewayExpandDataSchema>;
+
+export const gatewayExecuteMetadataSchema = z.strictObject({
+  durationMs: nonNegativeInt,
+  quotaUnits: nonNegativeInt,
+});
+export type GatewayExecuteMetadata = z.infer<
+  typeof gatewayExecuteMetadataSchema
+>;
+
+export const searchExecuteResponseSchema = z.strictObject({
+  requestId: z.string().trim().min(1).max(128),
+  provider: gatewayProviderIdSchema,
+  operation: z.literal("search"),
+  data: gatewaySearchDataSchema,
+  metadata: gatewayExecuteMetadataSchema,
+});
+export type SearchExecuteResponse = z.infer<typeof searchExecuteResponseSchema>;
+
+export const expandExecuteResponseSchema = z.strictObject({
+  requestId: z.string().trim().min(1).max(128),
+  provider: gatewayProviderIdSchema,
+  operation: z.literal("expand"),
+  data: gatewayExpandDataSchema,
+  metadata: gatewayExecuteMetadataSchema,
+});
+export type ExpandExecuteResponse = z.infer<typeof expandExecuteResponseSchema>;
+
+export const gatewayExecuteResponseSchema = z.discriminatedUnion("operation", [
+  searchExecuteResponseSchema,
+  expandExecuteResponseSchema,
+]);
+export type GatewayExecuteResponse = z.infer<
+  typeof gatewayExecuteResponseSchema
+>;
