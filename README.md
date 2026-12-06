@@ -1,6 +1,6 @@
 # Poros
 
-Poros (πόρος, “a way forward”) is an extensible, agent-agnostic, multi-provider job search engine for Node.js (`v0.1.0`). Run it from the terminal or embed `@workspace/core` in another application. Results preserve source provenance, distinguish confirmed facts from inferred or unknown metadata, and report per-provider execution status and usage. Local searches require no database, web server, or LLM key.
+Poros (πόρος, “a way forward”) is an extensible, agent-agnostic, multi-provider job search engine for Node.js (`v0.1.3`). Run it from the terminal or embed `@workspace/core` in another application. Results preserve source provenance, distinguish confirmed facts from inferred or unknown metadata, and report per-provider execution status and usage. Local searches require no database, web server, or LLM key.
 
 ## First search
 
