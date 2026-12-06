@@ -1,0 +1,46 @@
+{
+  "name": "velokit",
+  "version": "0.7.1",
+  "private": true,
+  "keywords": [
+    "nextjs",
+    "prisma",
+    "shadcn/ui",
+    "supabase",
+    "tailwind css",
+    "turbo"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "zhyd1997",
+    "email": "zhyd007@gmail.com",
+    "url": "https://github.com/zhyd1997"
+  },
+  "scripts": {
+    "build": "turbo build",
+    "dev": "turbo dev",
+    "lint": "turbo lint",
+    "format": "oxfmt",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "@workspace/typescript-config": "workspace:*",
+    "husky": "^9.1.7",
+    "lint-staged": "^16.2.6",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "turbo": "2.11.13",
+    "typescript": "^7.0.2"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.26.0",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": ">=22.21.1"
+  },
+  "packageManager": "pnpm@12.26.0"
+}

@@ -1,0 +1,30 @@
+name: Check Lockfile Integrity
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  verify-lockfile:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - uses: pnpm/setup@v3
+        name: Install pnpm
+        with:
+          install: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22.21.1
+          cache: "pnpm"
+
+      - name: Check for peer dependency warnings
+        run: |
+          pnpm install --frozen-lockfile --strict-peer-dependencies
+          pnpm add -D oxlint -w
