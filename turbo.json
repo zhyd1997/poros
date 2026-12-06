@@ -5,7 +5,7 @@
     "build": {
       "dependsOn": ["^build", "^db:generate"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": [".next/**", "!.next/cache/**"]
+      "outputs": [".next/**", "!.next/cache/**", "dist/**"]
     },
     "lint": {
       "dependsOn": ["^lint"]
@@ -20,6 +20,22 @@
     },
     "db:generate": {
       "cache": false
+    },
+    "typecheck": {
+      "dependsOn": ["^build", "^db:generate"]
+    },
+    "test": {},
+    "@workspace/core#test": {
+      "dependsOn": ["build"]
+    },
+    "@workspace/providers#test": {
+      "dependsOn": ["build"]
+    },
+    "@workspace/llm#test": {
+      "dependsOn": ["build"]
+    },
+    "poros-cli#test": {
+      "dependsOn": ["build"]
     }
   }
 }

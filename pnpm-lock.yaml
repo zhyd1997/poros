@@ -207,6 +207,31 @@ importers:
         specifier: ^7.0.2
         version: 7.0.2
 
+  apps/cli:
+    dependencies:
+      '@workspace/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@workspace/llm':
+        specifier: workspace:*
+        version: link:../../packages/llm
+      '@workspace/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
+      zod:
+        specifier: ^4.1.12
+        version: 4.1.12
+    devDependencies:
+      '@types/node':
+        specifier: ^22.19.0
+        version: 22.19.0
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../../packages/typescript-config
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
   apps/web:
     dependencies:
       '@supabase/ssr':
@@ -256,6 +281,19 @@ importers:
         specifier: ^7.0.2
         version: 7.0.2
 
+  packages/core:
+    dependencies:
+      zod:
+        specifier: ^4.1.12
+        version: 4.1.12
+    devDependencies:
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
   packages/db:
     dependencies:
       '@prisma/adapter-pg':
@@ -280,6 +318,35 @@ importers:
       tsx:
         specifier: ^4.20.5
         version: 4.23.1
+
+  packages/llm:
+    dependencies:
+      '@workspace/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  packages/providers:
+    dependencies:
+      '@workspace/core':
+        specifier: workspace:*
+        version: link:../core
+      zod:
+        specifier: ^4.1.12
+        version: 4.1.12
+    devDependencies:
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
 
   packages/typescript-config: {}
 

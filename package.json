@@ -1,14 +1,12 @@
 {
-  "name": "velokit",
+  "name": "poros",
   "version": "0.7.1",
   "private": true,
   "keywords": [
-    "nextjs",
-    "prisma",
-    "shadcn/ui",
-    "supabase",
-    "tailwind css",
-    "turbo"
+    "cli",
+    "job-search",
+    "turborepo",
+    "typescript"
   ],
   "license": "MIT",
   "author": {
@@ -21,7 +19,10 @@
     "dev": "turbo dev",
     "lint": "turbo lint",
     "format": "oxfmt",
-    "prepare": "husky"
+    "prepare": "husky",
+    "test": "turbo test",
+    "typecheck": "turbo typecheck",
+    "poros": "node apps/cli/bin/poros"
   },
   "devDependencies": {
     "@workspace/typescript-config": "workspace:*",

@@ -1,0 +1,14 @@
+{
+  "results": [
+    {
+      "id": "page-id",
+      "title": "Frontend Engineer",
+      "url": "https://job-boards.greenhouse.io/example/jobs/42?utm_source=search",
+      "publishedDate": "2026-04-01T00:00:00Z",
+      "highlights": ["Build interfaces in TypeScript."]
+    },
+    { "title": "All jobs", "url": "https://jobs.lever.co/example" },
+    { "title": "Job search tips", "url": "https://example.org/blog/job-search" }
+  ],
+  "costDollars": { "total": 0.005 }
+}
