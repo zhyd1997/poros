@@ -1,5 +1,13 @@
 import type { QueryExpander } from "@workspace/core";
 
+export {
+  createOpenAICompatibleQueryExpander,
+  environmentLlmCredentialResolver,
+  type LlmCredentialResolver,
+  type OpenAICompatibleConfig,
+  type OpenAICompatibleDependencies,
+} from "./openai-compatible.js";
+
 /** Model IDs select deterministic fixture queries. The mock makes no upstream calls. */
 export function createMockQueryExpander(
   models: Readonly<Record<string, readonly string[]>>,

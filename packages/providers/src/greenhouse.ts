@@ -1,12 +1,15 @@
 import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
 import { z } from "zod";
+import { enrichOpportunityFromText } from "./extract.js";
 import {
   cleanText,
   fail,
   newPage,
   opportunity,
+  plainText,
   publicUrl,
   requestJson,
+  setFieldState,
   type HttpDependencies,
 } from "./http.js";
 
@@ -18,28 +21,15 @@ const row = z.object({
   id: z.int().positive(),
   internal_job_id: z.int().positive().nullable(),
   title: z.string(),
+  company_name: z.string().nullish(),
   absolute_url: z.string(),
   location: z.object({ name: z.string() }).nullish(),
   language: z.string().nullish(),
   content: z.string().nullish(),
+  first_published: z.iso.datetime({ offset: true }).nullish(),
   updated_at: z.iso.datetime({ offset: true }).nullish(),
 });
 
-function plainText(html: string) {
-  const entities: Record<string, string> = {
-    amp: "&",
-    lt: "<",
-    gt: ">",
-    quot: '"',
-    apos: "'",
-    nbsp: " ",
-  };
-  const decode = (value: string) =>
-    value.replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/gi, (_, name: string) =>
-      name === "#39" ? "'" : entities[name.toLowerCase()]!,
-    );
-  return cleanText(decode(decode(html)).replace(/<[^<>]*>/g, " "));
-}
 export const greenhouseCapabilities: ProviderCapabilities = {
   pagination: true,
   filters: [],
@@ -107,18 +97,53 @@ export function createGreenhouseProvider(
         const location = cleanText(data.location?.name ?? "");
         const text = [title, content, location].join(" ").toLowerCase();
         if (!terms.every((term) => text.includes(term))) continue;
+        const evidence = data.updated_at
+          ? [
+              {
+                field: "updated_at",
+                excerpt: data.updated_at,
+                status: "confirmed" as const,
+              },
+            ]
+          : [];
         const job = opportunity(title, {
           provider: "greenhouse",
           postingId: board + ":" + data.id,
           url: url.href,
           retrievedAt,
-          evidence: data.updated_at
-            ? [{ field: "updated_at", excerpt: data.updated_at }]
-            : [],
+          evidence,
         });
         job.excerpt = content.slice(0, 2000) || null;
-        job.locations = location ? [location] : null;
-        job.language = cleanText(data.language ?? "") || null;
+        if (data.company_name && cleanText(data.company_name)) {
+          job.company = cleanText(data.company_name);
+          setFieldState(job, "company", "confirmed");
+        }
+        if (location) {
+          job.locations = [location];
+          setFieldState(job, "locations", "confirmed");
+        }
+        if (data.language && cleanText(data.language)) {
+          job.language = cleanText(data.language);
+          setFieldState(job, "language", "confirmed");
+        }
+        if (data.first_published) {
+          job.publishedAt = data.first_published;
+          setFieldState(job, "publishedAt", "confirmed");
+          job.sources[0]!.evidence.push({
+            field: "publishedAt",
+            excerpt: data.first_published,
+            status: "confirmed",
+          });
+        }
+        if (data.updated_at) {
+          job.updatedAt = data.updated_at;
+          setFieldState(job, "updatedAt", "confirmed");
+        }
+        enrichOpportunityFromText(job, {
+          title,
+          text: content,
+          locationText: location,
+        });
         matches.push({ id: data.id, job });
       }
       matches.sort((a, b) => a.id - b.id);

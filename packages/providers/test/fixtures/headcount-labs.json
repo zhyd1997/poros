@@ -1,0 +1,44 @@
+{
+  "data": [
+    {
+      "job_id": "hcl-job-1",
+      "title": { "state": "known", "value": "Platform Engineer" },
+      "employer_name": { "state": "known", "value": "Example Cloud" },
+      "description": {
+        "state": "known",
+        "value": "Work from anywhere worldwide. Paid open-source core tooling in Rust."
+      },
+      "work_arrangement": { "state": "derived", "value": "remote" },
+      "locations": [
+        {
+          "state": "known",
+          "value": { "city": "Berlin", "region": "DE-BE", "country": "DE" }
+        }
+      ],
+      "posted_at": { "state": "known", "value": "2026-04-27T09:00:00Z" },
+      "job_first_seen_at": "2026-04-27T10:00:00Z",
+      "job_updated_at": "2026-04-29T09:00:00Z",
+      "postings": [
+        {
+          "posting_id": "p-1",
+          "source": "ashby",
+          "source_posting_id": "11111111-1111-1111-1111-111111111111",
+          "posting_url": {
+            "state": "known",
+            "value": "https://jobs.ashbyhq.com/examplecloud/11111111-1111-1111-1111-111111111111"
+          },
+          "application_url": {
+            "state": "known",
+            "value": "https://jobs.ashbyhq.com/examplecloud/11111111-1111-1111-1111-111111111111/application"
+          },
+          "employment_type": { "state": "known", "value": "contract" },
+          "pay_min": 80,
+          "pay_max": 120,
+          "pay_currency": "EUR",
+          "pay_interval": "hour"
+        }
+      ]
+    }
+  ],
+  "next_cursor": "hcl_cursor_2"
+}

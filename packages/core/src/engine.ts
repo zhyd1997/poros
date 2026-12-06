@@ -44,6 +44,7 @@ export interface SearchClock {
   now(): number;
   monotonic(): number;
   schedule(callback: () => void, ms: number): () => void;
+  random?(): number;
 }
 const clock: SearchClock = {
   now: () => Date.now(),
@@ -52,6 +53,7 @@ const clock: SearchClock = {
     const timer = setTimeout(callback, ms);
     return () => clearTimeout(timer);
   },
+  random: () => Math.random(),
 };
 function untilAbort<T>(
   operation: () => Promise<T>,
@@ -88,10 +90,28 @@ function delay(ms: number, signal: AbortSignal, time: SearchClock) {
 function limiter(limit: number) {
   let active = 0;
   const waiting: (() => void)[] = [];
-  return async function run<T>(task: () => Promise<T>): Promise<T> {
-    if (active >= limit)
-      await new Promise<void>((resolve) => waiting.push(resolve));
-    else active++;
+  return async function run<T>(
+    task: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    if (active >= limit) {
+      await new Promise<void>((resolve, reject) => {
+        const entry = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          const idx = waiting.indexOf(entry);
+          if (idx !== -1) waiting.splice(idx, 1);
+          reject(signal?.reason);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        waiting.push(entry);
+      });
+    } else {
+      active++;
+    }
     try {
       return await task();
     } finally {
@@ -109,6 +129,7 @@ interface Runtime {
   run: Run;
   policy: ExecutionPolicy;
   deadlineController: AbortController;
+  totalDispatched: number;
 }
 
 async function collect(
@@ -133,37 +154,51 @@ async function collect(
     retrieved = 0,
     successfulPages = 0;
   let stop: ProviderExecution["stopReason"] = "budget";
+  const hasGlobalBudget = () =>
+    policy.totalRequestBudget === undefined ||
+    runtime.totalDispatched < policy.totalRequestBudget;
   try {
-    while (attempts < budget) {
+    while (attempts < budget && hasGlobalBudget()) {
       const issues: SearchError[] = [];
       let next: string | null = null;
+      let budgetBlocked = false;
 
       const previous = rows.length;
       await run(async () => {
         if (time.monotonic() >= runtime.deadline)
           runtime.deadlineController.abort();
         signal.throwIfAborted();
+        if (!hasGlobalBudget()) {
+          budgetBlocked = true;
+          return;
+        }
+        runtime.totalDispatched++;
         const timeout = new AbortController();
         const clear = time.schedule(() => timeout.abort(), policy.timeoutMs);
         const attemptSignal = AbortSignal.any([signal, timeout.signal]);
         attempts++;
         if (pageRetries) retries++;
+        let dispatched = false;
+        let recordedUsage = false;
         try {
-          const response = await untilAbort(
-            () =>
-              provider.searchPage(queries[queryIndex]!, {
-                cursor,
-                limit: policy.maxResults,
-                signal: attemptSignal,
-              }),
-            attemptSignal,
-          );
+          const response = await untilAbort(() => {
+            dispatched = true;
+            return provider.searchPage(queries[queryIndex]!, {
+              cursor,
+              limit: policy.maxResults,
+              signal: attemptSignal,
+            });
+          }, attemptSignal);
           const page = pageSchema.safeParse(response);
           if (!page.success) {
+            // An upstream call already ran; count the dispatched request with unknown cost.
+            usage.push({ ...emptyUsage(), requests: 1 });
+            recordedUsage = true;
             issues.push(diagnostic(provider.id, "invalid-response"));
             return;
           }
           usage.push(page.data.usage);
+          recordedUsage = true;
           retrieved += page.data.opportunities.length;
           next = page.data.nextCursor;
           for (const item of page.data.opportunities) {
@@ -186,6 +221,9 @@ async function collect(
               ),
             );
         } catch {
+          // Account for an upstream request dispatched before timeout, abort, or exception.
+          if (dispatched && !recordedUsage)
+            usage.push({ ...emptyUsage(), requests: 1 });
           signal.throwIfAborted();
           issues.push(
             diagnostic(
@@ -197,17 +235,35 @@ async function collect(
         } finally {
           clear();
         }
-      });
+      }, signal);
+      if (budgetBlocked) {
+        stop = "budget";
+        break;
+      }
       if (issues.length && previous === rows.length) {
         const retryable = issues.every(
           (issue) =>
             issue.retryable &&
             ["rate-limited", "unavailable", "timeout"].includes(issue.code),
         );
-        if (retryable && pageRetries < policy.retries && attempts < budget) {
+        if (
+          retryable &&
+          pageRetries < policy.retries &&
+          attempts < budget &&
+          hasGlobalBudget()
+        ) {
+          const base = 100 * 2 ** Math.min(pageRetries, 8);
+          const jitter =
+            policy.retryJitterRatio > 0
+              ? Math.floor(
+                  base *
+                    policy.retryJitterRatio *
+                    (time.random?.() ?? Math.random()),
+                )
+              : 0;
           const wait = issues.reduce(
             (ms, issue) => Math.max(ms, issue.retryAfterMs ?? 0),
-            100 * 2 ** Math.min(pageRetries, 8),
+            base + jitter,
           );
           if (time.monotonic() + wait >= runtime.deadline) {
             errors.push(...issues);
@@ -415,6 +471,7 @@ export class SearchEngine {
       signal,
       deadlineController: deadline,
       run: limiter(plan.policy.concurrency),
+      totalDispatched: 0,
     };
     const clear = this.time.schedule(
       () => deadline.abort(),

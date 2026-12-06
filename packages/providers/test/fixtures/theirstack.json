@@ -1,0 +1,27 @@
+{
+  "metadata": {
+    "total_results": 20,
+    "truncated_results": 0
+  },
+  "data": [
+    {
+      "id": 99001,
+      "job_title": "Staff Backend Engineer",
+      "company": "Vector Synthetic",
+      "description": "Remote - APAC. Build distributed services in Go and PostgreSQL.",
+      "location": "Singapore",
+      "country": "Singapore",
+      "remote": true,
+      "employment_statuses": ["full_time"],
+      "seniority": "staff",
+      "technology_slugs": ["go", "postgresql"],
+      "min_salary": 140000,
+      "max_salary": 180000,
+      "salary_currency": "USD",
+      "salary_period": "year",
+      "date_posted": "2026-04-26",
+      "discovered_at": "2026-04-27T00:00:00Z",
+      "final_url": "https://boards.greenhouse.io/vector/jobs/99001"
+    }
+  ]
+}

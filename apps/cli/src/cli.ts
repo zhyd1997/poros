@@ -1,14 +1,29 @@
+import { readFileSync } from "node:fs";
 import {
   SearchEngine,
+  employmentType,
   searchRequestSchema,
+  type SearchFilters,
   type SearchResult,
 } from "@workspace/core";
 import { help, parse, sinceDate } from "./args.js";
 import { assemble, InputError, loadConfig, selection } from "./config.js";
 
+const cliVersion = (() => {
+  try {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { version?: string };
+    return pkg.version ?? "0.1.0";
+  } catch {
+    return "0.1.0";
+  }
+})();
+
 function terminal(text: string) {
   return text.replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
+
 function searchText(result: SearchResult) {
   const lines = [
     result.metadata.status +
@@ -18,19 +33,34 @@ function searchText(result: SearchResult) {
   ];
   if (result.metadata.providers.some((p) => p.provider === "mock"))
     lines.push("Mock fixture provider selected.");
-  for (const { job, score } of result.opportunities) {
+  for (const { job, score, matchStatus } of result.opportunities) {
     const sources = [...new Set(job.sources.map((s) => s.provider))].join(", ");
+    const tags: string[] = [];
+    if (job.remoteEligible === true) tags.push("remote");
+    if (job.geoRestrictions?.length)
+      tags.push("geo: " + job.geoRestrictions.join(", "));
+    if (matchStatus === "uncertain") tags.push("uncertain");
     lines.push(
       terminal(
         [job.title, job.company, ...(job.locations ?? [])]
           .filter(Boolean)
           .join(" · "),
       ),
-      "  " + sources + " · score " + score.toFixed(2),
+      "  " + [sources, "score " + score.toFixed(2), ...tags].join(" · "),
       "  " + terminal(job.applicationUrl ?? job.sources[0]!.url),
     );
   }
   return lines.join("\n");
+}
+
+function splitCsv(raw: string, flag: string): string[] {
+  const values = raw
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  if (!values.length)
+    throw new InputError(`${flag} requires at least one value.`);
+  return values;
 }
 
 async function main(argv: string[]) {
@@ -51,6 +81,10 @@ async function main(argv: string[]) {
       emit({ schemaVersion: 1, help }, help);
       return 0;
     }
+    if (command === "version") {
+      emit({ schemaVersion: 1, version: cliVersion }, "poros " + cliVersion);
+      return 0;
+    }
     const config = await loadConfig(values.config, command === "validate");
     const { registry, catalog, expanders } = assemble(config);
     if (command === "list") {
@@ -59,7 +93,7 @@ async function main(argv: string[]) {
         catalog
           .map(
             (p) =>
-              `${p.id}${p.fixture ? " (fixture)" : ""} · ${p.enabled ? "enabled" : "disabled"} · credentials ${p.credentials} · ${p.ready ? "ready" : "setup needed"} · pagination ${p.capabilities.pagination ? "yes" : "no"} · filters ${p.capabilities.filters.join(", ") || "none"}`,
+              `${p.id}${p.fixture ? " (fixture)" : ""} [${p.category}] · ${p.enabled ? "enabled" : "disabled"} · credentials ${p.credentials} · ${p.ready ? "ready" : "setup needed"} · pagination ${p.capabilities.pagination ? "yes" : "no"} · filters ${p.capabilities.filters.join(", ") || "none"}`,
           )
           .join("\n"),
       );
@@ -70,13 +104,29 @@ async function main(argv: string[]) {
       return 0;
     }
     const providers = selection(values.providers, catalog);
-    if (
-      providers.includes("exa") &&
-      !catalog.find((p) => p.id === "exa")?.ready
-    )
-      console.error("Exa requires EXA_API_KEY in the runtime environment.");
-    const filters = { ...config.request?.filters };
+    for (const id of providers) {
+      const entry = catalog.find((p) => p.id === id);
+      if (entry && entry.credentials === "missing")
+        console.error(
+          entry.setupHint ??
+            `${id} requires credentials in the runtime environment.`,
+        );
+    }
+    const filters: SearchFilters = { ...config.request?.filters };
     if (values.remote) filters.remote = true;
+    if (values["visa-sponsorship"]) filters.visaSponsorship = true;
+    if (values["include-unknown"]) filters.unknownPolicy = "include";
+    if (values.location !== undefined)
+      filters.locations = splitCsv(values.location, "--location");
+    if (values["employment-type"] !== undefined) {
+      const types = splitCsv(values["employment-type"], "--employment-type");
+      const parsedTypes = employmentType.array().safeParse(types);
+      if (!parsedTypes.success)
+        throw new InputError(
+          "Invalid --employment-type. Use full-time, part-time, contract, freelance, contract-to-hire, or paid-open-source.",
+        );
+      filters.employmentTypes = parsedTypes.data;
+    }
     if (values.since !== undefined)
       filters.publishedFrom = sinceDate(values.since, Date.now());
     const request = searchRequestSchema.safeParse({

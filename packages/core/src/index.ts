@@ -1,10 +1,22 @@
-export { executionPolicySchema, searchRequestSchema } from "./request.js";
+export {
+  employmentType,
+  executionPolicySchema,
+  filterSchema,
+  rankingCriterionSchema,
+  rankingWeightsSchema,
+  searchRequestSchema,
+  unknownPolicySchema,
+  upstreamFilterKeySchema,
+} from "./request.js";
 export type {
   ExecutionPolicy,
+  RankingCriterion,
   SearchFilters,
   SearchPlan,
   SearchQuery,
   SearchRequest,
+  UnknownPolicy,
+  UpstreamFilterKey,
 } from "./request.js";
 export * from "./result.js";
 export * from "./provider.js";

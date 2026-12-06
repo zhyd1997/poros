@@ -40,18 +40,37 @@ const demo = {
   providers: { mock: { enabled: true } },
   request: { query: "Engineer" },
 };
-test("help and offline provider discovery run from an unrelated directory", (t) => {
+test("help, version, and offline provider discovery run from an unrelated directory", (t) => {
   const dir = workspace(t);
   assert.match(run(dir, ["--help"]).stdout, /providers list/);
-  const { body } = json(dir, ["providers", "list"], 0, { EXA_API_KEY: secret });
+  assert.match(run(dir, ["--version"]).stdout, /^poros \d+\.\d+\.\d+/);
+  assert.match(run(dir, ["version"]).stdout, /^poros \d+\.\d+\.\d+/);
+  assert.match(json(dir, ["version"]).body.version, /^\d+\.\d+\.\d+/);
+  const { body } = json(dir, ["providers", "list"], 0, {
+    EXA_API_KEY: secret,
+    SERPAPI_KEY: secret,
+  });
+  const byId = new Map(body.providers.map((p) => [p.id, p]));
   assert.deepEqual(
     body.providers.map((p) => p.id),
-    ["exa", "greenhouse", "mock"],
+    [
+      "exa",
+      "firecrawl",
+      "greenhouse",
+      "headcount-labs",
+      "jobo",
+      "jobpostings",
+      "jobspipe",
+      "mock",
+      "serpapi",
+      "theirstack",
+    ],
   );
-  assert.equal(body.providers[0].credentials, "present");
-  assert.equal(body.providers[1].ready, false);
+  assert.equal(byId.get("exa").credentials, "present");
+  assert.equal(byId.get("serpapi").credentials, "present");
+  assert.equal(byId.get("greenhouse").ready, false);
   assert.ok(body.providers.every((p) => !p.enabled));
-  assert.equal(body.providers[2].fixture, true);
+  assert.equal(byId.get("mock").fixture, true);
 });
 test("empty setup gives guidance and explicit mock output identifies fixtures", (t) => {
   const dir = workspace(t);
@@ -92,18 +111,38 @@ test("explicit file wins over cwd config; flags override request, provider selec
     true,
   );
 });
-test("filters use the engine's explicit unknown semantics", (t) => {
+test("filters use the engine's explicit unknown semantics and support --include-unknown", (t) => {
   const dir = workspace(t, demo);
   for (const args of [
     ["React frontend engineer", "--since", "48h"],
     ["Next.js developer", "--remote"],
     ["Frontend", "--remote"],
     ["Engineer", "--since", "1d"],
+    ["Frontend", "--visa-sponsorship"],
+    ["Frontend", "--employment-type", "contract"],
+    ["Frontend", "--location", "London"],
   ]) {
     const result = json(dir, ["search", ...args]);
     assert.equal(result.body.metadata.status, "complete");
     assert.equal(result.body.opportunities.length, 0);
   }
+  const inclusive = json(dir, [
+    "search",
+    "Frontend",
+    "--remote",
+    "--include-unknown",
+  ]);
+  assert.equal(inclusive.body.metadata.status, "complete");
+  assert.equal(inclusive.body.opportunities.length, 2);
+  assert.equal(inclusive.body.opportunities[0].matchStatus, "uncertain");
+  assert.deepEqual(inclusive.body.opportunities[0].uncertainFields, ["remote"]);
+  const humanInclusive = run(dir, [
+    "search",
+    "Frontend",
+    "--remote",
+    "--include-unknown",
+  ]);
+  assert.match(humanInclusive.stdout, /uncertain/);
 });
 test("model, execution limits, and mock options reach the normal engine entry point", (t) => {
   const dir = workspace(t, {
@@ -146,6 +185,7 @@ test("malformed flags and unknown providers produce one safe invocation envelope
     ["search", "--since", "2years"],
     ["search", "--limit", "-1"],
     ["search", "--limit", "1.5"],
+    ["search", "--employment-type", "invalid-type"],
     ["search", "--providers", "greenhouse"],
     ["providers", "list", "--remote"],
   ]) {
@@ -156,15 +196,32 @@ test("malformed flags and unknown providers produce one safe invocation envelope
     "invalid-input",
   );
 });
-test("config validation checks schema and adapters without credentials or HTTP", (t) => {
+test("config validation checks schema, adapters, and LLM options without credentials or HTTP", (t) => {
   const dir = workspace(t);
   for (const config of [
     { schemaVersion: 2 },
     { schemaVersion: 1, request: { filters: { remote: "yes" } } },
     { schemaVersion: 1, execution: { providerBudgets: { missing: 1 } } },
+    { schemaVersion: 1, providers: { unknown: { enabled: true } } },
     { schemaVersion: 1, providers: { exa: { options: { apiKey: secret } } } },
     { schemaVersion: 1, providers: { greenhouse: { enabled: true } } },
     { schemaVersion: 1, llm: { provider: "other", model: "x", queries: [] } },
+    {
+      schemaVersion: 1,
+      llm: {
+        provider: "openai-compatible",
+        model: "gpt-4o-mini",
+        options: { apiKey: secret },
+      },
+    },
+    {
+      schemaVersion: 1,
+      llm: {
+        provider: "openai-compatible",
+        model: "gpt-4o-mini",
+        options: { baseUrl: "http://insecure.invalid/v1" },
+      },
+    },
   ]) {
     writeFileSync(join(dir, "poros.json"), JSON.stringify(config));
     assert.equal(
@@ -181,6 +238,13 @@ test("config validation checks schema and adapters without credentials or HTTP",
       providers: {
         greenhouse: { enabled: true, options: { boards: ["example"] } },
         exa: { enabled: true },
+        jobspipe: { enabled: true, options: { sandbox: true } },
+        theirstack: { enabled: true, options: { defaultMaxAgeDays: 14 } },
+      },
+      llm: {
+        provider: "openai-compatible",
+        model: "gpt-4o-mini",
+        options: { baseUrl: "https://api.openai.com/v1" },
       },
     }),
   );

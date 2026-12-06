@@ -1,46 +1,95 @@
 # Search providers
 
-Build with `pnpm exec turbo build --filter=@workspace/providers...`. Register adapter instances with the core registry and pass the selected IDs to each search.
+Build with `pnpm --filter @workspace/providers... build`. Register adapter instances with `ProviderRegistry` (or use `builtInProviders` for catalog-driven discovery) and select provider IDs on each search.
 
 ```ts
 import { ProviderRegistry, SearchEngine } from "@workspace/core";
 import {
   createExaProvider,
   createGreenhouseProvider,
+  createJobsPipeProvider,
   environmentCredentialResolver,
 } from "@workspace/providers";
 
+const deps = { resolveCredential: environmentCredentialResolver(process.env) };
 const registry = new ProviderRegistry();
 registry.register(createGreenhouseProvider({ boards: ["your-board-token"] }));
-registry.register(
-  createExaProvider(
-    {},
-    {
-      resolveCredential: environmentCredentialResolver(process.env),
-    },
-  ),
-);
+registry.register(createExaProvider({}, deps));
+registry.register(createJobsPipeProvider({}, deps));
+
 const result = await new SearchEngine(registry).search(
   { query: "frontend engineer" },
-  { providers: ["greenhouse", "exa"] },
+  { providers: ["greenhouse", "exa", "jobspipe"] },
 );
 ```
 
-**Exa** searches recognized Greenhouse, Lever, and Ashby posting URLs in one request. Highlights supply excerpts. A page publication date leaves the job publication date unknown. When available, Poros records the upstream dollar estimate with its basis. A trusted host supplies the credential resolver, which runs only when the adapter executes. [Exa Search API](https://exa.ai/docs/reference/search)
+## Provider capability matrix
 
-**Greenhouse** reads one public employer board per request. Configure board tokens in search order and set the provider request budget to cover the desired boards and retries. Each page yields up to the requested limit. If a board has more matches, the next attempt reads that board again and resumes after the last emitted posting ID. Every read counts against the request budget. Search terms match against title, description, and location. Posting IDs include the board token. The update timestamp is retained as source evidence. [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html)
+| Provider | Category | Status | Auth / Credential Env | Pagination | Upstream Filters | Key Options |
+| --- | --- | --- | --- | --- | --- | --- |
+| `exa` | Web search | Implemented, offline verified | `x-api-key` (`EXA_API_KEY`) | No | None | `{}` |
+| `firecrawl` | Web search | Implemented, offline verified | Bearer (`FIRECRAWL_API_KEY`) | No | None | `includeDomains`, `country`, `location` |
+| `greenhouse` | ATS | Implemented, offline verified | Public (none) | Yes (`board:id`) | None | `boards` (required) |
+| `headcount-labs` | Job search | Implemented, offline verified | Bearer (`HEADCOUNTLABS_API_KEY`) | Yes (cursor) | `remote`, `publishedFrom`, `publishedUntil` | `country`, `source` |
+| `jobo` | Job search | Implemented, offline verified | `X-Api-Key` (`JOBO_API_KEY`) | Yes (page) | `remote`, `employmentTypes`, `language`, `publishedFrom`, `publishedUntil` | `sources`, `sort` |
+| `jobpostings` | Job search | Implemented, offline verified | `x-api-key` (`JOBPOSTINGS_API_KEY`) | Yes (cursor) | `remote`, `employmentTypes`, `publishedFrom` | `includeDescription`, `includeAttributed`, `source` |
+| `jobspipe` | Job search | Implemented, offline verified | Bearer (`JOBSPIPE_API_KEY`) or `sandbox: true` | Yes (cursor) | `remote`, `employmentTypes`, `publishedFrom`, `publishedUntil` | `sources`, `searchField`, `sandbox` |
+| `mock` | Fixture | Implemented, offline verified | None | Yes (offset) | None | `pageSize` |
+| `serpapi` | Web search | Implemented, offline verified | `api_key` param (`SERPAPI_API_KEY` or `SERPAPI_KEY`) | Yes (`next_page_token`) | `language` | `gl`, `hl`, `location`, `googleDomain` |
+| `theirstack` | Job search | Implemented, offline verified | Bearer (`THEIRSTACK_API_KEY`) | Yes (page) | `remote`, `employmentTypes`, `publishedFrom`, `publishedUntil` | `defaultMaxAgeDays` (default 30), `countryCodes`, `companyDomains` |
+| `hiringcafe` | Job search | **Blocked** | N/A | N/A | N/A | Not registered (see below) |
 
-**Mock** supplies deterministic fixtures for offline searches. Register it explicitly with `createMockProvider()`.
+### Blocked provider: HiringCafe
 
-## Transport and testing
+HiringCafe is intentionally **not** implemented as a Poros adapter:
 
-Both HTTP adapters use fixed upstream origins, reject redirects, limit decoded responses to 4 MiB, and accept an injected fetch implementation and clock. Provider errors expose stable codes. Supply Exa credentials through the environment or a trusted resolver, outside search configuration.
+- **Technical blocker**: HiringCafe documents remote MCP connectors for ChatGPT and Claude, not a public standalone commercial REST API, OpenAPI contract, or server-side pagination interface.
+- **Commercial/legal blocker**: HiringCafe's Terms and Conditions (Section 6) permit personal use and prohibit copying, republication, sale, sublicensing, and redistribution of website material. Poros will not scrape the site or replay undocumented private endpoints.
 
-Run `pnpm test` for offline contract and orchestration tests. To exercise a live adapter explicitly, build the packages, then run `pnpm --filter @workspace/providers test:live greenhouse` with `POROS_GREENHOUSE_BOARD` set, or `pnpm --filter @workspace/providers test:live exa` with `EXA_API_KEY` set. The Exa check makes one potentially billable search request. Each check reports only its status and result count.
+## Provider notes and limitations
 
-## Add an adapter
+- **Exa** (`POST https://api.exa.ai/search`): Searches recognized Greenhouse, Lever, and Ashby posting paths. Page `publishedDate` is retained in `evidence` as `indexed_at`, never as confirmed job `publishedAt`. Records `costDollars.total` as `estimatedCost` when present.
+- **Firecrawl** (`POST https://api.firecrawl.dev/v2/search`): Defaults to ATS posting domains (`boards.greenhouse.io`, `job-boards.greenhouse.io`, `jobs.lever.co`, `jobs.ashbyhq.com`) unless `includeDomains` is explicitly configured. `creditsUsed` is not converted into a USD cost.
+- **Greenhouse** (`GET https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true`): Reads one public employer board per call. Maps `updated_at` to `updatedAt` (and `evidence`) and `first_published` (when present) to `publishedAt`.
+- **Headcount Labs** (`GET https://api.headcountlabs.com/v1/jobs`): Maps upstream `{ state, value }` objects (`known` → `confirmed`, `derived` → `inferred`) and attaches required ODbL 1.0 attribution in `source.evidence`. Verify ODbL/DbCL obligations before publishing merged datasets.
+- **Jobo** (`POST https://connect.jobo.world/api/jobs/search`): Supports both live and `jbe_test_` sandbox keys on the same host. `is_h1b_sponsor: true` confirms visa sponsorship; `false` is kept in `evidence` only so non-US sponsorship is not falsely negated.
+- **JobPostings API** (`GET https://api.jobpostingsapi.com/v1/jobs/search`): Defaults to `include_attributed=false` (direct employer ATS only) and `include_description=false`. Rejects contradictory `has_more`/`next_cursor` metadata.
+- **JobsPipe** (`POST https://api.jobspipe.dev/v1/jobs/search`): Set `options.sandbox: true` to query the free no-key sandbox (`POST /v1/sandbox/jobs/search`) for sample schema verification.
+- **SerpApi** (`GET https://serpapi.com/search.json?engine=google_jobs`): Keeps `api_key` isolated from all outputs/errors, uses only opaque `next_page_token` (never follows raw pagination URLs), and keeps relative `posted_at` strings (e.g. `"2 days ago"`) in `evidence` rather than fabricating ISO timestamps.
+- **TheirStack** (`POST https://api.theirstack.com/v1/jobs/search`): Automatically enforces TheirStack's mandatory date/company filter requirement via `defaultMaxAgeDays` (default 30) when no date filter or `companyDomains` is provided, strips commas from `job_title_or` to prevent HTTP 422, and uses `workplace_types_or`.
 
-1. Verify the standalone API endpoint, authentication, pagination, searchable fields, and access terms in the publisher’s reference. Record unsupported fields and access restrictions.
-2. Implement the core `SearchProvider` interface in `packages/providers`. Give it a unique ID and advertise only filters the upstream can enforce. Validate configuration in the factory. Inject transport and any credential resolver.
-3. Make at most one upstream request per `searchPage` call. Forward the abort signal, validate each row, preserve nullable facts and source evidence, and return the continuation, normalized diagnostics, and known usage. Core owns retries.
-4. Export the factory and register it in the consuming host. For CLI support, wire its ID, enablement, and option validation in `apps/cli/src/config.ts`. Test valid pages, partial failures, malformed responses, cancellation, and redaction with synthetic data before any opt-in live check.
+## Security, transport, and credentials
+
+All HTTP adapters use fixed HTTPS origins, `redirect: "manual"`, `credentials: "omit"`, a 4 MiB decoded response limit, injected `fetch`/`now`, and runtime credential resolvers. HTTP `402` (exhausted credits/wallet) maps to non-retryable `rate-limited`. Every credentialed adapter verifies that resolved secrets do not echo into returned opportunities or diagnostics.
+
+## Offline tests and opt-in live verification
+
+Run `pnpm --filter @workspace/providers test` for offline contract tests (synthetic fixtures, zero network calls).
+
+Live checks are strictly opt-in and never run during `pnpm test` or CI. Build first with `pnpm --filter poros-cli... build`, then run one provider explicitly:
+
+```sh
+# Public / zero-cost checks
+POROS_GREENHOUSE_BOARD=your-board-token pnpm --filter @workspace/providers test:live greenhouse
+pnpm --filter @workspace/providers test:live jobspipe-sandbox
+
+# Credentialed checks (may consume API credits or free-tier quota)
+EXA_API_KEY=... pnpm --filter @workspace/providers test:live exa
+FIRECRAWL_API_KEY=... pnpm --filter @workspace/providers test:live firecrawl
+HEADCOUNTLABS_API_KEY=... pnpm --filter @workspace/providers test:live headcount-labs
+JOBO_API_KEY=... pnpm --filter @workspace/providers test:live jobo
+JOBPOSTINGS_API_KEY=... pnpm --filter @workspace/providers test:live jobpostings
+JOBSPIPE_API_KEY=... pnpm --filter @workspace/providers test:live jobspipe
+SERPAPI_API_KEY=... pnpm --filter @workspace/providers test:live serpapi
+THEIRSTACK_API_KEY=... pnpm --filter @workspace/providers test:live theirstack
+
+# Optional LLM live check
+OPENAI_API_KEY=... POROS_LLM_MODEL=gpt-4o-mini pnpm --filter @workspace/llm test:live
+```
+
+## Add a new provider
+
+1. Verify the standalone REST API, auth, pagination, filters, billing unit, and redistribution terms against official publisher docs (record a dated note under `.agents/skills/poros-job-provider-integration/references/`).
+2. Implement `SearchProvider` in `packages/providers/src/<id>.ts` using `http.ts` and `extract.ts`. Validate options strictly with Zod (`z.strictObject`), never accept embedded API keys, make at most one upstream request per `searchPage`, and advertise only filters whose upstream translation preserves eligible matches.
+3. Export the factory and capabilities from `packages/providers/src/index.ts` and register a descriptor in `packages/providers/src/catalog.ts`. The CLI discovers, validates, and reports credential readiness automatically with zero core or CLI branching changes.
+4. Add synthetic fixtures and offline contract tests (valid pages, filters, pagination, malformed responses, 401/402/429/302/503, cancellation, secret redaction, and multi-provider deduplication).

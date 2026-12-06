@@ -1,6 +1,6 @@
 # Search architecture
 
-`@workspace/core` owns the search plan, provider scheduler, normalization, filtering, ranking, and usage accounting. The host registers search adapters from `@workspace/providers` and selects their IDs for each search. The engine works without a model, database, or web runtime.
+`@workspace/core` owns request/result schemas, provider scheduling, cross-provider deduplication, filtering, explainable ranking, and usage accounting. The host registers search adapters from `@workspace/providers` (or custom implementations of `SearchProvider`) and optional query expanders from `@workspace/llm`. The engine runs standalone without a database, web server, or mandatory LLM.
 
 ## Package boundaries
 
@@ -10,36 +10,52 @@ apps/cli → @workspace/core
          → @workspace/llm       → @workspace/core
 ```
 
-The three libraries expose compiled ESM and TypeScript declarations. Node applications can import core and register their own adapters. The separate Next.js web graph uses the shared UI and database scaffolding.
+Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, and the web/database workspaces. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts (such as the CLI or a future Gateway) can discover and validate adapters without hardcoded branching.
 
-## Search lifecycle
+## Request, opportunity, and result schemas
 
-1. Validate the request and policy. Capture one UTC reference instant for ranking, resolve explicitly selected provider IDs in stable order, and forward only filters each adapter advertises.
-2. Dispatch individual pages through a bounded FIFO queue. Defaults allow three concurrent attempts, three attempts per provider, one retry, eight seconds per attempt, and thirty seconds overall. Retries honor provider backoff within the remaining budget. A failed provider can return useful earlier pages.
-3. Validate candidate records. Merge compatible postings using provider-scoped IDs or recognized posting URLs. Preserve source records and keep ambiguous requisitions separate. Conflicting eligibility observations become unknown.
-4. Recheck hard filters locally. Average the requested ranking criteria with equal weights. Skill matches receive fractional credit, and recency declines linearly across thirty days. Stable posting identity breaks score ties. Apply the final result limit after ranking the retrieved candidates.
-5. Return opportunities, contributions, diagnostics, and usage. Provider attempts count dispatches; request totals use adapter-reported usage. Token counts and costs can be unknown. Inspect provider stop reasons to distinguish exhaustion, a budget limit, a deadline, and failure.
+- **Search request** (`searchRequestSchema`):
+  - `query`: required non-empty search text.
+  - `filters`: optional `locations`, `geoRestrictions`, `employmentTypes` (`full-time`, `part-time`, `contract`, `freelance`, `contract-to-hire`, `paid-open-source`), `remote`, `visaSponsorship`, `language`, `includeKeywords`, `excludeKeywords`, `publishedFrom`, `publishedUntil`, and `unknownPolicy` (`"strict"` default, or `"include"`).
+  - `preferences`: optional `skills`, `employmentTypes`, `locations`, `geoRestrictions`, `remote`, `visaSponsorship`, `timezones`, `workingHourOverlap`, `seniority`, `preferRecent`, `preferQueryRelevance`, `preferEvidenceQuality`, `preferSourceReliability`, and `weights` (positive finite weights per criterion).
+- **Job opportunity** (`jobOpportunitySchema`):
+  - Captures `title`, `company`, `excerpt`, `locations`, `remoteEligible`, `geoRestrictions`, `employmentTypes`, `salary` (`min`, `max`, `currency`, `period`), `requiredSkills`, `publishedAt`, `updatedAt`, `applicationUrl`, `visaSponsorship`, `timezones`, `workingHourOverlap`, `seniority`, `language`, `fieldStates`, and `sources` (`provider`, `url`, `postingId`, `retrievedAt`, `evidence[]`).
+  - **Epistemic clarity**: `fieldStates` and `evidence[].status` distinguish `"confirmed"`, `"inferred"`, `"unknown"`, and `"conflicting"` information. Unknown values stay `null` and are never silently converted to `false`. Remote eligibility is separate from `geoRestrictions`, `updatedAt` and discovery/indexing timestamps are separate from `publishedAt`, and timezone mentions are not treated as confirmed compatibility.
+- **Result envelope** (`SearchResult`, `schemaVersion: 1`):
+  - Returns `opportunities` (`job`, `score`, `matchStatus: "confirmed" | "uncertain"`, optional `uncertainFields`, and `contributions`), `metadata` (`executionId`, `status`, `providers`, `counts`, `usage`, optional `expansion`), and sanitized `errors`.
 
-The trusted host owns credentials and execution policy. Retrieved content is untrusted display data. A future Gateway can instantiate these same adapters server-side and expose only validated search input and the result envelope. [Gateway roadmap](roadmap.md)
+## Search lifecycle and execution policies
+
+1. **Plan & validate**: Validate request, policy, and optional LLM selection before any dispatch. Capture one UTC reference instant for ranking and forward only filters each provider advertises (`unknownPolicy` is local-only).
+2. **Bounded dispatch**: Schedule pages through an abort-aware FIFO concurrency queue (`concurrency: 3`, `requestBudget: 3` per provider, optional `totalRequestBudget` across all providers, `retries: 1`, `retryJitterRatio: 0`, `timeoutMs: 8000`, `deadlineMs: 30000`, `maxResults: 25`). Retries honor `Retry-After` as a lower bound on top of exponential backoff plus optional jitter. Dispatched attempts that time out or throw still count toward `usage.requests` and force unknown cost (`null`) rather than falsely reporting zero cost.
+3. **Cross-provider deduplication**: Validate rows individually (isolating malformed rows). Merge compatible postings across provider-scoped IDs and canonicalized ATS URLs (Greenhouse `boards`/`job-boards` host equivalence, Lever `/apply` and Ashby `/application` stripping, Workday, SmartRecruiters, and tracking-parameter removal) while keeping distinct requisitions separate even when title and company match. Record conflicting fields as `null` with `fieldStates[field] = "conflicting"` and preserve each source's evidence.
+4. **Local filtering & explainable ranking**: Recheck all filters locally. Under `"strict"` (default), unknown fields fail the corresponding filter; under `"include"`, unknown or inferred fields remain eligible and are tagged `matchStatus: "uncertain"` with `uncertainFields` while confirmed contradicting values are still excluded. Score requested criteria using equal weights by default or caller-supplied `weights`, breaking score ties by `confirmed` before `uncertain` and then deterministic posting identity.
 
 ## Optional query expansion
 
-The host can inject implementations of the core `QueryExpander` interface. Choose an expander and model for a search through the `llm` option. Omit that option for deterministic search. The following example assumes a registry containing the mock search provider.
+Inject `QueryExpander` implementations into `SearchEngine` and select one via `options.llm`. Omit `options.llm` for fully deterministic, model-free search.
 
 ```ts
 import { SearchEngine } from "@workspace/core";
-import { createMockQueryExpander } from "@workspace/llm";
+import {
+  createOpenAICompatibleQueryExpander,
+  environmentLlmCredentialResolver,
+} from "@workspace/llm";
 
-const expander = createMockQueryExpander({ demo: ["Frontend Engineer"] });
+const expander = createOpenAICompatibleQueryExpander(
+  { baseUrl: "https://api.openai.com/v1" },
+  { resolveCredential: environmentLlmCredentialResolver(process.env) },
+);
 const engine = new SearchEngine(registry, undefined, [expander]);
 const result = await engine.search(
-  { query: "UI Engineer" },
-  { providers: ["mock"], llm: { provider: "mock", model: "demo" } },
+  { query: "Frontend Engineer" },
+  { providers: ["greenhouse"], llm: { provider: "openai-compatible", model: "gpt-4o-mini" } },
 );
 ```
 
-Planning validates the selection. Execution calls the chosen expander once with the query text, model ID, and abort signal. Each provider processes the original query first, followed by up to two distinct variants. All queries retain the original filters and share the provider's attempt budget, including pagination and retries.
+- `@workspace/llm` ships `createMockQueryExpander` (offline deterministic fixtures) and `createOpenAICompatibleQueryExpander` (works with OpenAI and any HTTPS OpenAI-compatible Chat Completions endpoint via runtime credential resolution).
+- Expansion runs at most once per search, bounded to `min(timeoutMs, remaining / 2)` and at most 2 distinct variants (`max_tokens` capped, strict JSON output schema validated). On credential failure, timeout, HTTP error, or invalid output, Poros falls back to the original query with a sanitized `query-expansion` diagnostic.
 
-Expansion gets the shorter of the attempt timeout and half the remaining search deadline. On failure or invalid output, the engine uses the original query and returns a sanitized diagnostic. Caller cancellation applies to the whole search. Inspect `metadata.expansion` for the expansion outcome and usage. Overall completion status reflects search-provider outcomes. Token counts and costs remain unknown unless the adapter reports them.
+## Security boundary
 
-The mock returns configurable fixtures keyed by model ID. Run `pnpm exec turbo test --filter=@workspace/llm...` to exercise the mock and core engine offline.
+Trusted hosts own credentials, allowed origins, and execution budgets. Retrieved job text is sanitized untrusted display data. A future Gateway can construct the exact same `ProviderRegistry`, adapters, and `SearchEngine` server-side while exposing only validated search inputs and versioned result envelopes. [Roadmap](roadmap.md)
