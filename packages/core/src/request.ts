@@ -1,4 +1,5 @@
 import type { LlmSelection } from "./expansion.js";
+import type { ProviderExecutionUnit } from "./provider.js";
 import { z } from "zod";
 
 export const text = z.string().trim().min(1);
@@ -106,6 +107,8 @@ export const EXECUTION_LIMITS = {
   maxCandidatesPerProvider: 2500,
   maxRequestBudget: 50,
   maxTotalRequestBudget: 200,
+  maxPlannedUnitsPerProvider: 50,
+  maxTotalPlannedUnits: 200,
   maxRetries: 5,
   maxTimeoutMs: 120_000,
   maxDeadlineMs: 300_000,
@@ -256,6 +259,12 @@ export interface SearchQuery {
 export interface SearchPlan {
   llm?: LlmSelection;
   referenceTime: string;
-  providers: { id: string; queries: SearchQuery[] }[];
+  providers: {
+    id: string;
+    queries: SearchQuery[];
+    strategy?: string;
+    configuredScopes?: string[];
+    units?: ProviderExecutionUnit[];
+  }[];
   policy: ExecutionPolicy;
 }

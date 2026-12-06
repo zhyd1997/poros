@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   analyzeSourceCorroboration,
   canonicalPostingUrl,
+  EXECUTION_LIMITS,
   executionPolicySchema,
   jobOpportunitySchema,
   planFilterPushdown,
@@ -10,6 +11,7 @@ import {
   ProviderRegistryError,
   searchRequestSchema,
   supportedFilters,
+  validateProviderExecutionPlan,
 } from "@workspace/core";
 
 test("search requests preserve required false and separate ranking preferences", () => {
@@ -558,10 +560,7 @@ test("temporal helpers distinguish calendar-day phrases from rolling durations, 
     twoDaysAgo.earliest,
     new Date(ref - 72 * 3600_000).toISOString(),
   );
-  assert.equal(
-    twoDaysAgo.latest,
-    new Date(ref - 48 * 3600_000).toISOString(),
-  );
+  assert.equal(twoDaysAgo.latest, new Date(ref - 48 * 3600_000).toISOString());
 
   const twoDaysAgoZh = deriveRelativeTemporalWindow("2天前", ref);
   assert.equal(twoDaysAgoZh.precision, "relative");
@@ -680,5 +679,61 @@ test("resource bounds reject oversized queries/arrays/weights and enforceExecuti
   assert.equal(
     clamped.totalRequestBudget,
     HOSTED_EXECUTION_BOUNDS.maxTotalRequestBudget,
+  );
+});
+
+test("validateProviderExecutionPlan enforces bounded unit counts, unique IDs, and schema safety", () => {
+  const valid = validateProviderExecutionPlan({
+    strategy: "per-scope",
+    groups: ["alpha", "beta", "alpha"],
+    units: [
+      {
+        id: "alpha:0",
+        group: "alpha",
+        priority: 0,
+        query: { text: "Rust", filters: {} },
+      },
+      {
+        id: "beta:0",
+        group: "beta",
+        priority: 0,
+        query: { text: "Rust", filters: {} },
+      },
+    ],
+  });
+  assert.equal(valid.units.length, 2);
+  assert.deepEqual(valid.groups, ["alpha", "beta"]);
+
+  // Rejects empty units, duplicate IDs, oversized unit counts, and excess maxUnits.
+  assert.throws(() => validateProviderExecutionPlan({ units: [] }));
+  assert.throws(() =>
+    validateProviderExecutionPlan({
+      units: [
+        { id: "dup", query: { text: "Rust", filters: {} } },
+        { id: "dup", query: { text: "Rust", filters: {} } },
+      ],
+    }),
+  );
+  assert.throws(() =>
+    validateProviderExecutionPlan(
+      {
+        units: [
+          { id: "a", query: { text: "Rust", filters: {} } },
+          { id: "b", query: { text: "Rust", filters: {} } },
+        ],
+      },
+      1,
+    ),
+  );
+  assert.throws(() =>
+    validateProviderExecutionPlan({
+      units: Array.from(
+        { length: EXECUTION_LIMITS.maxPlannedUnitsPerProvider + 1 },
+        (_, i) => ({
+          id: `u:${i}`,
+          query: { text: "Rust", filters: {} },
+        }),
+      ),
+    }),
   );
 });

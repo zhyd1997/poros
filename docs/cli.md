@@ -10,13 +10,13 @@ Use `pnpm poros` in the checkout, or invoke `/absolute/path/to/poros/apps/cli/bi
 
 ## Commands
 
-| Command                                      | Behavior                                                                                                                 |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `poros --help` / `-h`                        | Print usage and available flags.                                                                                         |
-| `poros version` / `--version` / `-v`         | Print the Poros CLI version (`{ schemaVersion: 1, version }` with `--format json`).                                      |
-| `poros providers list`                       | Show all built-in providers, categories, capabilities, enablement, and runtime credential readiness.                     |
-| `poros config validate --config search.json` | Validate configuration, provider options, and LLM options offline. Query may be omitted for search-time override.        |
-| `poros search [query]`                       | Execute one search. A positional query overrides the file query. Quote multiword queries.                                |
+| Command                                      | Behavior                                                                                                          |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `poros --help` / `-h`                        | Print usage and available flags.                                                                                  |
+| `poros version` / `--version` / `-v`         | Print the Poros CLI version (`{ schemaVersion: 1, version }` with `--format json`).                               |
+| `poros providers list`                       | Show all built-in providers, categories, capabilities, enablement, and runtime credential readiness.              |
+| `poros config validate --config search.json` | Validate configuration, provider options, and LLM options offline. Query may be omitted for search-time override. |
+| `poros search [query]`                       | Execute one search. A positional query overrides the file query. Quote multiword queries.                         |
 
 ```sh
 poros search "Frontend Engineer" --providers mock
@@ -66,7 +66,14 @@ Flags take precedence over file values, which take precedence over engine defaul
     "exa": {
       "enabled": true,
       "options": {
-        "scopes": ["ats", "career-sites", "job-boards", "community", "open-source"]
+        "scopeStrategy": "per-scope",
+        "scopes": [
+          "ats",
+          "career-sites",
+          "job-boards",
+          "community",
+          "open-source"
+        ]
       }
     },
     "greenhouse": {
@@ -81,13 +88,14 @@ Flags take precedence over file values, which take precedence over engine defaul
     "maxResults": 10,
     "maxCandidates": 60,
     "providerPageSize": 25,
-    "totalRequestBudget": 6,
-    "providerBudgets": { "greenhouse": 2, "jobspipe": 2 }
+    "totalRequestBudget": 9,
+    "providerBudgets": { "exa": 5, "greenhouse": 2, "jobspipe": 2 }
   }
 }
 ```
 
 - `providers` accepts any built-in provider ID from `poros providers list` (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `jobo`, `jobpostings`, `jobspipe`, `mock`, `serpapi`, `theirstack`).
+- For `exa` and `firecrawl`, `options.scopeStrategy` defaults to `"combined"` (one upstream request per query variant). Set `"scopeStrategy": "per-scope"` to give each configured scope an independent bounded request, and explicitly set `execution.requestBudget` or `execution.providerBudgets.<id>` (and `execution.totalRequestBudget` if configured) large enough to cover the number of scopes you want executed. Under the default `requestBudget: 3`, configuring 5 scopes executes 3 and reports the remaining 2 as skipped (`budget`).
 - `execution` accepts `concurrency`, `maxResults`, `maxCandidates`, `providerPageSize`, `maxCandidatesPerProvider`, `timeoutMs`, `deadlineMs`, `retries`, `retryJitterRatio`, `requestBudget`, `totalRequestBudget`, and `providerBudgets`.
 - `llm` (optional) supports either deterministic fixtures or an OpenAI-compatible HTTPS endpoint:
   - Mock: `{"provider": "mock", "model": "demo", "queries": ["UI Engineer"]}`
@@ -95,14 +103,14 @@ Flags take precedence over file values, which take precedence over engine defaul
 
 ## Output and exit codes
 
-With `--format json`, stdout contains exactly one versioned JSON document (`schemaVersion: 1`) suitable for subprocess consumption by external agents. Diagnostics and warnings always go to stderr.
+With `--format json`, stdout contains exactly one versioned JSON document (`schemaVersion: 1`) suitable for subprocess consumption by external agents. Providers with execution plans report additive fields (`strategy`, `plannedUnits`, `executedUnits`, `skippedUnits`, `configuredScopes`, and per-scope `scopes[]`) on `metadata.providers[]`. In human mode, stdout summarizes combined vs per-scope coverage, skipped scopes, and failed scopes. Diagnostics and scope-tagged warnings always go to stderr.
 
-| Code | Meaning                                                                |
-| ---- | ---------------------------------------------------------------------- |
-| 0    | Command succeeded, including complete searches with zero matches.      |
-| 2    | Invalid arguments, provider selection, or configuration.               |
-| 3    | Partial search. Inspect provider outcomes and retained opportunities.  |
-| 4    | Search failed. Inspect diagnostics for credentials or upstream errors. |
-| 130  | Interrupted by SIGINT. Active searches receive cancellation.           |
+| Code | Meaning                                                                                                                                   |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Command succeeded, including complete searches with zero matches.                                                                         |
+| 2    | Invalid arguments, provider selection, or configuration.                                                                                  |
+| 3    | Partial search (including budget-limited skipped scopes or partial scope failures). Inspect provider outcomes and retained opportunities. |
+| 4    | Search failed. Inspect diagnostics for credentials or upstream errors.                                                                    |
+| 130  | Interrupted by SIGINT. Active searches receive cancellation.                                                                              |
 
 Run `pnpm --filter poros-cli... test` for the CLI subprocess tests and all search library tests offline.

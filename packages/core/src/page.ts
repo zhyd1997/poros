@@ -92,10 +92,12 @@ export function diagnostic(
   code: SearchError["code"],
   retryable = false,
   retryAfterMs?: number,
+  scope?: string,
 ): SearchError {
   // Adapter messages and thrown exceptions may contain sensitive upstream data.
   return {
     provider,
+    ...(scope === undefined ? {} : { scope }),
     code,
     message: "Provider " + code,
     retryable,

@@ -2,6 +2,9 @@ import { z } from "zod";
 import {
   ProviderRegistry,
   supportedFilters,
+  validateProviderExecutionPlan,
+  type ProviderExecutionPlan,
+  type ProviderExecutionUnit,
   type SearchProvider,
 } from "./provider.js";
 import {
@@ -16,8 +19,10 @@ import {
 } from "./request.js";
 import {
   jobOpportunitySchema,
+  type ExecutionStopReason,
   type ProviderExecution,
   type ExpansionMetadata,
+  type ScopeExecution,
   type SearchError,
   type JobOpportunity,
   type SearchResult,
@@ -425,6 +430,675 @@ async function collect(
   return { execution, rows, errors };
 }
 
+interface UnitState {
+  unit: ProviderExecutionUnit;
+  cursor: string | null;
+  seenCursors: Set<string>;
+  attempts: number;
+  pageRetries: number;
+  retrieved: number;
+  valid: number;
+  successfulPages: number;
+  done: boolean;
+  status: "pending" | "complete" | "partial" | "skipped" | "failed";
+  stopReason: ExecutionStopReason;
+  errorCodes: SearchError["code"][];
+  pendingIssues: SearchError[];
+  readyAt: number;
+}
+
+const STOP_REASON_PRIORITY: readonly ExecutionStopReason[] = [
+  "cancelled",
+  "deadline",
+  "unauthorized",
+  "error",
+  "repeated-cursor",
+  "candidate-limit",
+  "budget",
+  "exhausted",
+];
+
+function dominantStopReason(
+  reasons: readonly ExecutionStopReason[],
+): ExecutionStopReason {
+  for (const candidate of STOP_REASON_PRIORITY) {
+    if (reasons.includes(candidate)) return candidate;
+  }
+  return "exhausted";
+}
+
+function enqueueFairly(queue: UnitState[], state: UnitState) {
+  const unitPriority = state.unit.priority ?? 0;
+  let insertAt = queue.length;
+  for (let i = 0; i < queue.length; i++) {
+    const candidatePriority = queue[i]!.unit.priority ?? 0;
+    if (candidatePriority > unitPriority) {
+      insertAt = i;
+      break;
+    }
+  }
+  queue.splice(insertAt, 0, state);
+}
+
+function computeRetryWait(
+  pageRetries: number,
+  issues: readonly SearchError[],
+  policy: ExecutionPolicy,
+  time: SearchClock,
+): number {
+  const base = 100 * 2 ** Math.min(pageRetries, 8);
+  const jitter =
+    policy.retryJitterRatio > 0
+      ? Math.floor(
+          base * policy.retryJitterRatio * (time.random?.() ?? Math.random()),
+        )
+      : 0;
+  return issues.reduce(
+    (ms, issue) => Math.max(ms, issue.retryAfterMs ?? 0),
+    base + jitter,
+  );
+}
+
+async function collectPlanned(
+  provider: SearchProvider,
+  executionPlan: ProviderExecutionPlan,
+  runtime: Runtime,
+) {
+  const { time, signal, run, policy } = runtime;
+  const start = time.monotonic();
+  const rows: JobOpportunity[] = [];
+  const errors: SearchError[] = [];
+  const usage: UsageMetrics[] = [];
+  const budget = Object.hasOwn(policy.providerBudgets, provider.id)
+    ? policy.providerBudgets[provider.id]!
+    : policy.requestBudget;
+
+  const orderedUnits = executionPlan.units
+    .map((unit, index) => ({ unit, index }))
+    .sort(
+      (a, b) =>
+        (a.unit.priority ?? 0) - (b.unit.priority ?? 0) || a.index - b.index,
+    )
+    .map((entry) => entry.unit);
+
+  const unitStates: UnitState[] = orderedUnits.map((unit) => ({
+    unit,
+    cursor: null,
+    seenCursors: new Set<string>(),
+    attempts: 0,
+    pageRetries: 0,
+    retrieved: 0,
+    valid: 0,
+    successfulPages: 0,
+    done: false,
+    status: "pending",
+    stopReason: "budget",
+    errorCodes: [],
+    pendingIssues: [],
+    readyAt: 0,
+  }));
+
+  const distinctUnitGroups = new Set(
+    orderedUnits
+      .map((unit) => unit.group)
+      .filter((group): group is string => group !== undefined),
+  );
+  const hasMultipleScopes = distinctUnitGroups.size > 1;
+  const queue: UnitState[] = [...unitStates];
+
+  let attempts = 0;
+  let retries = 0;
+  let retrieved = 0;
+  let successfulPages = 0;
+  let providerBackoffUntil = 0;
+  let providerTerminalStop: ExecutionStopReason | undefined;
+  let activeScope: string | undefined;
+
+  const hasGlobalBudget = () =>
+    policy.totalRequestBudget === undefined ||
+    runtime.totalDispatched < policy.totalRequestBudget;
+  const hasCandidateRoom = () =>
+    rows.length < runtime.maxCandidatesPerProvider &&
+    runtime.totalCandidates < runtime.maxCandidates;
+  const recordIssues = (state: UnitState, list: readonly SearchError[]) => {
+    for (const issue of list) {
+      errors.push(issue);
+      if (!state.errorCodes.includes(issue.code)) {
+        state.errorCodes.push(issue.code);
+      }
+    }
+  };
+
+  try {
+    while (queue.length > 0 && attempts < budget && hasGlobalBudget()) {
+      if (!hasCandidateRoom()) {
+        providerTerminalStop = "candidate-limit";
+        break;
+      }
+      const state = queue.shift()!;
+      activeScope = state.unit.group;
+
+      const waitUntil = Math.max(state.readyAt, providerBackoffUntil);
+      const now = time.monotonic();
+      if (waitUntil > now) {
+        if (waitUntil >= runtime.deadline) {
+          recordIssues(state, state.pendingIssues);
+          state.pendingIssues = [];
+          state.done = true;
+          state.stopReason = "deadline";
+          state.status = state.successfulPages > 0 ? "partial" : "failed";
+          if (providerBackoffUntil >= runtime.deadline) {
+            providerTerminalStop = "deadline";
+            break;
+          }
+          continue;
+        }
+        await delay(waitUntil - now, signal, time);
+      }
+
+      const issues: SearchError[] = [];
+      let next: string | null = null;
+      let budgetBlocked = false;
+      let candidateLimitBlocked = false;
+      let truncatedByProviderCap = false;
+      let truncatedByScopeCap = false;
+      let scopeCap = runtime.maxCandidatesPerProvider;
+
+      const previous = rows.length;
+      await run(async () => {
+        if (time.monotonic() >= runtime.deadline)
+          runtime.deadlineController.abort();
+        signal.throwIfAborted();
+        if (!hasCandidateRoom()) {
+          candidateLimitBlocked = true;
+          return;
+        }
+        if (!hasGlobalBudget()) {
+          budgetBlocked = true;
+          return;
+        }
+        const remainingProvider =
+          runtime.maxCandidatesPerProvider - rows.length;
+        const remainingGlobal = runtime.maxCandidates - runtime.totalCandidates;
+        const available = Math.min(remainingProvider, remainingGlobal);
+        if (hasMultipleScopes) {
+          const currentPriority = state.unit.priority ?? 0;
+          const remainingScopesInTier = new Set<string>();
+          if (state.unit.group) remainingScopesInTier.add(state.unit.group);
+          for (const queued of queue) {
+            if (
+              (queued.unit.priority ?? 0) === currentPriority &&
+              queued.unit.group
+            ) {
+              remainingScopesInTier.add(queued.unit.group);
+            }
+          }
+          const remainingProviderBudget = Math.max(1, budget - attempts);
+          const remainingGlobalBudget =
+            policy.totalRequestBudget === undefined
+              ? remainingProviderBudget
+              : Math.max(
+                  1,
+                  policy.totalRequestBudget - runtime.totalDispatched,
+                );
+          const remainingDispatchCapacity = Math.min(
+            remainingProviderBudget,
+            remainingGlobalBudget,
+          );
+          const effectiveRemainingScopes = Math.max(
+            1,
+            Math.min(remainingScopesInTier.size, remainingDispatchCapacity),
+          );
+          scopeCap = Math.max(
+            1,
+            Math.ceil(available / effectiveRemainingScopes),
+          );
+        } else {
+          scopeCap = available;
+        }
+        const pageLimit = Math.max(
+          1,
+          Math.min(runtime.providerPageSize, scopeCap, available),
+        );
+        runtime.totalDispatched++;
+        const timeout = new AbortController();
+        const clear = time.schedule(() => timeout.abort(), policy.timeoutMs);
+        const attemptSignal = AbortSignal.any([signal, timeout.signal]);
+        attempts++;
+        state.attempts++;
+        if (state.pageRetries) retries++;
+        let dispatched = false;
+        let recordedUsage = false;
+        let unitAcceptedThisAttempt = 0;
+        try {
+          const response = await untilAbort(() => {
+            dispatched = true;
+            return provider.searchPage(state.unit.query, {
+              cursor: state.cursor,
+              limit: pageLimit,
+              signal: attemptSignal,
+              unit: {
+                id: state.unit.id,
+                ...(state.unit.group !== undefined
+                  ? { group: state.unit.group }
+                  : {}),
+                ...(state.unit.metadata !== undefined
+                  ? { metadata: state.unit.metadata }
+                  : {}),
+              },
+            });
+          }, attemptSignal);
+          const page = pageSchema.safeParse(response);
+          if (!page.success) {
+            usage.push({ ...emptyUsage(), requests: 1 });
+            recordedUsage = true;
+            issues.push(
+              diagnostic(
+                provider.id,
+                "invalid-response",
+                false,
+                undefined,
+                state.unit.group,
+              ),
+            );
+            return;
+          }
+          usage.push(page.data.usage);
+          recordedUsage = true;
+          retrieved += page.data.opportunities.length;
+          state.retrieved += page.data.opportunities.length;
+          next = page.data.nextCursor;
+          for (const item of page.data.opportunities) {
+            const parsed = jobOpportunitySchema.safeParse(item);
+            if (
+              parsed.success &&
+              parsed.data.sources.some((s) => s.provider === provider.id)
+            ) {
+              if (!hasCandidateRoom()) {
+                truncatedByProviderCap = true;
+                break;
+              }
+              if (unitAcceptedThisAttempt >= scopeCap) {
+                truncatedByScopeCap = true;
+                break;
+              }
+              if (item && typeof item === "object") {
+                transferSearchableContent(item, parsed.data);
+              }
+              rows.push(parsed.data);
+              runtime.totalCandidates++;
+              state.valid++;
+              unitAcceptedThisAttempt++;
+            } else if (!issues.length) {
+              issues.push(
+                diagnostic(
+                  provider.id,
+                  "invalid-response",
+                  false,
+                  undefined,
+                  state.unit.group,
+                ),
+              );
+            }
+          }
+          for (const issue of page.data.errors) {
+            issues.push(
+              diagnostic(
+                provider.id,
+                issue.code,
+                issue.retryable,
+                issue.retryAfterMs,
+                state.unit.group,
+              ),
+            );
+          }
+        } catch {
+          if (dispatched && !recordedUsage)
+            usage.push({ ...emptyUsage(), requests: 1 });
+          signal.throwIfAborted();
+          issues.push(
+            diagnostic(
+              provider.id,
+              timeout.signal.aborted ? "timeout" : "unavailable",
+              true,
+              undefined,
+              state.unit.group,
+            ),
+          );
+        } finally {
+          clear();
+        }
+      }, signal);
+
+      if (candidateLimitBlocked) {
+        queue.unshift(state);
+        providerTerminalStop = "candidate-limit";
+        break;
+      }
+      if (budgetBlocked) {
+        queue.unshift(state);
+        providerTerminalStop = "budget";
+        break;
+      }
+
+      if (issues.length && previous === rows.length) {
+        if (issues.some((issue) => issue.code === "unauthorized")) {
+          recordIssues(state, issues);
+          state.pendingIssues = [];
+          state.done = true;
+          state.stopReason = "unauthorized";
+          state.status = state.successfulPages > 0 ? "partial" : "failed";
+          providerTerminalStop = "unauthorized";
+          break;
+        }
+        if (issues.some((issue) => issue.code === "cancelled")) {
+          recordIssues(state, issues);
+          state.pendingIssues = [];
+          state.done = true;
+          state.stopReason = "cancelled";
+          state.status = state.successfulPages > 0 ? "partial" : "failed";
+          providerTerminalStop = "cancelled";
+          break;
+        }
+        const isRateLimited = issues.some(
+          (issue) =>
+            issue.code === "rate-limited" || issue.retryAfterMs !== undefined,
+        );
+        const retryable = issues.every(
+          (issue) =>
+            issue.retryable &&
+            ["rate-limited", "unavailable", "timeout"].includes(issue.code),
+        );
+        if (
+          retryable &&
+          state.pageRetries < policy.retries &&
+          attempts < budget &&
+          hasGlobalBudget()
+        ) {
+          const wait = computeRetryWait(
+            state.pageRetries,
+            issues,
+            policy,
+            time,
+          );
+          const readyAt = time.monotonic() + wait;
+          if (readyAt >= runtime.deadline) {
+            recordIssues(state, issues);
+            state.pendingIssues = [];
+            state.done = true;
+            state.stopReason = "deadline";
+            state.status = state.successfulPages > 0 ? "partial" : "failed";
+            if (isRateLimited) {
+              providerTerminalStop = "deadline";
+              break;
+            }
+            continue;
+          }
+          state.readyAt = readyAt;
+          if (isRateLimited) {
+            providerBackoffUntil = Math.max(providerBackoffUntil, readyAt);
+          }
+          state.pageRetries++;
+          state.pendingIssues = issues;
+          if (isRateLimited) {
+            queue.unshift(state);
+          } else {
+            enqueueFairly(queue, state);
+          }
+          continue;
+        }
+        if (isRateLimited) {
+          // Non-retryable quota exhaustion (e.g. HTTP 402) or exhausted 429 retries:
+          // stop dispatching further units for this provider.
+          recordIssues(state, issues);
+          state.pendingIssues = [];
+          state.done = true;
+          state.stopReason = "error";
+          state.status = state.successfulPages > 0 ? "partial" : "failed";
+          providerTerminalStop = "error";
+          break;
+        }
+        if (next === null) {
+          recordIssues(state, issues);
+          state.pendingIssues = [];
+          state.done = true;
+          state.stopReason = "error";
+          state.status = state.successfulPages > 0 ? "partial" : "failed";
+          continue;
+        }
+      } else {
+        successfulPages++;
+        state.successfulPages++;
+        state.pendingIssues = [];
+      }
+
+      recordIssues(state, issues);
+      state.pageRetries = 0;
+
+      if (
+        issues.some(
+          (issue) =>
+            issue.code === "rate-limited" || issue.retryAfterMs !== undefined,
+        )
+      ) {
+        state.done = true;
+        state.stopReason = "error";
+        state.status = "partial";
+        providerTerminalStop = "error";
+        break;
+      }
+      if (truncatedByProviderCap) {
+        state.done = true;
+        state.stopReason = "candidate-limit";
+        state.status = "partial";
+        providerTerminalStop = "candidate-limit";
+        break;
+      }
+      if (truncatedByScopeCap) {
+        state.done = true;
+        state.stopReason = "candidate-limit";
+        state.status = "partial";
+        continue;
+      }
+      if (next === null) {
+        state.done = true;
+        state.stopReason = "exhausted";
+        state.status = state.errorCodes.length ? "partial" : "complete";
+        continue;
+      }
+      if (!hasCandidateRoom()) {
+        state.done = true;
+        state.stopReason = "candidate-limit";
+        state.status = "partial";
+        providerTerminalStop = "candidate-limit";
+        break;
+      }
+      if (!provider.capabilities.pagination || state.seenCursors.has(next)) {
+        const invalidIssue = diagnostic(
+          provider.id,
+          "invalid-response",
+          false,
+          undefined,
+          state.unit.group,
+        );
+        recordIssues(state, [invalidIssue]);
+        state.done = true;
+        state.stopReason = state.seenCursors.has(next)
+          ? "repeated-cursor"
+          : "error";
+        state.status = "partial";
+        continue;
+      }
+      state.seenCursors.add(next);
+      state.cursor = next;
+      enqueueFairly(queue, state);
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    const abortStop: ExecutionStopReason = runtime.deadlineController.signal
+      .aborted
+      ? "deadline"
+      : "cancelled";
+    providerTerminalStop = abortStop;
+    errors.push(
+      diagnostic(
+        provider.id,
+        abortStop === "deadline" ? "timeout" : "cancelled",
+        false,
+        undefined,
+        activeScope,
+      ),
+    );
+  }
+
+  for (const state of unitStates) {
+    if (state.done) continue;
+    if (state.pendingIssues.length > 0) {
+      recordIssues(state, state.pendingIssues);
+      state.pendingIssues = [];
+    }
+    const fallbackReason: ExecutionStopReason =
+      providerTerminalStop ??
+      (!hasCandidateRoom() ? "candidate-limit" : "budget");
+    if (state.attempts === 0) {
+      state.status = "skipped";
+      state.stopReason = fallbackReason;
+    } else if (state.successfulPages > 0) {
+      state.status = "partial";
+      state.stopReason = fallbackReason;
+    } else {
+      state.status = "failed";
+      state.stopReason =
+        providerTerminalStop ??
+        (state.errorCodes.includes("unauthorized")
+          ? "unauthorized"
+          : state.errorCodes.length > 0
+            ? "error"
+            : fallbackReason);
+    }
+    state.done = true;
+  }
+
+  const metrics = totalUsage(usage);
+  metrics.retries += retries;
+
+  const executedUnits = unitStates.filter((u) => u.attempts > 0).length;
+  const skippedUnits = unitStates.length - executedUnits;
+
+  let scopes: ScopeExecution[] | undefined;
+  if (distinctUnitGroups.size > 0) {
+    const scopeOrder: string[] = [];
+    for (const group of executionPlan.groups ?? []) {
+      if (distinctUnitGroups.has(group) && !scopeOrder.includes(group)) {
+        scopeOrder.push(group);
+      }
+    }
+    for (const unit of orderedUnits) {
+      if (unit.group && !scopeOrder.includes(unit.group)) {
+        scopeOrder.push(unit.group);
+      }
+    }
+    scopes = scopeOrder.map((scope) => {
+      const members = unitStates.filter((u) => u.unit.group === scope);
+      const scopeExecuted = members.filter((u) => u.attempts > 0).length;
+      const scopeAttempts = members.reduce((sum, u) => sum + u.attempts, 0);
+      const scopeRetrieved = members.reduce((sum, u) => sum + u.retrieved, 0);
+      const scopeValid = members.reduce((sum, u) => sum + u.valid, 0);
+      const scopeSuccessful = members.reduce(
+        (sum, u) => sum + u.successfulPages,
+        0,
+      );
+      const scopeErrorCodes = [
+        ...new Set(members.flatMap((u) => u.errorCodes)),
+      ];
+      const scopeStop = dominantStopReason(members.map((u) => u.stopReason));
+      const scopeStatus: ScopeExecution["status"] =
+        scopeExecuted === 0
+          ? "skipped"
+          : members.every((u) => u.status === "complete")
+            ? "complete"
+            : scopeSuccessful > 0
+              ? "partial"
+              : "failed";
+      return {
+        scope,
+        status: scopeStatus,
+        plannedUnits: members.length,
+        executedUnits: scopeExecuted,
+        attempts: scopeAttempts,
+        retrieved: scopeRetrieved,
+        valid: scopeValid,
+        stopReason: scopeStop,
+        ...(scopeErrorCodes.length > 0 ? { errorCodes: scopeErrorCodes } : {}),
+      };
+    });
+  }
+
+  const stop =
+    providerTerminalStop ??
+    dominantStopReason(unitStates.map((u) => u.stopReason));
+  const status: ProviderExecution["status"] =
+    stop === "exhausted" && !errors.length
+      ? "complete"
+      : attempts === 0
+        ? "skipped"
+        : successfulPages
+          ? "partial"
+          : "failed";
+
+  const execution: ProviderExecution = {
+    provider: provider.id,
+    status,
+    attempts,
+    latencyMs: Math.max(0, time.monotonic() - start),
+    retrieved,
+    valid: rows.length,
+    stopReason: stop,
+    usage: metrics,
+    ...(executionPlan.strategy !== undefined
+      ? { strategy: executionPlan.strategy }
+      : {}),
+    plannedUnits: unitStates.length,
+    executedUnits,
+    skippedUnits,
+    ...(executionPlan.groups !== undefined
+      ? { configuredScopes: [...executionPlan.groups] }
+      : {}),
+    ...(scopes !== undefined ? { scopes } : {}),
+  };
+  return { execution, rows, errors };
+}
+
+function capTotalPlannedUnits(
+  entries: { id: string; executionPlan?: ProviderExecutionPlan }[],
+  maxTotal: number,
+) {
+  let total = entries.reduce(
+    (sum, entry) => sum + (entry.executionPlan?.units.length ?? 1),
+    0,
+  );
+  while (total > maxTotal) {
+    let maxPriority = -1;
+    let targetEntryIndex = -1;
+    let targetUnitIndex = -1;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const units = entries[i]!.executionPlan?.units;
+      if (!units || units.length <= 1) continue;
+      for (let j = units.length - 1; j >= 0; j--) {
+        const priority = units[j]!.priority ?? 0;
+        if (priority > maxPriority) {
+          maxPriority = priority;
+          targetEntryIndex = i;
+          targetUnitIndex = j;
+        }
+      }
+    }
+    if (targetEntryIndex === -1 || targetUnitIndex === -1) break;
+    entries[targetEntryIndex]!.executionPlan!.units.splice(targetUnitIndex, 1);
+    total--;
+  }
+}
+
 async function expandQuery(
   expander: QueryExpander,
   selection: LlmSelection,
@@ -514,21 +1188,43 @@ export class SearchEngine {
       .min(1)
       .max(EXECUTION_LIMITS.maxProviders)
       .parse(options.providers);
+    let totalPlannedUnits = 0;
     const providers = [...new Set(ids)].sort().map((id) => {
       const provider = this.registry.get(id);
+      const baseQuery: SearchQuery = {
+        text: input.query,
+        filters: supportedFilters(input.filters ?? {}, provider.capabilities),
+      };
+      if (!provider.planExecution) {
+        totalPlannedUnits += 1;
+        return {
+          id,
+          queries: [baseQuery],
+        };
+      }
+      const executionPlan = validateProviderExecutionPlan(
+        provider.planExecution({
+          queries: [baseQuery],
+          maxUnits: EXECUTION_LIMITS.maxPlannedUnitsPerProvider,
+        }),
+        EXECUTION_LIMITS.maxPlannedUnitsPerProvider,
+      );
+      totalPlannedUnits += executionPlan.units.length;
       return {
         id,
-        queries: [
-          {
-            text: input.query,
-            filters: supportedFilters(
-              input.filters ?? {},
-              provider.capabilities,
-            ),
-          },
-        ],
+        queries: [baseQuery],
+        ...(executionPlan.strategy !== undefined
+          ? { strategy: executionPlan.strategy }
+          : {}),
+        ...(executionPlan.groups !== undefined
+          ? { configuredScopes: [...executionPlan.groups] }
+          : {}),
+        units: executionPlan.units,
       };
     });
+    if (totalPlannedUnits > EXECUTION_LIMITS.maxTotalPlannedUnits) {
+      throw new TypeError("Total planned execution units exceed limit");
+    }
     return {
       ...(llm && { llm }),
       referenceTime: new Date(this.time.now()).toISOString(),
@@ -574,14 +1270,41 @@ export class SearchEngine {
             runtime,
           )
         : undefined;
-      for (const provider of plan.providers) {
-        const original = provider.queries[0]!;
+      const executionEntries = plan.providers.map((providerPlan) => {
+        const provider = this.registry.get(providerPlan.id);
+        const original = providerPlan.queries[0]!;
         for (const text of expansion?.variants ?? [])
-          provider.queries.push({ ...original, text });
-      }
+          providerPlan.queries.push({ ...original, text });
+        if (!provider.planExecution) {
+          return {
+            id: providerPlan.id,
+            provider,
+            queries: providerPlan.queries,
+          };
+        }
+        const executionPlan = validateProviderExecutionPlan(
+          provider.planExecution({
+            queries: providerPlan.queries,
+            maxUnits: EXECUTION_LIMITS.maxPlannedUnitsPerProvider,
+          }),
+          EXECUTION_LIMITS.maxPlannedUnitsPerProvider,
+        );
+        return {
+          id: providerPlan.id,
+          provider,
+          queries: providerPlan.queries,
+          executionPlan,
+        };
+      });
+      capTotalPlannedUnits(
+        executionEntries,
+        EXECUTION_LIMITS.maxTotalPlannedUnits,
+      );
       const runs = await Promise.all(
-        plan.providers.map(({ id, queries }) =>
-          collect(this.registry.get(id), queries, runtime),
+        executionEntries.map(({ provider, queries, executionPlan }) =>
+          executionPlan
+            ? collectPlanned(provider, executionPlan, runtime)
+            : collect(provider, queries, runtime),
         ),
       );
       const providers = runs.map((run) => run.execution);

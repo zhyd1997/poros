@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
+  EXECUTION_LIMITS,
   providerId,
+  queryText,
+  text,
   upstreamFilterKeySchema,
   type SearchFilters,
   type SearchQuery,
@@ -27,10 +30,47 @@ const capabilitiesSchema = z
     "inclusiveSafeFilters must be a subset of filters",
   );
 export type ProviderCapabilities = z.infer<typeof capabilitiesSchema>;
+
+export interface ProviderExecutionUnit {
+  /** Stable identifier unique within a provider's execution plan. */
+  id: string;
+  /** Optional provider-defined logical scope/partition name for fair allocation and reporting. */
+  group?: string;
+  /** Query text and upstream-supported filters for this execution unit. */
+  query: SearchQuery;
+  /** Priority tier (0 = primary/original query, 1+ = expanded variants). Defaults to 0. */
+  priority?: number;
+  /** Optional provider-opaque metadata passed back via `ProviderContext.unit`. */
+  metadata?: Record<string, unknown>;
+}
+
+export interface ProviderExecutionPlan {
+  /** Optional execution strategy identifier (e.g., "combined" or "per-scope"). */
+  strategy?: string;
+  /** Optional ordered list of configured scopes/groups reported by the provider. */
+  groups?: readonly string[];
+  /** Bounded execution units in deterministic order. */
+  units: ProviderExecutionUnit[];
+}
+
+export interface ProviderPlanningContext {
+  /** Original query followed by any distinct expanded query variants (with upstream-safe filters). */
+  queries: readonly SearchQuery[];
+  /** Structural upper bound on planned execution units for this provider. */
+  maxUnits: number;
+}
+
+export interface ProviderUnitContext {
+  id: string;
+  group?: string;
+  metadata?: Record<string, unknown>;
+}
+
 export interface ProviderContext {
   cursor: string | null;
   limit: number;
   signal: AbortSignal;
+  unit?: ProviderUnitContext;
 }
 export interface ProviderSearchResult {
   opportunities: JobOpportunity[];
@@ -41,10 +81,79 @@ export interface ProviderSearchResult {
 export interface SearchProvider {
   readonly id: string;
   readonly capabilities: ProviderCapabilities;
+  planExecution?(context: ProviderPlanningContext): ProviderExecutionPlan;
   searchPage(
     query: SearchQuery,
     context: ProviderContext,
   ): Promise<ProviderSearchResult>;
+}
+
+const executionUnitSchema = z.strictObject({
+  id: text.max(128),
+  group: text.max(64).optional(),
+  query: z.strictObject({
+    text: queryText,
+    filters: z.record(z.string(), z.unknown()),
+  }),
+  priority: z.int().nonnegative().max(1000).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+const executionPlanSchema = z.strictObject({
+  strategy: text.max(64).optional(),
+  groups: z.array(text.max(64)).min(1).max(32).optional(),
+  units: z
+    .array(executionUnitSchema)
+    .min(1)
+    .max(EXECUTION_LIMITS.maxPlannedUnitsPerProvider),
+});
+
+/**
+ * Validate a provider-supplied execution plan to prevent malformed units or
+ * uncontrolled request amplification before dispatch.
+ */
+export function validateProviderExecutionPlan(
+  raw: ProviderExecutionPlan,
+  maxUnits: number = EXECUTION_LIMITS.maxPlannedUnitsPerProvider,
+): ProviderExecutionPlan {
+  const parsed = executionPlanSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new TypeError("Invalid provider execution plan");
+  }
+  const effectiveMax = Math.min(
+    maxUnits,
+    EXECUTION_LIMITS.maxPlannedUnitsPerProvider,
+  );
+  if (parsed.data.units.length > effectiveMax) {
+    throw new TypeError("Provider execution plan exceeds maximum unit limit");
+  }
+  const seenIds = new Set<string>();
+  const units: ProviderExecutionUnit[] = [];
+  for (const unit of parsed.data.units) {
+    if (seenIds.has(unit.id)) {
+      throw new TypeError("Duplicate execution unit id: " + unit.id);
+    }
+    seenIds.add(unit.id);
+    units.push({
+      id: unit.id,
+      ...(unit.group !== undefined ? { group: unit.group } : {}),
+      query: {
+        text: unit.query.text,
+        filters: unit.query.filters as SearchFilters,
+      },
+      ...(unit.priority !== undefined ? { priority: unit.priority } : {}),
+      ...(unit.metadata !== undefined ? { metadata: unit.metadata } : {}),
+    });
+  }
+  return {
+    ...(parsed.data.strategy !== undefined
+      ? { strategy: parsed.data.strategy }
+      : {}),
+    ...(parsed.data.groups !== undefined
+      ? { groups: [...new Set(parsed.data.groups)] }
+      : {}),
+    units,
+  };
 }
 
 export interface FilterPushdownPlan {

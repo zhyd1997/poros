@@ -17,11 +17,16 @@ import {
   classifyCandidate,
   domainPatternSchema,
   isUrlAllowedByPlan,
+  planWebDiscoveryExecution,
   resolveDiscoveryPlan,
+  resolvePerScopeDiscoveryPlans,
   webSearchScopeSchema,
+  webSearchScopeStrategySchema,
+  type WebSearchScope,
 } from "./web-discovery.js";
 
 const firecrawlConfigSchema = z.strictObject({
+  scopeStrategy: webSearchScopeStrategySchema.default("combined"),
   scopes: z.array(webSearchScopeSchema).min(1).optional(),
   includeDomains: z.array(domainPatternSchema).min(1).max(20).optional(),
   excludeDomains: z.array(domainPatternSchema).min(1).max(20).optional(),
@@ -80,16 +85,31 @@ export function createFirecrawlProvider(
   if (!parsedConfig.success)
     throw new TypeError("Invalid Firecrawl configuration");
   const cfg = parsedConfig.data;
-  const plan = resolveDiscoveryPlan({
+  const planInput = {
     scopes: cfg.scopes,
     includeDomains: cfg.includeDomains,
     excludeDomains: cfg.excludeDomains,
     includeUncertainCandidates: cfg.includeUncertainCandidates,
-  });
+  };
+  const combinedPlan = resolveDiscoveryPlan(planInput);
+  const perScopePlans =
+    cfg.scopeStrategy === "per-scope"
+      ? resolvePerScopeDiscoveryPlans(planInput).scopePlans
+      : new Map<WebSearchScope, typeof combinedPlan>();
 
   return {
     id: "firecrawl",
     capabilities: structuredClone(firecrawlCapabilities),
+    planExecution({ queries, maxUnits }) {
+      return planWebDiscoveryExecution({
+        strategy: cfg.scopeStrategy,
+        combinedPlan,
+        scopePlans: perScopePlans,
+        queries,
+        maxUnits,
+        formatEffectiveQuery: (q, p) => buildFirecrawlQuery(q, p, 500),
+      });
+    },
     async searchPage(query, ctx) {
       const page = newPage();
       if (
@@ -103,11 +123,21 @@ export function createFirecrawlProvider(
       const key = await resolveApiKey(deps, ["FIRECRAWL_API_KEY"]);
       if (!key) return fail(page, "firecrawl", "unauthorized");
 
+      const requestedScope =
+        cfg.scopeStrategy === "per-scope" &&
+        ctx.unit?.group &&
+        perScopePlans.has(ctx.unit.group as WebSearchScope)
+          ? (ctx.unit.group as WebSearchScope)
+          : undefined;
+      const activePlan = requestedScope
+        ? perScopePlans.get(requestedScope)!
+        : combinedPlan;
+
       // Firecrawl /v2/search uses documented query operators (`site:`, `-site:`),
       // `limit`, `sources`, optional `tbs`/`country`/`location`, and `scrapeOptions`.
       const limit = Math.min(ctx.limit, cfg.maxResultsPerQuery ?? 100, 100);
       const body: Record<string, unknown> = {
-        query: buildFirecrawlQuery(query.text, plan, 500),
+        query: buildFirecrawlQuery(query.text, activePlan, 500),
         limit,
         sources: [{ type: "web" }],
       };
@@ -153,7 +183,7 @@ export function createFirecrawlProvider(
         }
         const data = item.data;
         const url = publicUrl(data.url);
-        if (!url || !isUrlAllowedByPlan(url, plan)) continue;
+        if (!url || !isUrlAllowedByPlan(url, activePlan)) continue;
 
         const title = cleanText(data.title ?? data.metadata?.title ?? "");
         if (!title) {
@@ -169,7 +199,7 @@ export function createFirecrawlProvider(
           title,
           text: excerptText,
         });
-        if (!candidateMatchesPlan(classification, plan)) continue;
+        if (!candidateMatchesPlan(classification, activePlan)) continue;
 
         const job = buildWebOpportunity({
           provider: "firecrawl",
@@ -178,6 +208,7 @@ export function createFirecrawlProvider(
           excerpt: excerptText,
           retrievedAt,
           classification,
+          ...(requestedScope ? { discoveryScope: requestedScope } : {}),
         });
         if (containsSecret(job, key)) {
           fail(page, "firecrawl", "invalid-response");

@@ -139,6 +139,7 @@ export interface UsageMetrics {
 export interface SearchError {
   stage?: "query-expansion";
   provider: string | null;
+  scope?: string;
   code:
     | "invalid-response"
     | "unauthorized"
@@ -151,6 +152,26 @@ export interface SearchError {
   retryable: boolean;
   retryAfterMs?: number;
 }
+export type ExecutionStopReason =
+  | "exhausted"
+  | "budget"
+  | "candidate-limit"
+  | "unauthorized"
+  | "deadline"
+  | "cancelled"
+  | "error"
+  | "repeated-cursor";
+export interface ScopeExecution {
+  scope: string;
+  status: "complete" | "partial" | "skipped" | "failed";
+  plannedUnits: number;
+  executedUnits: number;
+  attempts: number;
+  retrieved: number;
+  valid: number;
+  stopReason: ExecutionStopReason;
+  errorCodes?: SearchError["code"][];
+}
 export interface ProviderExecution {
   provider: string;
   status: "complete" | "partial" | "skipped" | "failed";
@@ -158,16 +179,14 @@ export interface ProviderExecution {
   attempts: number;
   retrieved: number;
   valid: number;
-  stopReason:
-    | "exhausted"
-    | "budget"
-    | "candidate-limit"
-    | "unauthorized"
-    | "deadline"
-    | "cancelled"
-    | "error"
-    | "repeated-cursor";
+  stopReason: ExecutionStopReason;
   usage: UsageMetrics;
+  strategy?: string;
+  plannedUnits?: number;
+  executedUnits?: number;
+  skippedUnits?: number;
+  configuredScopes?: string[];
+  scopes?: ScopeExecution[];
 }
 export interface ExpansionMetadata extends LlmSelection {
   status: "expanded" | "unchanged" | "fallback";
