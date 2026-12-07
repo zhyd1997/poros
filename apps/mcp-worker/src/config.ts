@@ -35,6 +35,8 @@ function parseAllowedOrigins(raw: string | undefined): Set<string> {
   return origins;
 }
 
+export const DEFAULT_MCP_REQUEST_DEADLINE_MS = 30_000;
+
 export function loadMcpWorkerConfig(env: McpWorkerBindings): McpWorkerConfig {
   const rawEnv = (env.MCP_ENV ?? "production").trim().toLowerCase();
   const mode: "local" | "production" =
@@ -86,6 +88,12 @@ export function loadMcpWorkerConfig(env: McpWorkerBindings): McpWorkerConfig {
       GATEWAY_LIMITS.maxResponseBodyBytes,
       4096,
       8 * 1024 * 1024,
+    ),
+    requestDeadlineMs: parsePositiveInt(
+      env.MCP_REQUEST_DEADLINE_MS,
+      DEFAULT_MCP_REQUEST_DEADLINE_MS,
+      100,
+      60_000,
     ),
   };
 }

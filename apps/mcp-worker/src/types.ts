@@ -12,6 +12,7 @@ export interface McpWorkerBindings {
   MCP_ALLOWED_ORIGINS?: string;
   MCP_MAX_REQUEST_BODY_BYTES?: string;
   MCP_MAX_RESPONSE_BODY_BYTES?: string;
+  MCP_REQUEST_DEADLINE_MS?: string;
   RL_MCP_PREAUTH?: RateLimiterBinding;
   RL_MCP_UNAUTHENTICATED?: RateLimiterBinding;
   RL_MCP_PRINCIPAL?: RateLimiterBinding;
@@ -23,11 +24,13 @@ export interface AuthenticatedMcpCaller {
   readonly capabilities: CapabilitiesResponse;
 }
 
+export type McpWorkerRouteLabel = "/health" | "/mcp" | "unknown";
+
 export interface McpWorkerLogEntry {
   readonly event: string;
   readonly requestId: string;
   readonly method?: string;
-  readonly path?: string;
+  readonly route?: McpWorkerRouteLabel;
   readonly principalId?: string;
   readonly status: number;
   readonly durationMs: number;
@@ -41,6 +44,7 @@ export interface McpWorkerConfig {
   readonly allowedOrigins: ReadonlySet<string>;
   readonly maxRequestBodyBytes: number;
   readonly maxResponseBodyBytes: number;
+  readonly requestDeadlineMs: number;
 }
 
 export interface McpWorkerRuntimeDeps {
@@ -48,6 +52,7 @@ export interface McpWorkerRuntimeDeps {
   readonly now?: () => Date;
   readonly logSink?: (entry: McpWorkerLogEntry) => void;
   readonly hostBounds?: Partial<AgentHostBounds>;
+  readonly requestDeadlineMs?: number;
 }
 
 export interface McpWorkerVariables {

@@ -1,6 +1,6 @@
 # Poros
 
-Poros (πόρος, “a way forward”) is an extensible, agent-agnostic, multi-provider job search engine (`v0.3.0`). Run it from the terminal (`apps/cli`), connect external AI agents over MCP (`apps/mcp` stdio or `apps/mcp-worker` remote Streamable HTTP), route upstream credentials through the Trusted Provider Gateway (`apps/gateway`), or embed `@workspace/core` / `@workspace/agent-runtime` directly. Results preserve source provenance, distinguish confirmed facts from inferred or unknown metadata, and report per-provider execution status and usage. Local searches require no database, web server, or LLM key.
+Poros (πόρος, “a way forward”) is an extensible, agent-agnostic, multi-provider job search engine (`v0.3.1`). Run it from the terminal (`apps/cli`), connect external AI agents over MCP (`apps/mcp` stdio or `apps/mcp-worker` remote Streamable HTTP), route upstream credentials through the Trusted Provider Gateway (`apps/gateway`), or embed `@workspace/core` / `@workspace/agent-runtime` directly. Results preserve source provenance, distinguish confirmed facts from inferred or unknown metadata, and report per-provider execution status and usage. Local searches require no database, web server, or LLM key.
 
 ## First search
 
@@ -14,7 +14,7 @@ pnpm poros search "Frontend" --providers mock --format json
 
 The mock returns two synthetic postings. To search real sources, enable one or more built-in providers (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `jobo`, `jobpostings`, `jobspipe`, `serpapi`, `theirstack`) and supply runtime credentials (Direct mode) or connect to a Poros Trusted Provider Gateway (`POROS_EXECUTION_MODE=gateway`). [Provider setup and capability matrix](docs/providers.md)
 
-## External Agents & MCP (`v0.3.0`)
+## External Agents & MCP (`v0.3.1`)
 
 Build and start the local stdio MCP server (defaults to Gateway mode; set `POROS_EXECUTION_MODE=fixture` for offline synthetic fixtures):
 

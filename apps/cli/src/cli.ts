@@ -1,9 +1,14 @@
 import { readFileSync } from "node:fs";
 import {
-  SearchEngine,
+  AgentRuntimeError,
+  collectExecutionDiagnostics,
+  collectRuntimeSecrets,
+  executeAssembledSearch,
+  formatProviderPlanSummary,
+} from "@workspace/agent-runtime";
+import {
   employmentType,
   searchRequestSchema,
-  type ProviderExecution,
   type SearchFilters,
   type SearchResult,
 } from "@workspace/core";
@@ -23,46 +28,14 @@ const cliVersion = (() => {
     const pkg = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "0.3.0";
+    return pkg.version ?? "0.3.1";
   } catch {
-    return "0.3.0";
+    return "0.3.1";
   }
 })();
 
 function terminal(text: string) {
   return text.replace(/[\p{Cc}\p{Cf}]/gu, " ");
-}
-
-function formatProviderPlanSummary(p: ProviderExecution): string | null {
-  if (!p.strategy && !p.scopes?.length) return null;
-  const parts: string[] = [];
-  if (p.strategy) parts.push(p.strategy);
-  if (p.scopes?.length) {
-    const executed = p.scopes.filter((s) => s.status !== "skipped");
-    const skipped = p.scopes.filter((s) => s.status === "skipped");
-    const failed = p.scopes.filter((s) => s.status === "failed");
-    parts.push(`${executed.length}/${p.scopes.length} scopes executed`);
-    if (skipped.length) {
-      parts.push(
-        "skipped: " +
-          skipped.map((s) => `${s.scope} (${s.stopReason})`).join(", "),
-      );
-    }
-    if (failed.length) {
-      parts.push(
-        "failed: " +
-          failed.map((s) => `${s.scope} (${s.stopReason})`).join(", "),
-      );
-    }
-  } else {
-    if (p.configuredScopes?.length) {
-      parts.push("scopes: " + p.configuredScopes.join(", "));
-    }
-    if (p.plannedUnits !== undefined && p.executedUnits !== undefined) {
-      parts.push(`${p.executedUnits}/${p.plannedUnits} units`);
-    }
-  }
-  return `${p.provider} [${parts.join(" · ")}]`;
 }
 
 function searchText(result: SearchResult) {
@@ -130,9 +103,11 @@ async function main(argv: string[]) {
   const interrupt = new AbortController();
   const cancel = () => interrupt.abort();
   process.on("SIGINT", cancel);
-  const redactList = process.env.POROS_GATEWAY_TOKEN
-    ? [process.env.POROS_GATEWAY_TOKEN]
-    : [];
+  let redactList = collectRuntimeSecrets({
+    executionConfig: { mode: "direct" },
+    extraSecrets: [process.env.POROS_GATEWAY_TOKEN],
+    directEnv: process.env,
+  });
   try {
     const { command, values, ...args } = parse(argv);
     json = values.format === "json";
@@ -148,11 +123,14 @@ async function main(argv: string[]) {
       values["execution-mode"],
       process.env,
     );
-    const config = await loadConfig(values.config, command === "validate");
-    const { registry, catalog, expanders, gatewayClient } = assemble(
-      config,
+    redactList = collectRuntimeSecrets({
       executionConfig,
-    );
+      extraSecrets: [process.env.POROS_GATEWAY_TOKEN],
+      directEnv: process.env,
+    });
+    const config = await loadConfig(values.config, command === "validate");
+    const assembled = assemble(config, executionConfig);
+    const { catalog, gatewayClient } = assembled;
     if (command === "list") {
       if (executionConfig.mode === "gateway" && gatewayClient) {
         const capabilities = await gatewayClient.capabilities(interrupt.signal);
@@ -273,34 +251,27 @@ async function main(argv: string[]) {
         values["page-size"],
         "--page-size",
       );
-    const engine = new SearchEngine(registry, undefined, expanders);
     const llm = config.llm && {
       provider: config.llm.provider,
       model: config.llm.model,
     };
-    const result = await engine.search(request.data, {
+    const result = await executeAssembledSearch({
+      assembled,
+      request: request.data,
       providers,
       policy,
       llm,
       signal: interrupt.signal,
     });
-    for (const issue of result.errors) {
-      const target = issue.provider
-        ? issue.scope
-          ? `${issue.provider} [${issue.scope}]`
-          : issue.provider
-        : "query-expansion";
-      console.error(target + " — " + issue.code);
+    const diagnostics = collectExecutionDiagnostics(result);
+    for (const line of diagnostics.errorLines) {
+      console.error(line);
     }
-    for (const p of result.metadata.providers) {
-      if (p.status !== "complete") {
-        const planSummary = formatProviderPlanSummary(p);
-        console.error(
-          planSummary
-            ? `${p.provider} — ${p.status} (${p.stopReason}) · ${planSummary.slice(p.provider.length + 1)}`
-            : `${p.provider} — ${p.status} (${p.stopReason})`,
-        );
-      }
+    for (const line of diagnostics.providerWarnings) {
+      console.error(line);
+    }
+    if (diagnostics.responseLimitNotice) {
+      console.error(diagnostics.responseLimitNotice);
     }
     emit(result, json ? "" : searchText(result));
     return interrupt.signal.aborted
@@ -316,7 +287,9 @@ async function main(argv: string[]) {
       ? error.message
       : error instanceof GatewayClientError
         ? `Gateway error (${error.code}): ${error.message}`
-        : "Search execution failed.";
+        : error instanceof AgentRuntimeError
+          ? error.message
+          : "Search execution failed.";
     const message = redactSecretText(rawMessage, redactList);
     console.error(message);
     if (json)

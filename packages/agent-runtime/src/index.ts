@@ -17,6 +17,7 @@ export {
   providerPlanValidationSchema,
   providerStatusEntrySchema,
   rankedOpportunitySchema,
+  responseLimitSchema,
   safeProviderOptionsSchema,
   scopeExecutionSchema,
   searchResultSchema,
@@ -32,6 +33,7 @@ export {
   type ProviderAvailabilityStatus,
   type ProviderPlanValidation,
   type ProviderStatusEntry,
+  type ResponseLimit,
   type SafeProviderOptions,
   type ValidateRequestInput,
   type ValidateRequestResult,
@@ -66,6 +68,33 @@ export {
   type LlmRuntimeConfig,
   type ProviderConfigEntry,
 } from "./assembly.js";
+
+export {
+  abortReasonOf,
+  createRequestLifecycle,
+  isAbortError,
+  isTimeoutError,
+  raceWithSignal,
+  type RequestLifecycle,
+  type RequestLifecycleOptions,
+} from "./lifecycle.js";
+
+export {
+  fitSearchResultToByteLimit,
+  utf8ByteLength,
+  type FitSearchResultOptions,
+} from "./response-budget.js";
+
+export {
+  collectExecutionDiagnostics,
+  collectRuntimeSecrets,
+  executeAssembledSearch,
+  formatProviderPlanSummary,
+  formatSearchErrorTarget,
+  type CollectRuntimeSecretsParams,
+  type ExecuteAssembledSearchParams,
+  type SearchExecutionDiagnostics,
+} from "./execution.js";
 
 export {
   AgentRuntime,
