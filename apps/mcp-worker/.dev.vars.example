@@ -1,0 +1,9 @@
+# Local development overrides for Poros Remote MCP Worker (`wrangler dev`).
+# Copy to `.dev.vars` locally (never commit `.dev.vars`).
+# Note: Poros MCP Worker NEVER stores upstream provider API keys or Gateway tokens.
+# Callers authenticate per request with `Authorization: Bearer <POROS_GATEWAY_TOKEN>`.
+
+MCP_ENV=local
+MCP_GATEWAY_URL=http://127.0.0.1:8787
+MCP_GATEWAY_ALLOW_INSECURE_LOCAL=true
+MCP_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000

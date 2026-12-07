@@ -1,30 +1,18 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import {
-  ProviderRegistry,
+  AgentRuntimeError,
+  assembleSearchRuntime,
+  resolveExecutionConfig as resolveSharedExecutionConfig,
+  type ResolvedExecutionConfig as SharedResolvedExecutionConfig,
+} from "@workspace/agent-runtime";
+import {
   executionPolicySchema,
   llmSelectionSchema,
   searchRequestSchema,
-  type QueryExpander,
 } from "@workspace/core";
-import {
-  GatewayClient,
-  GatewayConfigError,
-  createGatewayQueryExpander,
-  createGatewaySearchProvider,
-  validateGatewayClientConfig,
-  type ValidatedGatewayClientConfig,
-} from "@workspace/gateway-client";
-import {
-  builtInProviders,
-  environmentCredentialResolver,
-  findBuiltInProvider,
-} from "@workspace/providers";
-import {
-  createMockQueryExpander,
-  createOpenAICompatibleQueryExpander,
-  environmentLlmCredentialResolver,
-} from "@workspace/llm";
+import type { ValidatedGatewayClientConfig } from "@workspace/gateway-client";
+import { findBuiltInProvider } from "@workspace/providers";
 
 export class InputError extends Error {}
 
@@ -66,46 +54,26 @@ export function resolveExecutionConfig(
   flagMode: string | undefined,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ResolvedExecutionConfig {
-  const rawMode = (flagMode ?? env.POROS_EXECUTION_MODE ?? "direct")
-    .trim()
-    .toLowerCase();
-  if (rawMode !== "direct" && rawMode !== "gateway") {
-    throw new InputError(
-      "Invalid POROS_EXECUTION_MODE. Use 'direct' or 'gateway'.",
-    );
-  }
-  if (rawMode === "direct") {
-    return { mode: "direct" };
-  }
-
-  const baseUrl = env.POROS_GATEWAY_URL ?? "";
-  const token = env.POROS_GATEWAY_TOKEN ?? "";
-  const allowInsecureLocalhost =
-    env.POROS_GATEWAY_ALLOW_INSECURE_LOCAL?.trim().toLowerCase() === "true";
-
-  if (!baseUrl.trim()) {
-    throw new InputError(
-      "Gateway mode requires POROS_GATEWAY_URL (no fallback to direct mode).",
-    );
-  }
-  if (!token.trim()) {
-    throw new InputError(
-      "Gateway mode requires POROS_GATEWAY_TOKEN (no fallback to direct mode).",
-    );
-  }
-
   try {
-    const gateway = validateGatewayClientConfig({
-      baseUrl,
-      token,
-      allowInsecureLocalhost,
+    const resolved = resolveSharedExecutionConfig({
+      overrideMode: flagMode,
+      env,
+      defaultMode: "direct",
+      allowDirectMode: true,
+      allowFixtureMode: false,
     });
-    return { mode: "gateway", gateway };
-  } catch (error) {
-    if (error instanceof GatewayConfigError) {
-      throw new InputError(error.message);
+    if (resolved.mode === "direct") {
+      return { mode: "direct" };
+    }
+    if (resolved.mode === "gateway" && resolved.gateway) {
+      return { mode: "gateway", gateway: resolved.gateway };
     }
     throw new InputError("Invalid Gateway configuration.");
+  } catch (error) {
+    if (error instanceof AgentRuntimeError) {
+      throw new InputError(error.message);
+    }
+    throw error;
   }
 }
 
@@ -159,144 +127,23 @@ export function assemble(
   config: Awaited<ReturnType<typeof loadConfig>>,
   executionConfig: ResolvedExecutionConfig = { mode: "direct" },
 ) {
-  const registry = new ProviderRegistry();
-
-  if (executionConfig.mode === "gateway") {
-    const client = new GatewayClient({
-      baseUrl: executionConfig.gateway.baseUrl,
-      token: executionConfig.gateway.token,
-      allowInsecureLocalhost:
-        executionConfig.gateway.baseUrl.startsWith("http://"),
-      timeoutMs: executionConfig.gateway.timeoutMs,
-      maxResponseBytes: executionConfig.gateway.maxResponseBytes,
+  try {
+    const sharedConfig: SharedResolvedExecutionConfig =
+      executionConfig.mode === "gateway"
+        ? { mode: "gateway", gateway: executionConfig.gateway }
+        : { mode: "direct" };
+    return assembleSearchRuntime({
+      executionConfig: sharedConfig,
+      providers: config.providers,
+      llm: config.llm,
+      env: process.env,
     });
-
-    const catalog = builtInProviders.map((descriptor) => {
-      const settings = config.providers?.[descriptor.id];
-      const shouldBuild =
-        !descriptor.requiresConfig ||
-        Boolean(settings?.enabled || settings?.options);
-      let plannerAdapter;
-      if (shouldBuild) {
-        try {
-          // Instantiate locally ONLY to validate options and reuse deterministic,
-          // credential-free `planExecution` (e.g. Exa/Firecrawl per-scope planning).
-          plannerAdapter = descriptor.create(settings?.options, {});
-        } catch {
-          throw new InputError(
-            descriptor.requiresConfig && descriptor.setupHint
-              ? descriptor.setupHint
-              : "Invalid options for " + descriptor.id + ".",
-          );
-        }
-      }
-      if (plannerAdapter) {
-        registry.register(
-          createGatewaySearchProvider({
-            id: descriptor.id,
-            capabilities: plannerAdapter.capabilities,
-            ...(settings?.options !== undefined
-              ? { options: settings.options }
-              : {}),
-            ...(plannerAdapter.planExecution
-              ? { planExecution: plannerAdapter.planExecution }
-              : {}),
-            client,
-          }),
-        );
-      }
-      return {
-        id: descriptor.id,
-        category: descriptor.category,
-        enabled: settings?.enabled ?? false,
-        configured: settings !== undefined,
-        ready: Boolean(plannerAdapter),
-        requiresConfig: descriptor.requiresConfig,
-        credentials: "gateway-managed" as const,
-        capabilities: plannerAdapter?.capabilities ?? descriptor.capabilities,
-        fixture: descriptor.fixture ?? false,
-        ...(descriptor.setupHint ? { setupHint: descriptor.setupHint } : {}),
-      };
-    });
-
-    const expanders: QueryExpander[] = [];
-    if (config.llm) {
-      if (config.llm.provider === "mock") {
-        expanders.push(
-          createMockQueryExpander({ [config.llm.model]: config.llm.queries }),
-        );
-      } else {
-        expanders.push(createGatewayQueryExpander(client, "openai-compatible"));
-      }
+  } catch (error) {
+    if (error instanceof AgentRuntimeError) {
+      throw new InputError(error.message);
     }
-    return { registry, catalog, expanders, gatewayClient: client };
+    throw error;
   }
-
-  const deps = {
-    resolveCredential: environmentCredentialResolver(process.env),
-  };
-  const catalog = builtInProviders.map((descriptor) => {
-    const settings = config.providers?.[descriptor.id];
-    const shouldBuild =
-      !descriptor.requiresConfig ||
-      Boolean(settings?.enabled || settings?.options);
-    let adapter;
-    if (shouldBuild) {
-      try {
-        adapter = descriptor.create(settings?.options, deps);
-      } catch {
-        throw new InputError(
-          descriptor.requiresConfig && descriptor.setupHint
-            ? descriptor.setupHint
-            : "Invalid options for " + descriptor.id + ".",
-        );
-      }
-    }
-    if (adapter) registry.register(adapter);
-    const sandboxNoKey =
-      descriptor.id === "jobspipe" && settings?.options?.sandbox === true;
-    const needsCredentials =
-      descriptor.credentialEnvVars.length > 0 && !sandboxNoKey;
-    const hasCredentials =
-      !needsCredentials ||
-      descriptor.credentialEnvVars.some((name) => Boolean(process.env[name]));
-    return {
-      id: descriptor.id,
-      category: descriptor.category,
-      enabled: settings?.enabled ?? false,
-      configured: settings !== undefined,
-      ready: Boolean(adapter) && hasCredentials,
-      requiresConfig: descriptor.requiresConfig,
-      credentials: !needsCredentials
-        ? ("not-required" as const)
-        : hasCredentials
-          ? ("present" as const)
-          : ("missing" as const),
-      capabilities: adapter?.capabilities ?? descriptor.capabilities,
-      fixture: descriptor.fixture ?? false,
-      ...(descriptor.setupHint ? { setupHint: descriptor.setupHint } : {}),
-    };
-  });
-
-  const expanders: QueryExpander[] = [];
-  if (config.llm) {
-    if (config.llm.provider === "mock") {
-      expanders.push(
-        createMockQueryExpander({ [config.llm.model]: config.llm.queries }),
-      );
-    } else {
-      try {
-        expanders.push(
-          createOpenAICompatibleQueryExpander(config.llm.options, {
-            resolveCredential: environmentLlmCredentialResolver(process.env),
-          }),
-        );
-      } catch {
-        throw new InputError("Invalid options in llm.");
-      }
-    }
-  }
-  return { registry, catalog, expanders, gatewayClient: undefined };
 }
 
 export function selection(

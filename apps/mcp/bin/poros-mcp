@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+import { runStdioCli } from "../dist/stdio.js";
+
+await runStdioCli();

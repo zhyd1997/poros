@@ -229,7 +229,7 @@ export class GatewayClient {
     deps: GatewayClientDependencies = {},
   ) {
     this.config = validateGatewayClientConfig(config);
-    this.#fetch = deps.fetch ?? fetch;
+    this.#fetch = deps.fetch ?? ((input, init) => fetch(input, init));
     this.#now = deps.now ?? (() => Date.now());
   }
 

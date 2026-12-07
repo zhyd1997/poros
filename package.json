@@ -1,9 +1,10 @@
 {
   "name": "poros",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "keywords": [
     "cli",
+    "mcp",
     "job-search",
     "turborepo",
     "typescript"
@@ -22,7 +23,8 @@
     "prepare": "husky",
     "test": "turbo test",
     "typecheck": "turbo typecheck",
-    "poros": "node apps/cli/bin/poros"
+    "poros": "node apps/cli/bin/poros",
+    "poros-mcp": "node apps/mcp/bin/poros-mcp"
   },
   "devDependencies": {
     "@workspace/typescript-config": "workspace:*",

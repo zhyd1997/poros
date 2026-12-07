@@ -40,11 +40,20 @@
     "@workspace/gateway-client#test": {
       "dependsOn": ["build"]
     },
+    "@workspace/agent-runtime#test": {
+      "dependsOn": ["build"]
+    },
     "@workspace/gateway#test": {
       "dependsOn": ["^build"]
     },
     "poros-cli#test": {
       "dependsOn": ["build"]
+    },
+    "poros-mcp#test": {
+      "dependsOn": ["build"]
+    },
+    "@workspace/mcp-worker#test": {
+      "dependsOn": ["^build"]
     }
   }
 }
