@@ -33,6 +33,7 @@ export interface GatewayAppEnv {
   Bindings: CloudflareBindings & {
     GATEWAY_PRINCIPALS_JSON?: string;
     GATEWAY_LLM_POLICY_JSON?: string;
+    GATEWAY_PROVIDER_TIMEOUTS_JSON?: string;
   };
   Variables: GatewayVariables;
 }

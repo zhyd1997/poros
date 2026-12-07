@@ -1,5 +1,6 @@
 import {
   EXECUTION_LIMITS,
+  describeProviderFilterCapabilities,
   employmentType,
   planFilterPushdown,
   rankingCriterionSchema,
@@ -8,6 +9,7 @@ import {
   upstreamFilterKeySchema,
   validateProviderExecutionPlan,
   type ExecutionPolicy,
+  type PublicationVerifier,
   type SearchClock,
   type SearchResult,
 } from "@workspace/core";
@@ -22,6 +24,7 @@ import {
 } from "@workspace/gateway-contracts";
 import {
   builtInProviders,
+  createPublicPagePublicationVerifier,
   findBuiltInProvider,
   webSearchScopeSchema,
   type ProviderRuntimeDependencies,
@@ -42,11 +45,18 @@ import {
   raceWithSignal,
 } from "./lifecycle.js";
 import {
+  providerTimeoutCeilingFor,
   resolveHostBounds,
   validateHostedProviderOptionCeilings,
   validatePolicyAgainstBounds,
   type AgentHostBounds,
 } from "./limits.js";
+import {
+  RECOMMENDED_RESPONSE_BYTE_BUDGETS,
+  projectSearchResult,
+  responseProjectionSchema,
+  type ProjectedSearchResult,
+} from "./projection.js";
 import { fitSearchResultToByteLimit } from "./response-budget.js";
 import {
   AGENT_SCHEMA_VERSION,
@@ -56,6 +66,7 @@ import {
   findForbiddenTopLevelKeys,
   listProvidersInputSchema,
   listProvidersResultSchema,
+  projectedSearchResultSchema,
   searchResultSchema,
   validateRequestResultSchema,
   type AgentCapabilitiesResult,
@@ -63,7 +74,9 @@ import {
   type ExecutionMode,
   type ListProvidersInput,
   type ListProvidersResult,
+  type ListProvidersSummary,
   type ProviderPlanValidation,
+  type ProviderReasonCode,
   type ProviderStatusEntry,
   type ValidateRequestResult,
   type ValidationIssue,
@@ -89,7 +102,7 @@ export interface AgentCallContext {
    * Optional wire-byte measurer (e.g., MCP CallToolResult + text summary +
    * JSON-RPC/SSE framing overhead) used by deterministic result fitting.
    */
-  readonly measureResponseBytes?: (candidate: SearchResult) => number;
+  readonly measureResponseBytes?: (candidate: ProjectedSearchResult) => number;
 }
 
 export interface AgentRuntimeAuthMetadata {
@@ -115,6 +128,7 @@ export interface AgentRuntimeOptions {
   readonly allowInsecureLocalhost?: boolean;
   readonly gatewayDeps?: GatewayClientDependencies;
   readonly providerDeps?: Partial<ProviderRuntimeDependencies>;
+  readonly publicationVerifier?: PublicationVerifier;
   readonly llmFetch?: typeof fetch;
   readonly clock?: SearchClock;
   readonly authMetadata?: AgentRuntimeAuthMetadata;
@@ -198,6 +212,38 @@ function sanitizeDirectReason(
   return undefined;
 }
 
+function buildListProvidersSummary(
+  providers: readonly ProviderStatusEntry[],
+): ListProvidersSummary {
+  const selectableSearchProviders: string[] = [];
+  const requiresConfigProviders: string[] = [];
+  const unauthorizedProviders: string[] = [];
+  const disabledProviders: string[] = [];
+  const blockedProviders: string[] = [];
+
+  for (const entry of providers) {
+    if (entry.status === "available" && entry.operations.includes("search")) {
+      selectableSearchProviders.push(entry.id);
+    } else if (entry.status === "requires-config") {
+      requiresConfigProviders.push(entry.id);
+    } else if (entry.status === "unauthorized") {
+      unauthorizedProviders.push(entry.id);
+    } else if (entry.status === "disabled") {
+      disabledProviders.push(entry.id);
+    } else if (entry.status === "blocked") {
+      blockedProviders.push(entry.id);
+    }
+  }
+
+  return {
+    selectableSearchProviders,
+    requiresConfigProviders,
+    unauthorizedProviders,
+    disabledProviders,
+    blockedProviders,
+  };
+}
+
 export class AgentRuntime {
   readonly executionMode: ExecutionMode;
   readonly hostBounds: AgentHostBounds;
@@ -227,9 +273,93 @@ export class AgentRuntime {
     });
   }
 
+  #resolveEffectiveProviderMaxTimeouts(
+    gatewayCaps?: CapabilitiesResponse,
+  ): Record<string, number> {
+    const effectiveMaxTimeout = gatewayCaps
+      ? Math.min(this.hostBounds.maxTimeoutMs, gatewayCaps.limits.maxTimeoutMs)
+      : this.hostBounds.maxTimeoutMs;
+    const out: Record<string, number> = {};
+
+    const candidateIds = new Set<string>([
+      ...Object.keys(this.hostBounds.providerMaxTimeouts),
+      ...Object.keys(gatewayCaps?.limits.providerMaxTimeoutMs ?? {}),
+    ]);
+
+    for (const id of candidateIds) {
+      const hostCeiling = providerTimeoutCeilingFor(this.hostBounds, id);
+      const gatewayCeiling = gatewayCaps
+        ? (gatewayCaps.limits.providerMaxTimeoutMs?.[id] ??
+          gatewayCaps.limits.maxTimeoutMs)
+        : hostCeiling;
+      const effective = Math.max(
+        100,
+        Math.min(
+          hostCeiling,
+          gatewayCeiling,
+          this.hostBounds.maxProviderTimeoutMs,
+        ),
+      );
+      if (effective !== effectiveMaxTimeout) {
+        out[id] = effective;
+      }
+    }
+    return out;
+  }
+
+  #resolveEffectiveBounds(gatewayCaps?: CapabilitiesResponse): AgentHostBounds {
+    if (!gatewayCaps) return this.hostBounds;
+    const providerMaxTimeouts =
+      this.#resolveEffectiveProviderMaxTimeouts(gatewayCaps);
+    return {
+      ...this.hostBounds,
+      maxProviderPageSize: Math.min(
+        this.hostBounds.maxProviderPageSize,
+        gatewayCaps.limits.maxPageSize,
+      ),
+      maxTimeoutMs: Math.min(
+        this.hostBounds.maxTimeoutMs,
+        gatewayCaps.limits.maxTimeoutMs,
+      ),
+      providerMaxTimeouts,
+    };
+  }
+
+  #resolveDefaultProviderTimeouts(
+    selectedProviders: readonly string[],
+    rawExecution: AgentSearchInput["execution"] | undefined,
+    boundedPolicy: ExecutionPolicy,
+    bounds: AgentHostBounds,
+  ): Record<string, number> | undefined {
+    const resolved: Record<string, number> = {
+      ...boundedPolicy.providerTimeouts,
+    };
+    const callerSetGlobalTimeout = rawExecution?.timeoutMs !== undefined;
+    for (const providerId of selectedProviders) {
+      if (resolved[providerId] !== undefined) continue;
+      if (callerSetGlobalTimeout) continue;
+      const descriptor = findBuiltInProvider(providerId);
+      if (!descriptor?.defaultTimeoutMs) continue;
+      const ceiling = providerTimeoutCeilingFor(bounds, providerId);
+      if (
+        descriptor.defaultTimeoutMs > boundedPolicy.timeoutMs &&
+        ceiling > boundedPolicy.timeoutMs
+      ) {
+        resolved[providerId] = Math.min(
+          descriptor.defaultTimeoutMs,
+          ceiling,
+          bounds.maxProviderTimeoutMs,
+          boundedPolicy.deadlineMs,
+        );
+      }
+    }
+    return Object.keys(resolved).length > 0 ? resolved : undefined;
+  }
+
   #resolveGatewayClient(
     context?: AgentCallContext,
     remainingDeadlineMs?: number,
+    minProviderTimeoutMs?: number,
   ): GatewayClient {
     if (this.#options.executionConfig.mode !== "gateway") {
       throw new AgentRuntimeError({
@@ -253,9 +383,20 @@ export class AgentRuntime {
 
     if (perRequestToken && baseUrl) {
       const capLimits = context?.gatewayCapabilities?.limits;
-      const baseTimeout = capLimits
+      const defaultTimeout = capLimits
         ? Math.min(this.hostBounds.maxTimeoutMs, capLimits.maxTimeoutMs)
         : this.hostBounds.maxTimeoutMs;
+      const providerTimeouts = Object.values(
+        this.#resolveEffectiveProviderMaxTimeouts(context?.gatewayCapabilities),
+      );
+      const baseTimeout = Math.min(
+        this.hostBounds.maxProviderTimeoutMs,
+        Math.max(
+          defaultTimeout,
+          minProviderTimeoutMs ?? 0,
+          ...providerTimeouts,
+        ),
+      );
       const maxResponseBytes =
         capLimits?.maxResponseBodyBytes ??
         this.#options.executionConfig.gateway?.maxResponseBytes ??
@@ -276,10 +417,21 @@ export class AgentRuntime {
 
     if (this.#options.executionConfig.gateway) {
       const capLimits = context?.gatewayCapabilities?.limits;
-      const baseTimeout = Math.min(
+      const defaultTimeout = Math.min(
         this.#options.executionConfig.gateway.timeoutMs,
         this.hostBounds.maxTimeoutMs,
         ...(capLimits ? [capLimits.maxTimeoutMs] : []),
+      );
+      const providerTimeouts = Object.values(
+        this.#resolveEffectiveProviderMaxTimeouts(context?.gatewayCapabilities),
+      );
+      const baseTimeout = Math.min(
+        this.hostBounds.maxProviderTimeoutMs,
+        Math.max(
+          defaultTimeout,
+          minProviderTimeoutMs ?? 0,
+          ...providerTimeouts,
+        ),
       );
       return new GatewayClient(
         {
@@ -347,6 +499,8 @@ export class AgentRuntime {
     const effectiveMaxTimeoutMs = gatewayCaps
       ? Math.min(this.hostBounds.maxTimeoutMs, gatewayCaps.limits.maxTimeoutMs)
       : this.hostBounds.maxTimeoutMs;
+    const effectiveProviderMaxTimeouts =
+      this.#resolveEffectiveProviderMaxTimeouts(gatewayCaps);
     const llmCap = gatewayCaps?.providers.find(
       (p) => p.id === "openai-compatible",
     );
@@ -364,6 +518,8 @@ export class AgentRuntime {
       supportedSearchSchemaVersions: [1],
       executionMode: this.executionMode,
       availableExecutionModes,
+      responseProjections: [...responseProjectionSchema.options],
+      recommendedResponseByteBudgets: [...RECOMMENDED_RESPONSE_BYTE_BUDGETS],
       filters: {
         supportedKeys: [...upstreamFilterKeySchema.options],
         employmentTypes: [...employmentType.options],
@@ -387,6 +543,7 @@ export class AgentRuntime {
           maxTotalPlannedUnits: EXECUTION_LIMITS.maxTotalPlannedUnits,
           maxRetries: EXECUTION_LIMITS.maxRetries,
           maxTimeoutMs: EXECUTION_LIMITS.maxTimeoutMs,
+          maxProviderTimeoutMs: EXECUTION_LIMITS.maxTimeoutMs,
           maxDeadlineMs: EXECUTION_LIMITS.maxDeadlineMs,
         },
         hostBounds: {
@@ -399,6 +556,10 @@ export class AgentRuntime {
           maxTotalRequestBudget: this.hostBounds.maxTotalRequestBudget,
           maxRetries: this.hostBounds.maxRetries,
           maxTimeoutMs: effectiveMaxTimeoutMs,
+          maxProviderTimeoutMs: this.hostBounds.maxProviderTimeoutMs,
+          ...(Object.keys(effectiveProviderMaxTimeouts).length > 0
+            ? { providerMaxTimeoutMs: effectiveProviderMaxTimeouts }
+            : {}),
           maxDeadlineMs: this.hostBounds.maxDeadlineMs,
           maxRequestBytes: this.hostBounds.maxRequestBytes,
           maxResponseBytes: this.hostBounds.maxResponseBytes,
@@ -439,6 +600,7 @@ export class AgentRuntime {
         scopeAwareDiscovery: true,
         webDiscoveryScopes: [...webSearchScopeSchema.options],
         fixtureMode: availableExecutionModes.includes("fixture"),
+        publicationVerification: this.hostBounds.allowPublicationVerification,
       },
       authentication: {
         ...auth,
@@ -531,6 +693,12 @@ export class AgentRuntime {
           }
         }
 
+        const effectiveMaxTimeoutMs = Math.min(
+          this.hostBounds.maxTimeoutMs,
+          capabilities.limits.maxTimeoutMs,
+        );
+        const effectiveProviderMaxTimeouts =
+          this.#resolveEffectiveProviderMaxTimeouts(capabilities);
         const capMap = new Map(capabilities.providers.map((p) => [p.id, p]));
         const providers: ProviderStatusEntry[] = [];
 
@@ -539,21 +707,32 @@ export class AgentRuntime {
           const hasDefaultConfig = Boolean(
             this.#options.defaultProviderOptions?.[descriptor.id],
           );
+          const effectiveCapabilities =
+            cap?.capabilities ?? descriptor.capabilities;
+          const filterModes = describeProviderFilterCapabilities(
+            effectiveCapabilities,
+          );
+          const providerTimeoutMs = effectiveProviderMaxTimeouts[descriptor.id];
+
           if (!cap || !cap.operations.includes("search")) {
+            const isFixture = descriptor.fixture ?? false;
             providers.push({
               id: descriptor.id,
               category: descriptor.category,
               status: "unauthorized",
+              reasonCode: "principal-unauthorized",
               supported: true,
               authorized: false,
               configured: hasDefaultConfig,
               available: false,
               requiresConfig: descriptor.requiresConfig,
-              fixture: descriptor.fixture ?? false,
+              fixture: isFixture,
               operations: cap ? [...cap.operations] : [],
-              capabilities: cap?.capabilities ?? descriptor.capabilities,
-              reason:
-                "Not authorized to search for the current principal on this Gateway.",
+              capabilities: effectiveCapabilities,
+              filterModes,
+              reason: isFixture
+                ? "Testing-only fixture provider; intentionally disabled and unauthorized for production Gateway principals."
+                : "Not authorized to search for the current principal on this Gateway.",
             });
             continue;
           }
@@ -565,11 +744,17 @@ export class AgentRuntime {
             : requiresAdditionalConfig
               ? "requires-config"
               : "available";
+          const reasonCode: ProviderReasonCode = !cap.available
+            ? "disabled-in-environment"
+            : requiresAdditionalConfig
+              ? "requires-config"
+              : "ready";
 
           providers.push({
             id: descriptor.id,
             category: cap.category,
             status,
+            reasonCode,
             supported: true,
             authorized: true,
             configured: !cap.requiresConfig || hasDefaultConfig,
@@ -577,7 +762,11 @@ export class AgentRuntime {
             requiresConfig: cap.requiresConfig,
             fixture: cap.fixture,
             operations: [...cap.operations],
-            capabilities: cap.capabilities ?? descriptor.capabilities,
+            capabilities: effectiveCapabilities,
+            filterModes,
+            ...(providerTimeoutMs !== undefined
+              ? { maxTimeoutMs: providerTimeoutMs }
+              : {}),
             quotaUnits: cap.quotaUnits,
             ...(cap.unavailableReason
               ? { reason: redactSecretText(cap.unavailableReason, secrets) }
@@ -601,6 +790,11 @@ export class AgentRuntime {
               : llmCap.available
                 ? "available"
                 : "disabled",
+            reasonCode: !canExpand
+              ? "principal-unauthorized"
+              : llmCap.available
+                ? "ready"
+                : "disabled-in-environment",
             supported: true,
             authorized: canExpand,
             configured: canExpand && llmCap.available,
@@ -624,6 +818,7 @@ export class AgentRuntime {
               id: blocked.id,
               category: blocked.category,
               status: "blocked",
+              reasonCode: "blocked",
               supported: false,
               authorized: false,
               configured: false,
@@ -640,6 +835,7 @@ export class AgentRuntime {
           schemaVersion: AGENT_SCHEMA_VERSION,
           executionMode: "gateway",
           principalId: capabilities.principalId,
+          summary: buildListProvidersSummary(providers),
           providers,
           limits: {
             maxProviders: this.hostBounds.maxProviders,
@@ -647,10 +843,10 @@ export class AgentRuntime {
               this.hostBounds.maxProviderPageSize,
               capabilities.limits.maxPageSize,
             ),
-            maxTimeoutMs: Math.min(
-              this.hostBounds.maxTimeoutMs,
-              capabilities.limits.maxTimeoutMs,
-            ),
+            maxTimeoutMs: effectiveMaxTimeoutMs,
+            ...(Object.keys(effectiveProviderMaxTimeouts).length > 0
+              ? { providerMaxTimeoutMs: effectiveProviderMaxTimeouts }
+              : {}),
             maxRequestBudget: this.hostBounds.maxRequestBudget,
             maxTotalRequestBudget: this.hostBounds.maxTotalRequestBudget,
           },
@@ -668,6 +864,7 @@ export class AgentRuntime {
             id: descriptor.id,
             category: descriptor.category,
             status: isMock ? "available" : "disabled",
+            reasonCode: isMock ? "ready" : "disabled-in-environment",
             supported: true,
             authorized: isMock,
             configured: isMock,
@@ -676,6 +873,9 @@ export class AgentRuntime {
             fixture: descriptor.fixture ?? false,
             operations: isMock ? ["search"] : [],
             capabilities: descriptor.capabilities,
+            filterModes: describeProviderFilterCapabilities(
+              descriptor.capabilities,
+            ),
             ...(isMock
               ? {}
               : {
@@ -691,6 +891,7 @@ export class AgentRuntime {
             id: blocked.id,
             category: blocked.category,
             status: "blocked",
+            reasonCode: "blocked",
             supported: false,
             authorized: false,
             configured: false,
@@ -705,6 +906,7 @@ export class AgentRuntime {
       return listProvidersResultSchema.parse({
         schemaVersion: AGENT_SCHEMA_VERSION,
         executionMode: "fixture",
+        summary: buildListProvidersSummary(providers),
         providers,
         limits: {
           maxProviders: this.hostBounds.maxProviders,
@@ -718,6 +920,8 @@ export class AgentRuntime {
 
     // Explicit Direct mode
     const env = this.#options.directEnv ?? {};
+    const effectiveProviderMaxTimeouts =
+      this.#resolveEffectiveProviderMaxTimeouts();
     const providers: ProviderStatusEntry[] = builtInProviders.map(
       (descriptor) => {
         const defaultOpts =
@@ -734,15 +938,22 @@ export class AgentRuntime {
         const status: ProviderStatusEntry["status"] = available
           ? "available"
           : "requires-config";
+        const reasonCode: ProviderReasonCode = available
+          ? "ready"
+          : !hasConfig
+            ? "requires-config"
+            : "missing-credentials";
         const reason = sanitizeDirectReason(
           descriptor.id,
           !hasConfig,
           hasCredentials,
         );
+        const providerTimeoutMs = effectiveProviderMaxTimeouts[descriptor.id];
         return {
           id: descriptor.id,
           category: descriptor.category,
           status,
+          reasonCode,
           supported: true,
           authorized: true,
           configured: hasConfig && hasCredentials,
@@ -751,6 +962,12 @@ export class AgentRuntime {
           fixture: descriptor.fixture ?? false,
           operations: ["search"],
           capabilities: descriptor.capabilities,
+          filterModes: describeProviderFilterCapabilities(
+            descriptor.capabilities,
+          ),
+          ...(providerTimeoutMs !== undefined
+            ? { maxTimeoutMs: providerTimeoutMs }
+            : {}),
           ...(reason ? { reason } : {}),
         };
       },
@@ -762,6 +979,7 @@ export class AgentRuntime {
           id: blocked.id,
           category: blocked.category,
           status: "blocked",
+          reasonCode: "blocked",
           supported: false,
           authorized: false,
           configured: false,
@@ -777,11 +995,15 @@ export class AgentRuntime {
     return listProvidersResultSchema.parse({
       schemaVersion: AGENT_SCHEMA_VERSION,
       executionMode: "direct",
+      summary: buildListProvidersSummary(providers),
       providers,
       limits: {
         maxProviders: this.hostBounds.maxProviders,
         maxPageSize: this.hostBounds.maxProviderPageSize,
         maxTimeoutMs: this.hostBounds.maxTimeoutMs,
+        ...(Object.keys(effectiveProviderMaxTimeouts).length > 0
+          ? { providerMaxTimeoutMs: effectiveProviderMaxTimeouts }
+          : {}),
         maxRequestBudget: this.hostBounds.maxRequestBudget,
         maxTotalRequestBudget: this.hostBounds.maxTotalRequestBudget,
       },
@@ -947,6 +1169,70 @@ export class AgentRuntime {
           path: `execution.providerBudgets.${budgetProvider}`,
           provider: budgetProvider,
           message: `execution.providerBudgets specifies '${budgetProvider}', which is not in the selected providers list.`,
+        });
+      }
+    }
+
+    // Check providerTimeouts referencing unknown or unselected providers.
+    for (const timeoutProvider of Object.keys(
+      input.execution?.providerTimeouts ?? {},
+    )) {
+      if (!findBuiltInProvider(timeoutProvider)) {
+        issues.push({
+          severity: "error",
+          scope: "local",
+          code: "invalid-provider",
+          path: `execution.providerTimeouts.${timeoutProvider}`,
+          provider: timeoutProvider,
+          message: `Unknown provider '${timeoutProvider}' in execution.providerTimeouts.`,
+        });
+      } else if (!uniqueProviders.includes(timeoutProvider)) {
+        issues.push({
+          severity: "warning",
+          scope: "local",
+          code: "budget-conflict",
+          path: `execution.providerTimeouts.${timeoutProvider}`,
+          provider: timeoutProvider,
+          message: `execution.providerTimeouts specifies '${timeoutProvider}', which is not in the selected providers list.`,
+        });
+      }
+    }
+
+    // Check response byte budget against host ceiling.
+    if (
+      input.response?.maxResponseBytes !== undefined &&
+      input.response.maxResponseBytes > this.hostBounds.maxResponseBytes
+    ) {
+      issues.push({
+        severity: "error",
+        scope: "local",
+        code: "limit-exceeded",
+        path: "response.maxResponseBytes",
+        message: `response.maxResponseBytes (${input.response.maxResponseBytes}) exceeds host limit (${this.hostBounds.maxResponseBytes}).`,
+      });
+    }
+
+    // Check publication verification options against host policy.
+    if (input.verification?.enabled) {
+      if (!this.hostBounds.allowPublicationVerification) {
+        issues.push({
+          severity: "error",
+          scope: "local",
+          code: "unsupported-feature",
+          path: "verification",
+          message:
+            "Public-page publication verification is disabled by host policy.",
+        });
+      } else if (
+        input.verification.maxRequests !== undefined &&
+        input.verification.maxRequests > this.hostBounds.maxVerificationRequests
+      ) {
+        issues.push({
+          severity: "error",
+          scope: "local",
+          code: "limit-exceeded",
+          path: "verification.maxRequests",
+          message: `verification.maxRequests (${input.verification.maxRequests}) exceeds host limit (${this.hostBounds.maxVerificationRequests}).`,
         });
       }
     }
@@ -1159,7 +1445,9 @@ export class AgentRuntime {
           pushdown.upstream,
         ) as ProviderPlanValidation["upstreamFilters"],
         localOnlyFilters: pushdown.localOnly,
+        unsupportedLocalOnlyFilters: pushdown.unsupportedLocalOnly,
         withheldForRecallFilters: pushdown.withheldForRecall,
+        filterModes: pushdown.filterModes,
       });
     }
 
@@ -1195,6 +1483,7 @@ export class AgentRuntime {
     let gatewaySkippedReason: string | undefined;
     let effectiveProviderPageSize = boundedPolicy.providerPageSize;
     let effectiveTimeoutMs = boundedPolicy.timeoutMs;
+    let validatedGatewayCaps: CapabilitiesResponse | undefined;
 
     if (this.executionMode !== "gateway") {
       gatewaySkippedReason = `Running in ${this.executionMode} mode; Gateway capability validation does not apply.`;
@@ -1244,6 +1533,7 @@ export class AgentRuntime {
           );
         }
         gatewayValidated = true;
+        validatedGatewayCaps = capabilities;
         const capMap = new Map(capabilities.providers.map((p) => [p.id, p]));
 
         for (const providerId of uniqueProviders) {
@@ -1341,6 +1631,26 @@ export class AgentRuntime {
           capabilities.limits.maxTimeoutMs,
         );
 
+        if (input.execution?.providerTimeouts) {
+          for (const [providerId, timeoutMs] of Object.entries(
+            input.execution.providerTimeouts,
+          )) {
+            const gwCeiling =
+              capabilities.limits.providerMaxTimeoutMs?.[providerId] ??
+              capabilities.limits.maxTimeoutMs;
+            if (timeoutMs > gwCeiling) {
+              issues.push({
+                severity: "error",
+                scope: "gateway",
+                code: "limit-exceeded",
+                path: `execution.providerTimeouts.${providerId}`,
+                provider: providerId,
+                message: `providerTimeouts.${providerId} (${timeoutMs} ms) exceeds Gateway limit (${gwCeiling} ms).`,
+              });
+            }
+          }
+        }
+
         if (input.llm && input.llm.provider === "openai-compatible") {
           const llmCap = capMap.get("openai-compatible");
           if (!llmCap || !llmCap.operations.includes("expand")) {
@@ -1418,6 +1728,22 @@ export class AgentRuntime {
       }
     }
 
+    const effectiveValidationBounds =
+      this.#resolveEffectiveBounds(validatedGatewayCaps);
+    const effectiveProviderTimeouts = this.#resolveDefaultProviderTimeouts(
+      uniqueProviders,
+      input.execution,
+      { ...boundedPolicy, timeoutMs: effectiveTimeoutMs },
+      effectiveValidationBounds,
+    );
+    const effectiveMaxResponseBytes =
+      input.response?.maxResponseBytes !== undefined
+        ? Math.min(
+            input.response.maxResponseBytes,
+            this.hostBounds.maxResponseBytes,
+          )
+        : undefined;
+
     const hasError = issues.some((issue) => issue.severity === "error");
 
     return validateRequestResultSchema.parse({
@@ -1451,7 +1777,16 @@ export class AgentRuntime {
           : {}),
         retries: boundedPolicy.retries,
         timeoutMs: effectiveTimeoutMs,
+        ...(effectiveProviderTimeouts
+          ? { providerTimeouts: effectiveProviderTimeouts }
+          : {}),
         deadlineMs: boundedPolicy.deadlineMs,
+        ...(effectiveMaxResponseBytes !== undefined
+          ? { maxResponseBytes: effectiveMaxResponseBytes }
+          : {}),
+        ...(input.response?.projection
+          ? { projection: input.response.projection }
+          : {}),
       },
     });
   }
@@ -1459,7 +1794,7 @@ export class AgentRuntime {
   async search(
     rawInput: AgentSearchInput | unknown,
     context?: AgentCallContext,
-  ): Promise<SearchResult> {
+  ): Promise<ProjectedSearchResult> {
     const secrets = this.getRedactSecrets(context);
 
     // 1. Reject forbidden top-level credential/endpoint override fields immediately.
@@ -1519,7 +1854,7 @@ export class AgentRuntime {
       }
     }
 
-    // Validate provider keys in execution.providerBudgets and providerOptions consistently with validateRequest.
+    // Validate provider keys in execution.providerBudgets, providerTimeouts, and providerOptions consistently with validateRequest.
     for (const budgetProvider of Object.keys(
       input.execution?.providerBudgets ?? {},
     )) {
@@ -1527,6 +1862,16 @@ export class AgentRuntime {
         throw new AgentRuntimeError({
           code: "INVALID_INPUT",
           message: `Unknown provider '${budgetProvider}' in execution.providerBudgets.`,
+        });
+      }
+    }
+    for (const timeoutProvider of Object.keys(
+      input.execution?.providerTimeouts ?? {},
+    )) {
+      if (!findBuiltInProvider(timeoutProvider)) {
+        throw new AgentRuntimeError({
+          code: "INVALID_INPUT",
+          message: `Unknown provider '${timeoutProvider}' in execution.providerTimeouts.`,
         });
       }
     }
@@ -1539,24 +1884,41 @@ export class AgentRuntime {
       }
     }
 
+    // Validate caller-requested response byte budget & publication verification limits.
+    if (
+      input.response?.maxResponseBytes !== undefined &&
+      input.response.maxResponseBytes > this.hostBounds.maxResponseBytes
+    ) {
+      throw new AgentRuntimeError({
+        code: "LIMIT_EXCEEDED",
+        message: `response.maxResponseBytes (${input.response.maxResponseBytes}) exceeds host limit (${this.hostBounds.maxResponseBytes}).`,
+      });
+    }
+    if (input.verification?.enabled) {
+      if (!this.hostBounds.allowPublicationVerification) {
+        throw new AgentRuntimeError({
+          code: "INVALID_INPUT",
+          message:
+            "Public-page publication verification is disabled by host policy.",
+        });
+      }
+      if (
+        input.verification.maxRequests !== undefined &&
+        input.verification.maxRequests > this.hostBounds.maxVerificationRequests
+      ) {
+        throw new AgentRuntimeError({
+          code: "LIMIT_EXCEEDED",
+          message: `verification.maxRequests (${input.verification.maxRequests}) exceeds host limit (${this.hostBounds.maxVerificationRequests}).`,
+        });
+      }
+    }
+
     // 5. Enforce host & known Gateway execution bounds (reject explicit caller overrides above bounds).
     const gatewayCaps =
       this.executionMode === "gateway"
         ? context?.gatewayCapabilities
         : undefined;
-    const effectiveBounds: AgentHostBounds = gatewayCaps
-      ? {
-          ...this.hostBounds,
-          maxProviderPageSize: Math.min(
-            this.hostBounds.maxProviderPageSize,
-            gatewayCaps.limits.maxPageSize,
-          ),
-          maxTimeoutMs: Math.min(
-            this.hostBounds.maxTimeoutMs,
-            gatewayCaps.limits.maxTimeoutMs,
-          ),
-        }
-      : this.hostBounds;
+    const effectiveBounds = this.#resolveEffectiveBounds(gatewayCaps);
 
     const { issues: policyIssues, boundedPolicy } = validatePolicyAgainstBounds(
       input.execution,
@@ -1569,6 +1931,21 @@ export class AgentRuntime {
         message: limitError.message,
       });
     }
+
+    // Apply bounded provider-specific default timeouts (e.g., SerpApi 18s within 20s ceiling)
+    // without globally inflating timeouts for fast structured providers.
+    const resolvedProviderTimeouts = this.#resolveDefaultProviderTimeouts(
+      uniqueProviders,
+      input.execution,
+      boundedPolicy,
+      effectiveBounds,
+    );
+    const policyWithProviderTimeouts: ExecutionPolicy = resolvedProviderTimeouts
+      ? {
+          ...boundedPolicy,
+          providerTimeouts: resolvedProviderTimeouts,
+        }
+      : boundedPolicy;
 
     // 6. Validate provider options ceilings before assembly/dispatch.
     const mergedOptions = this.#mergeProviderOptions(input.providerOptions);
@@ -1677,7 +2054,7 @@ export class AgentRuntime {
     const lifecycle = createRequestLifecycle({
       signal: context?.signal,
       deadlineAtMs: context?.deadlineAtMs,
-      deadlineMs: boundedPolicy.deadlineMs,
+      deadlineMs: policyWithProviderTimeouts.deadlineMs,
       now: () => this.#nowMs(),
     });
 
@@ -1700,25 +2077,71 @@ export class AgentRuntime {
             ? Math.floor(remainingMs - 15)
             : Math.max(1, Math.floor(remainingMs))
           : undefined;
+      const clampedProviderTimeouts =
+        policyWithProviderTimeouts.providerTimeouts &&
+        coreBudgetMs !== undefined
+          ? Object.fromEntries(
+              Object.entries(policyWithProviderTimeouts.providerTimeouts).map(
+                ([id, ms]) => [id, Math.max(1, Math.min(ms, coreBudgetMs))],
+              ),
+            )
+          : policyWithProviderTimeouts.providerTimeouts;
       const effectivePolicy: ExecutionPolicy =
         coreBudgetMs !== undefined
           ? {
-              ...boundedPolicy,
+              ...policyWithProviderTimeouts,
               deadlineMs: Math.max(
                 1,
-                Math.min(boundedPolicy.deadlineMs, coreBudgetMs),
+                Math.min(policyWithProviderTimeouts.deadlineMs, coreBudgetMs),
               ),
               timeoutMs: Math.max(
                 1,
-                Math.min(boundedPolicy.timeoutMs, coreBudgetMs),
+                Math.min(policyWithProviderTimeouts.timeoutMs, coreBudgetMs),
               ),
+              ...(clampedProviderTimeouts
+                ? { providerTimeouts: clampedProviderTimeouts }
+                : {}),
             }
-          : boundedPolicy;
+          : policyWithProviderTimeouts;
 
+      const maxSelectedProviderTimeoutMs = Math.max(
+        effectivePolicy.timeoutMs,
+        ...uniqueProviders.map(
+          (id) =>
+            effectivePolicy.providerTimeouts?.[id] ?? effectivePolicy.timeoutMs,
+        ),
+      );
       const gatewayClient =
         this.executionMode === "gateway"
-          ? this.#resolveGatewayClient(context, remainingMs)
+          ? this.#resolveGatewayClient(
+              context,
+              remainingMs,
+              maxSelectedProviderTimeoutMs,
+            )
           : undefined;
+
+      const verificationPolicy = input.verification?.enabled
+        ? {
+            enabled: true,
+            maxRequests: Math.min(
+              input.verification.maxRequests ??
+                this.hostBounds.maxVerificationRequests,
+              this.hostBounds.maxVerificationRequests,
+            ),
+            ...(input.verification.timeoutMs !== undefined
+              ? { timeoutMs: input.verification.timeoutMs }
+              : {}),
+          }
+        : undefined;
+      const publicationVerifier = verificationPolicy
+        ? (this.#options.publicationVerifier ??
+          createPublicPagePublicationVerifier({
+            ...(this.#options.providerDeps?.fetch
+              ? { fetch: this.#options.providerDeps.fetch }
+              : {}),
+            now: () => new Date(this.#nowMs()),
+          }))
+        : undefined;
 
       // 9. Execute shared Core search primitive (zero duplicate retries or orchestration).
       // Pass caller/shutdown signal (distinct from host deadline) so Core reports
@@ -1736,6 +2159,9 @@ export class AgentRuntime {
           providers: uniqueProviders,
           policy: effectivePolicy,
           ...(input.llm ? { llm: input.llm } : {}),
+          ...(verificationPolicy
+            ? { verification: verificationPolicy, publicationVerifier }
+            : {}),
           ...(context?.signal ? { signal: context.signal } : {}),
           clock: this.#options.clock,
           assembly: {
@@ -1788,15 +2214,32 @@ export class AgentRuntime {
         });
       }
 
-      // 10. Deterministically fit results to host response byte ceiling without
-      //     re-ranking or dispatching extra upstream requests, then verify schema.
-      const fitted = fitSearchResultToByteLimit(result, {
-        maxResponseBytes: this.hostBounds.maxResponseBytes,
+      // 10. Apply deterministic schema-aware response projection BEFORE serialization
+      //     and byte-budget fitting (never truncates raw serialized JSON).
+      const projection = input.response?.projection;
+      const projected = projectSearchResult(result, projection);
+      const effectiveMaxResponseBytes =
+        input.response?.maxResponseBytes !== undefined
+          ? Math.min(
+              input.response.maxResponseBytes,
+              this.hostBounds.maxResponseBytes,
+            )
+          : this.hostBounds.maxResponseBytes;
+
+      const fitted = fitSearchResultToByteLimit(projected, {
+        maxResponseBytes: effectiveMaxResponseBytes,
+        ...(input.response?.maxResponseBytes !== undefined
+          ? { requestedMaxResponseBytes: input.response.maxResponseBytes }
+          : {}),
+        ...(projection !== undefined ? { projection } : {}),
         measureBytes: context?.measureResponseBytes,
         secrets,
       });
 
-      const validatedResult = searchResultSchema.safeParse(fitted);
+      const validatedResult =
+        projection === "compact"
+          ? projectedSearchResultSchema.safeParse(fitted)
+          : searchResultSchema.safeParse(fitted);
       if (!validatedResult.success) {
         throw new AgentRuntimeError({
           code: "EXECUTION_FAILED",

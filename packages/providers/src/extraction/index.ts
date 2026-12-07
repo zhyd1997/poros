@@ -11,6 +11,11 @@ import {
   type SkillDictionaryEntry,
 } from "./shared.js";
 import { DEFAULT_SKILL_DICTIONARY, extractSkills } from "./skills.js";
+import {
+  extractVisiblePublicationDate,
+  extractVisiblePublicationSignal,
+  type VisiblePublicationSignal,
+} from "./temporal.js";
 import { extractTimezoneAndOverlap } from "./timezone.js";
 import { extractVisaSponsorship } from "./visa.js";
 
@@ -23,10 +28,13 @@ export {
   extractSeniority,
   extractSkills,
   extractTimezoneAndOverlap,
+  extractVisiblePublicationDate,
+  extractVisiblePublicationSignal,
   extractVisaSponsorship,
   type ExtractionInput,
   type ExtractionOptions,
   type SkillDictionaryEntry,
+  type VisiblePublicationSignal,
 };
 
 /**
@@ -51,4 +59,5 @@ export function enrichOpportunityFromText(
   extractSkills(job, ctx, options);
   extractTimezoneAndOverlap(job, ctx);
   extractSalary(job, ctx);
+  extractVisiblePublicationDate(job, ctx);
 }

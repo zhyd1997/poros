@@ -3,6 +3,8 @@ import {
   type ExecutionPolicy,
   type LlmSelection,
   type ProviderExecution,
+  type PublicationVerificationPolicy,
+  type PublicationVerifier,
   type SearchClock,
   type SearchError,
   type SearchRequest,
@@ -19,6 +21,7 @@ import {
   type AssembledRuntime,
 } from "./assembly.js";
 import { AgentRuntimeError, type ResolvedExecutionConfig } from "./config.js";
+import type { ProjectedSearchResult } from "./projection.js";
 
 export interface CollectRuntimeSecretsParams {
   readonly executionConfig: ResolvedExecutionConfig;
@@ -103,10 +106,11 @@ export interface SearchExecutionDiagnostics {
   readonly errorLines: string[];
   readonly providerWarnings: string[];
   readonly responseLimitNotice: string | null;
+  readonly resultLimitNotice: string | null;
 }
 
 export function collectExecutionDiagnostics(
-  result: SearchResult,
+  result: Pick<ProjectedSearchResult, "metadata" | "errors">,
 ): SearchExecutionDiagnostics {
   const errorLines = result.errors.map(
     (issue) => `${formatSearchErrorTarget(issue)} — ${issue.code}`,
@@ -124,9 +128,18 @@ export function collectExecutionDiagnostics(
   }
   const rl = result.metadata.responseLimit;
   const responseLimitNotice = rl?.limited
-    ? `Output limited by host byte ceiling (${rl.maxResponseBytes} bytes): returned ${rl.returnedCount} of ${rl.originalCount} opportunities (${rl.omittedCount} omitted).`
+    ? `Output limited by response byte budget (${rl.maxResponseBytes} bytes): returned ${rl.returnedCount} of ${rl.originalCount} opportunities (${rl.omittedCount} omitted).`
     : null;
-  return { errorLines, providerWarnings, responseLimitNotice };
+  const countLimit = result.metadata.resultLimit;
+  const resultLimitNotice = countLimit?.limited
+    ? `Result count capped by maxResults (${countLimit.maxResults}): returned ${countLimit.returnedCount} of ${countLimit.totalMatched} matched opportunities (${countLimit.omittedCount} omitted).`
+    : null;
+  return {
+    errorLines,
+    providerWarnings,
+    responseLimitNotice,
+    resultLimitNotice,
+  };
 }
 
 export interface ExecuteAssembledSearchParams {
@@ -136,6 +149,8 @@ export interface ExecuteAssembledSearchParams {
   readonly llm?: LlmSelection;
   readonly signal?: AbortSignal;
   readonly clock?: SearchClock;
+  readonly verification?: Partial<PublicationVerificationPolicy>;
+  readonly publicationVerifier?: PublicationVerifier;
   /**
    * Either supply an already-assembled runtime (e.g., CLI reusing `catalog`)
    * or supply `assembly` params to assemble on demand.
@@ -182,6 +197,12 @@ export async function executeAssembledSearch(
     providers: [...params.providers],
     ...(params.policy !== undefined ? { policy: params.policy } : {}),
     ...(params.llm !== undefined ? { llm: params.llm } : {}),
+    ...(params.verification !== undefined
+      ? { verification: params.verification }
+      : {}),
+    ...(params.publicationVerifier !== undefined
+      ? { publicationVerifier: params.publicationVerifier }
+      : {}),
     ...(params.signal !== undefined ? { signal: params.signal } : {}),
   });
 

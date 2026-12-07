@@ -50,6 +50,19 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
       )
       .filter((cap): cap is GatewayProviderCapability => cap !== null);
 
+    const providerMaxTimeoutMs: Record<string, number> = {};
+    if (runtimeConfig.providerTimeouts) {
+      for (const cap of providers) {
+        if (
+          cap.operations.includes("search") &&
+          Object.hasOwn(runtimeConfig.providerTimeouts, cap.id)
+        ) {
+          providerMaxTimeoutMs[cap.id] =
+            runtimeConfig.providerTimeouts[cap.id]!;
+        }
+      }
+    }
+
     const payload: CapabilitiesResponse = {
       apiVersion: GATEWAY_API_VERSION,
       principalId: principal.id,
@@ -59,6 +72,9 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
         maxResponseBodyBytes: GATEWAY_LIMITS.maxResponseBodyBytes,
         maxPageSize: GATEWAY_LIMITS.maxPageSize,
         maxTimeoutMs: runtimeConfig.maxTimeoutMs,
+        ...(Object.keys(providerMaxTimeoutMs).length > 0
+          ? { providerMaxTimeoutMs }
+          : {}),
       },
     };
 

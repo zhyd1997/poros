@@ -345,6 +345,23 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
       const principalAllowsLlm = Boolean(
         llmCap && llmCap.available && llmCap.operations.includes("expand"),
       );
+      const gatewayProviderTimeouts =
+        caller.capabilities.limits.providerMaxTimeoutMs ?? {};
+      const effectiveProviderMaxTimeouts: Record<string, number> = {};
+      for (const [id, gwMs] of Object.entries(gatewayProviderTimeouts)) {
+        const hostOverride = options.hostBounds?.providerMaxTimeouts?.[id];
+        const maxProviderCeiling =
+          options.hostBounds?.maxProviderTimeoutMs ?? 25_000;
+        effectiveProviderMaxTimeouts[id] = Math.min(
+          gwMs,
+          hostOverride ?? maxProviderCeiling,
+          maxProviderCeiling,
+        );
+      }
+      const gatewayClientTimeoutMs = Math.max(
+        caller.capabilities.limits.maxTimeoutMs,
+        ...Object.values(effectiveProviderMaxTimeouts),
+      );
 
       const runtime = createAgentRuntime({
         executionConfig: {
@@ -352,7 +369,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           gateway: {
             baseUrl: gatewayTransport.baseUrl,
             token: caller.token,
-            timeoutMs: caller.capabilities.limits.maxTimeoutMs,
+            timeoutMs: gatewayClientTimeoutMs,
             maxResponseBytes: caller.capabilities.limits.maxResponseBodyBytes,
           },
         },
@@ -371,6 +388,9 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
               caller.capabilities.limits.maxTimeoutMs,
             caller.capabilities.limits.maxTimeoutMs,
           ),
+          ...(Object.keys(effectiveProviderMaxTimeouts).length > 0
+            ? { providerMaxTimeouts: effectiveProviderMaxTimeouts }
+            : {}),
           allowLlmExpansion:
             (options.hostBounds?.allowLlmExpansion ?? true) &&
             principalAllowsLlm,

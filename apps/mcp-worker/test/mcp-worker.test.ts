@@ -348,7 +348,7 @@ describe("apps/mcp-worker Streamable HTTP MCP server", () => {
     expect(await health.json()).toEqual({
       status: "ok",
       service: "poros-mcp",
-      version: "0.3.2",
+      version: "0.3.3",
     });
 
     for (const mode of ["legacy", "auto"] as const) {

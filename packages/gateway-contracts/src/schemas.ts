@@ -13,6 +13,7 @@ export const GATEWAY_LIMITS = {
   maxResponseBodyBytes: 2 * 1024 * 1024,
   maxPageSize: HOSTED_EXECUTION_BOUNDS.maxProviderPageSize,
   maxTimeoutMs: HOSTED_EXECUTION_BOUNDS.maxTimeoutMs,
+  maxProviderTimeoutMs: HOSTED_EXECUTION_BOUNDS.maxProviderTimeoutMs,
   maxSearchableContentChars: 32_768,
   maxGreenhouseBoards: 10,
   maxAuthorizationHeaderBytes: 600,
@@ -106,6 +107,12 @@ export const capabilitiesResponseSchema = z.strictObject({
     maxResponseBodyBytes: z.int().positive(),
     maxPageSize: z.int().positive(),
     maxTimeoutMs: z.int().positive(),
+    providerMaxTimeoutMs: z
+      .record(
+        gatewayProviderIdSchema,
+        z.int().positive().max(GATEWAY_LIMITS.maxProviderTimeoutMs),
+      )
+      .optional(),
   }),
 });
 export type CapabilitiesResponse = z.infer<typeof capabilitiesResponseSchema>;
@@ -180,6 +187,11 @@ export const searchExecuteInputSchema = z.strictObject({
   query: searchQueryPayloadSchema,
   cursor: z.string().trim().min(1).max(1024).nullable().default(null),
   limit: z.int().positive().max(GATEWAY_LIMITS.maxPageSize).default(25),
+  timeoutMs: z
+    .int()
+    .min(100)
+    .max(GATEWAY_LIMITS.maxProviderTimeoutMs)
+    .optional(),
   unit: executionUnitPayloadSchema.optional(),
   options: safeClientOptionsSchema.optional(),
 });
@@ -229,7 +241,7 @@ export const gatewayUsageMetricsSchema = z.strictObject({
 });
 
 export const gatewaySearchErrorSchema = z.strictObject({
-  stage: z.literal("query-expansion").optional(),
+  stage: z.enum(["query-expansion", "publication-verification"]).optional(),
   provider: gatewayProviderIdSchema.nullable(),
   scope: z.string().trim().min(1).max(64).optional(),
   code: z.enum([
@@ -276,6 +288,8 @@ export type GatewayExpandData = z.infer<typeof gatewayExpandDataSchema>;
 export const gatewayExecuteMetadataSchema = z.strictObject({
   durationMs: nonNegativeInt,
   quotaUnits: nonNegativeInt,
+  upstreamDurationMs: nonNegativeInt.optional(),
+  timeoutMs: z.int().positive().optional(),
 });
 export type GatewayExecuteMetadata = z.infer<
   typeof gatewayExecuteMetadataSchema

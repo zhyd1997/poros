@@ -68,6 +68,7 @@ const rowSchema = z.object({
     .object({
       title: z.string().nullish(),
       description: z.string().nullish(),
+      publishedTime: z.string().nullish(),
     })
     .nullish(),
 });
@@ -201,6 +202,18 @@ export function createFirecrawlProvider(
         });
         if (!candidateMatchesPlan(classification, activePlan)) continue;
 
+        // Preserve page metadata publishedTime strictly as unverified evidence, never as confirmed job publishedAt.
+        const extraEvidence =
+          data.metadata?.publishedTime && cleanText(data.metadata.publishedTime)
+            ? [
+                {
+                  field: "page_published_time",
+                  excerpt: cleanText(data.metadata.publishedTime),
+                  status: "unknown" as const,
+                },
+              ]
+            : [];
+
         const job = buildWebOpportunity({
           provider: "firecrawl",
           url,
@@ -209,6 +222,7 @@ export function createFirecrawlProvider(
           retrievedAt,
           classification,
           ...(requestedScope ? { discoveryScope: requestedScope } : {}),
+          extraEvidence,
         });
         if (containsSecret(job, key)) {
           fail(page, "firecrawl", "invalid-response");

@@ -29,6 +29,10 @@ export * from "./provider.js";
 export * from "./executor.js";
 export {
   SearchEngine,
+  type PublicationVerificationPolicy,
+  type PublicationVerificationRequest,
+  type PublicationVerificationResult,
+  type PublicationVerifier,
   type SearchOptions,
   type SearchClock,
 } from "./engine.js";
@@ -40,9 +44,11 @@ export {
 export {
   analyzeSourceCorroboration,
   canonicalPostingUrl,
+  deduplicateJobs,
   type SourceCorroboration,
 } from "./processing.js";
 export {
+  classifyTemporalStatus,
   createDateOnlyPublicationWindow,
   createExactPublicationWindow,
   deriveRelativeTemporalWindow,
@@ -51,6 +57,7 @@ export {
   parseTimeZoneOffsetMinutes,
   publicationWindowSchema,
   reconcilePublicationTemporal,
+  resolveJobPublicationWindow,
   temporalPrecisionSchema,
   type PublicationWindow,
   type ReconciledTemporalResult,

@@ -40,6 +40,14 @@ export const gatewayErrorUsageSchema = z.strictObject({
 });
 export type GatewayErrorUsage = z.infer<typeof gatewayErrorUsageSchema>;
 
+export const gatewayTimeoutStageSchema = z.enum([
+  "gateway_connect",
+  "gateway_response_body",
+  "upstream_provider",
+  "lifecycle_deadline",
+]);
+export type GatewayTimeoutStage = z.infer<typeof gatewayTimeoutStageSchema>;
+
 export const gatewayErrorDetailSchema = z.strictObject({
   code: gatewayErrorCodeSchema,
   message: z.string().trim().min(1).max(512),
@@ -48,6 +56,7 @@ export const gatewayErrorDetailSchema = z.strictObject({
   source: gatewayErrorSourceSchema.optional(),
   provider: gatewayProviderIdSchema.optional(),
   scope: z.string().trim().min(1).max(64).optional(),
+  timeoutStage: gatewayTimeoutStageSchema.optional(),
   usage: gatewayErrorUsageSchema.optional(),
 });
 export type GatewayErrorDetail = z.infer<typeof gatewayErrorDetailSchema>;

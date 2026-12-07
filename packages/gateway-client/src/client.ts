@@ -1,5 +1,6 @@
 import { attachSearchableContent } from "@workspace/core";
 import {
+  GATEWAY_LIMITS,
   capabilitiesResponseSchema,
   gatewayErrorEnvelopeSchema,
   gatewayExecuteRequestSchema,
@@ -15,6 +16,7 @@ import {
   type GatewayErrorUsage,
   type GatewayExecuteRequest,
   type GatewayExecuteResponse,
+  type GatewayTimeoutStage,
   type HealthResponse,
   type SearchExecuteResponse,
 } from "@workspace/gateway-contracts";
@@ -57,6 +59,7 @@ export class GatewayClientError extends Error {
   readonly scope?: string;
   readonly usage?: GatewayErrorUsage;
   readonly failureKind?: GatewayClientFailureKind;
+  readonly timeoutStage?: GatewayTimeoutStage;
   readonly upstreamStatus?: number;
 
   constructor(params: {
@@ -71,6 +74,7 @@ export class GatewayClientError extends Error {
     scope?: string;
     usage?: GatewayErrorUsage;
     failureKind?: GatewayClientFailureKind;
+    timeoutStage?: GatewayTimeoutStage;
     upstreamStatus?: number;
   }) {
     super(params.message);
@@ -99,6 +103,9 @@ export class GatewayClientError extends Error {
     if (params.failureKind !== undefined) {
       this.failureKind = params.failureKind;
     }
+    if (params.timeoutStage !== undefined) {
+      this.timeoutStage = params.timeoutStage;
+    }
     if (params.upstreamStatus !== undefined) {
       this.upstreamStatus = params.upstreamStatus;
     }
@@ -115,6 +122,9 @@ export class GatewayClientError extends Error {
       ...(this.source !== undefined ? { source: this.source } : {}),
       ...(this.provider !== undefined ? { provider: this.provider } : {}),
       ...(this.scope !== undefined ? { scope: this.scope } : {}),
+      ...(this.timeoutStage !== undefined
+        ? { timeoutStage: this.timeoutStage }
+        : {}),
       ...(this.usage !== undefined ? { usage: this.usage } : {}),
     };
   }
@@ -329,11 +339,23 @@ export class GatewayClient {
       authenticated: boolean;
       body?: string;
       signal?: AbortSignal;
+      timeoutMs?: number;
     },
   ): Promise<RawGatewayResponse> {
     if (init.signal?.aborted) {
       throw abortReasonOf(init.signal);
     }
+
+    const effectiveTimeoutMs =
+      init.timeoutMs !== undefined
+        ? Math.max(
+            100,
+            Math.min(
+              Math.floor(init.timeoutMs),
+              GATEWAY_LIMITS.maxProviderTimeoutMs,
+            ),
+          )
+        : this.config.timeoutMs;
 
     const timeout = new AbortController();
     const timer = setTimeout(
@@ -341,7 +363,7 @@ export class GatewayClient {
         timeout.abort(
           new DOMException("Gateway request timed out", "TimeoutError"),
         ),
-      this.config.timeoutMs,
+      effectiveTimeoutMs,
     );
     const combinedSignal = init.signal
       ? AbortSignal.any([init.signal, timeout.signal])
@@ -390,6 +412,7 @@ export class GatewayClient {
             retryable: true,
             source: "client",
             failureKind: "timeout",
+            timeoutStage: "gateway_connect",
             usage: { upstreamDispatched: true, uncertain: true },
           });
         }
@@ -462,6 +485,7 @@ export class GatewayClient {
               retryable: true,
               source: "client",
               failureKind: "timeout",
+              timeoutStage: "gateway_response_body",
               usage: { upstreamDispatched: true, uncertain: true },
             });
           }
@@ -486,6 +510,7 @@ export class GatewayClient {
             source: detail.source,
             provider: detail.provider,
             scope: detail.scope,
+            timeoutStage: detail.timeoutStage,
             usage: detail.usage,
             failureKind: classifyEnvelopeFailureKind(detail.code),
           });
@@ -552,6 +577,7 @@ export class GatewayClient {
             retryable: true,
             source: "client",
             failureKind: "timeout",
+            timeoutStage: "gateway_response_body",
             usage: { upstreamDispatched: true, uncertain: true },
           });
         }
@@ -639,6 +665,7 @@ export class GatewayClient {
     providerId: string,
     request: GatewayExecuteRequest,
     signal?: AbortSignal,
+    options?: { timeoutMs?: number },
   ): Promise<GatewayExecuteResponse> {
     const validProvider = gatewayProviderIdSchema.safeParse(providerId);
     if (!validProvider.success) {
@@ -671,6 +698,9 @@ export class GatewayClient {
         authenticated: true,
         body: JSON.stringify(validRequest.data),
         signal,
+        ...(options?.timeoutMs !== undefined
+          ? { timeoutMs: options.timeoutMs }
+          : {}),
       },
     );
 
@@ -718,8 +748,9 @@ export class GatewayClient {
     providerId: string,
     request: Extract<GatewayExecuteRequest, { operation: "search" }>,
     signal?: AbortSignal,
+    options?: { timeoutMs?: number },
   ): Promise<SearchExecuteResponse> {
-    const response = await this.execute(providerId, request, signal);
+    const response = await this.execute(providerId, request, signal, options);
     if (response.operation !== "search") {
       throw new GatewayClientError({
         code: "UPSTREAM_INVALID_RESPONSE",

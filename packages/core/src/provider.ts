@@ -70,6 +70,8 @@ export interface ProviderContext {
   cursor: string | null;
   limit: number;
   signal: AbortSignal;
+  /** Optional effective per-attempt timeout in ms (already clamped to remaining deadline). */
+  timeoutMs?: number;
   unit?: ProviderUnitContext;
 }
 export interface ProviderSearchResult {
@@ -156,10 +158,48 @@ export function validateProviderExecutionPlan(
   };
 }
 
+export const filterCapabilityModeSchema = z.enum([
+  "hybrid",
+  "conditional-upstream",
+  "local-only",
+  "unsupported",
+]);
+export type FilterCapabilityMode = z.infer<typeof filterCapabilityModeSchema>;
+
 export interface FilterPushdownPlan {
   upstream: SearchFilters;
+  /** All filters enforced locally without upstream pushdown (includes withheldForRecall for backward compatibility). */
   localOnly: UpstreamFilterKey[];
+  /** Subset of localOnly that the provider genuinely does not support upstream. */
+  unsupportedLocalOnly: UpstreamFilterKey[];
+  /** Filters supported upstream by the provider, withheld only because unknownPolicy='include' requires recall of unknown values. */
   withheldForRecall: UpstreamFilterKey[];
+  /** Per-filter semantic mode for each requested filter key. */
+  filterModes: Partial<Record<UpstreamFilterKey, FilterCapabilityMode>>;
+}
+
+/**
+ * Describe how each Poros filter key is supported by a provider:
+ * - `"hybrid"`: pushed upstream AND validated locally (also safe under `unknownPolicy: "include"` if in `inclusiveSafeFilters`).
+ * - `"conditional-upstream"`: pushed upstream under `"strict"` / `"confirmed-only"` (with local validation), withheld to local-only under `unknownPolicy: "include"` to preserve unknown-value recall.
+ * - `"local-only"`: not supported upstream by this provider; enforced deterministically in Poros Core.
+ */
+export function describeProviderFilterCapabilities(
+  capabilities: ProviderCapabilities,
+): Record<UpstreamFilterKey, FilterCapabilityMode> {
+  const supported = new Set(capabilities.filters);
+  const inclusiveSafe = new Set(capabilities.inclusiveSafeFilters ?? []);
+  const modes = {} as Record<UpstreamFilterKey, FilterCapabilityMode>;
+  for (const key of upstreamFilterKeySchema.options) {
+    if (!supported.has(key)) {
+      modes[key] = "local-only";
+    } else if (inclusiveSafe.has(key)) {
+      modes[key] = "hybrid";
+    } else {
+      modes[key] = "conditional-upstream";
+    }
+  }
+  return modes;
 }
 
 /**
@@ -177,27 +217,36 @@ export function planFilterPushdown(
   const inclusiveSafe = new Set(capabilities.inclusiveSafeFilters ?? []);
   const upstreamEntries: [string, unknown][] = [];
   const localOnly: UpstreamFilterKey[] = [];
+  const unsupportedLocalOnly: UpstreamFilterKey[] = [];
   const withheldForRecall: UpstreamFilterKey[] = [];
+  const filterModes: Partial<Record<UpstreamFilterKey, FilterCapabilityMode>> =
+    {};
 
   for (const [key, value] of Object.entries(filters)) {
     if (key === "unknownPolicy" || value === undefined) continue;
     const filterKey = key as UpstreamFilterKey;
     if (!supported.has(filterKey)) {
       localOnly.push(filterKey);
+      unsupportedLocalOnly.push(filterKey);
+      filterModes[filterKey] = "local-only";
       continue;
     }
     if (inclusive && !inclusiveSafe.has(filterKey)) {
       withheldForRecall.push(filterKey);
       localOnly.push(filterKey);
+      filterModes[filterKey] = "conditional-upstream";
       continue;
     }
     upstreamEntries.push([key, value]);
+    filterModes[filterKey] = inclusiveSafe.has(filterKey) ? "hybrid" : "hybrid";
   }
 
   return {
     upstream: Object.fromEntries(upstreamEntries) as SearchFilters,
     localOnly,
+    unsupportedLocalOnly,
     withheldForRecall,
+    filterModes,
   };
 }
 

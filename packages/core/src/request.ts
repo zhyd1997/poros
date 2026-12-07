@@ -163,6 +163,9 @@ export const executionPolicySchema = z.strictObject({
       z.int().positive().max(EXECUTION_LIMITS.maxRequestBudget),
     )
     .default({}),
+  providerTimeouts: z
+    .record(providerId, z.int().positive().max(EXECUTION_LIMITS.maxTimeoutMs))
+    .default({}),
 });
 
 export interface ExecutionPolicyBounds {
@@ -174,15 +177,18 @@ export interface ExecutionPolicyBounds {
   maxTotalRequestBudget?: number;
   maxRetries?: number;
   maxTimeoutMs?: number;
+  maxProviderTimeoutMs?: number;
+  providerMaxTimeouts?: Readonly<Record<string, number>>;
   maxDeadlineMs?: number;
 }
 
 /**
- * Stricter default policy envelope recommended for future multi-tenant
+ * Stricter default policy envelope recommended for multi-tenant
  * Trusted Gateway deployments (distinct from local CLI limits).
  */
 export const HOSTED_EXECUTION_BOUNDS: Readonly<
-  Required<ExecutionPolicyBounds>
+  Required<Omit<ExecutionPolicyBounds, "providerMaxTimeouts">> &
+    Pick<ExecutionPolicyBounds, "providerMaxTimeouts">
 > = {
   maxConcurrency: 6,
   maxResults: 100,
@@ -192,6 +198,10 @@ export const HOSTED_EXECUTION_BOUNDS: Readonly<
   maxTotalRequestBudget: 25,
   maxRetries: 2,
   maxTimeoutMs: 10_000,
+  maxProviderTimeoutMs: 25_000,
+  providerMaxTimeouts: {
+    serpapi: 20_000,
+  },
   maxDeadlineMs: 30_000,
 };
 
@@ -208,6 +218,24 @@ export function enforceExecutionPolicyBounds(
   const clampedBudgets: Record<string, number> = {};
   for (const [id, budget] of Object.entries(policy.providerBudgets)) {
     clampedBudgets[id] = clamp(budget, bounds.maxRequestBudget);
+  }
+  const boundedDeadlineMs = clamp(policy.deadlineMs, bounds.maxDeadlineMs);
+  const clampedTimeouts: Record<string, number> = {};
+  for (const [id, timeout] of Object.entries(policy.providerTimeouts)) {
+    const providerSpecificLimit =
+      bounds.providerMaxTimeouts &&
+      Object.hasOwn(bounds.providerMaxTimeouts, id)
+        ? bounds.providerMaxTimeouts[id]
+        : bounds.maxTimeoutMs;
+    const hardCeiling =
+      bounds.maxProviderTimeoutMs !== undefined &&
+      providerSpecificLimit !== undefined
+        ? Math.min(providerSpecificLimit, bounds.maxProviderTimeoutMs)
+        : (providerSpecificLimit ?? bounds.maxProviderTimeoutMs);
+    clampedTimeouts[id] = Math.min(
+      clamp(timeout, hardCeiling),
+      boundedDeadlineMs,
+    );
   }
   const maxTotal = bounds.maxTotalRequestBudget;
   return {
@@ -236,7 +264,7 @@ export function enforceExecutionPolicyBounds(
         }
       : {}),
     timeoutMs: clamp(policy.timeoutMs, bounds.maxTimeoutMs),
-    deadlineMs: clamp(policy.deadlineMs, bounds.maxDeadlineMs),
+    deadlineMs: boundedDeadlineMs,
     retries: clamp(policy.retries, bounds.maxRetries),
     requestBudget: clamp(policy.requestBudget, bounds.maxRequestBudget),
     ...(policy.totalRequestBudget !== undefined
@@ -245,6 +273,7 @@ export function enforceExecutionPolicyBounds(
         ? { totalRequestBudget: maxTotal }
         : {}),
     providerBudgets: clampedBudgets,
+    providerTimeouts: clampedTimeouts,
   };
 }
 

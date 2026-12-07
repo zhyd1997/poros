@@ -2,7 +2,9 @@ import type {
   FieldState,
   JobOpportunity,
   JobSource,
+  ListingAvailability,
   RankedOpportunity,
+  TemporalStatus,
 } from "./result.js";
 import type {
   RankingCriterion,
@@ -27,6 +29,7 @@ import {
   tokenizeSearchQuery,
 } from "./keywords.js";
 import {
+  classifyTemporalStatus,
   evaluatePublicationWindow,
   publicationRecencyScore,
   reconcilePublicationTemporal,
@@ -432,7 +435,24 @@ function valueSignature(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function merge(rawRecords: JobOpportunity[]): JobOpportunity {
+function reconcileListingAvailability(
+  records: JobOpportunity[],
+): ListingAvailability | undefined {
+  const states = records
+    .map((r) => r.listingAvailability)
+    .filter((s): s is ListingAvailability => s !== undefined);
+  if (states.length === 0) return undefined;
+  if (states.includes("removed")) return "removed";
+  if (states.includes("expired")) return "expired";
+  if (states.includes("closed")) return "closed";
+  if (states.includes("open")) return "open";
+  return "unknown";
+}
+
+function merge(
+  rawRecords: JobOpportunity[],
+  referenceMs?: number,
+): JobOpportunity {
   const records = [...rawRecords].sort((a, b) =>
     compare(recordSortKey(a), recordSortKey(b)),
   );
@@ -442,6 +462,12 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
     fieldStates: undefined,
     sources: [],
   };
+  const availability = reconcileListingAvailability(records);
+  if (availability !== undefined) {
+    job.listingAvailability = availability;
+  } else {
+    delete job.listingAvailability;
+  }
   const mergedStates: Record<string, FieldState> = {};
   const extraEvidenceByRecord = new Map<
     number,
@@ -675,7 +701,7 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
 
   // Publication temporal reconciliation: keep publishedAt, publishedWindow, and fieldStates consistent.
   {
-    const reconciledTime = reconcilePublicationTemporal(records);
+    const reconciledTime = reconcilePublicationTemporal(records, referenceMs);
     job.publishedAt = reconciledTime.publishedAt;
     if (reconciledTime.publishedWindow) {
       job.publishedWindow = reconciledTime.publishedWindow;
@@ -821,7 +847,10 @@ function merge(rawRecords: JobOpportunity[]): JobOpportunity {
   return job;
 }
 
-function deduplicate(jobs: JobOpportunity[]): JobOpportunity[] {
+export function deduplicateJobs(
+  jobs: JobOpportunity[],
+  referenceMs?: number,
+): JobOpportunity[] {
   const groups = new Set<JobOpportunity[]>();
   const byKey = new Map<string, Set<JobOpportunity[]>>();
   for (const job of jobs) {
@@ -859,7 +888,7 @@ function deduplicate(jobs: JobOpportunity[]): JobOpportunity[] {
       byKey.get(key)!.add(group);
     }
   }
-  return [...groups].map(merge);
+  return [...groups].map((group) => merge(group, referenceMs));
 }
 
 function languageMatches(wanted: string, actual: string): boolean {
@@ -947,6 +976,14 @@ function effectiveCandidateClassificationState(
   return null;
 }
 
+export function evaluateNonTemporalFilters(
+  job: JobOpportunity,
+  filters: NonNullable<SearchRequest["filters"]>,
+): boolean {
+  const { publishedFrom: _from, publishedUntil: _until, ...rest } = filters;
+  return evaluateFilters(job, rest, 0).pass;
+}
+
 function evaluateFilters(
   job: JobOpportunity,
   filters: NonNullable<SearchRequest["filters"]>,
@@ -954,13 +991,32 @@ function evaluateFilters(
 ): {
   pass: boolean;
   matchStatus: "confirmed" | "uncertain";
+  temporalStatus: TemporalStatus;
   uncertainFields: string[];
 } {
   const policy: UnknownPolicy = filters.unknownPolicy ?? "strict";
   const uncertainFields: string[] = [];
+  const fromMs = filters.publishedFrom
+    ? Date.parse(filters.publishedFrom)
+    : null;
+  const untilMs = filters.publishedUntil
+    ? Date.parse(filters.publishedUntil)
+    : null;
+  const resolvedTemporal = resolveJobPublicationWindow(
+    job,
+    reference,
+    fieldStateOf(job, "publishedAt"),
+  );
+  const temporalStatus = classifyTemporalStatus(
+    resolvedTemporal.window,
+    resolvedTemporal.state,
+    fromMs,
+    untilMs,
+  );
   const reject = () => ({
     pass: false as const,
     matchStatus: "confirmed" as const,
+    temporalStatus,
     uncertainFields,
   });
 
@@ -1039,20 +1095,9 @@ function evaluateFilters(
   }
 
   if (filters.publishedFrom || filters.publishedUntil) {
-    const fromMs = filters.publishedFrom
-      ? Date.parse(filters.publishedFrom)
-      : null;
-    const untilMs = filters.publishedUntil
-      ? Date.parse(filters.publishedUntil)
-      : null;
-    const resolved = resolveJobPublicationWindow(
-      job,
-      reference,
-      fieldStateOf(job, "publishedAt"),
-    );
     const evalResult = evaluatePublicationWindow(
-      resolved.window,
-      resolved.state,
+      resolvedTemporal.window,
+      resolvedTemporal.state,
       fromMs,
       untilMs,
     );
@@ -1079,6 +1124,7 @@ function evaluateFilters(
   return {
     pass: true,
     matchStatus: uncertainFields.length > 0 ? "uncertain" : "confirmed",
+    temporalStatus,
     uncertainFields,
   };
 }
@@ -1295,6 +1341,7 @@ function rank(
   request: SearchRequest,
   reference: number,
   matchStatus: "confirmed" | "uncertain",
+  temporalStatus: TemporalStatus,
   uncertainFields: string[],
 ): RankedOpportunity {
   const prefs = request.preferences ?? {};
@@ -1522,6 +1569,7 @@ function rank(
     job,
     score,
     matchStatus,
+    temporalStatus,
     ...(uncertainFields.length > 0 ? { uncertainFields } : {}),
     contributions,
   };
@@ -1532,8 +1580,11 @@ export function processJobs(
   request: SearchRequest,
   reference: number,
   limit: number,
+  options: { alreadyDeduplicated?: boolean } = {},
 ) {
-  const unique = deduplicate(jobs);
+  const unique = options.alreadyDeduplicated
+    ? jobs
+    : deduplicateJobs(jobs, reference);
   const ranked: RankedOpportunity[] = [];
   for (const job of unique) {
     const evaluation = evaluateFilters(job, request.filters ?? {}, reference);
@@ -1544,6 +1595,7 @@ export function processJobs(
         request,
         reference,
         evaluation.matchStatus,
+        evaluation.temporalStatus,
         evaluation.uncertainFields,
       ),
     );
@@ -1567,6 +1619,7 @@ export function processJobs(
   return {
     opportunities: ranked.slice(0, limit),
     unique: unique.length,
+    totalMatched: ranked.length,
     filteredOut: unique.length - ranked.length,
   };
 }

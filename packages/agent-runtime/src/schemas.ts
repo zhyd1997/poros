@@ -2,12 +2,14 @@ import {
   EXECUTION_LIMITS,
   employmentType,
   executionPolicySchema,
+  filterCapabilityModeSchema,
   filterSchema,
   jobOpportunitySchema,
   llmSelectionSchema,
   rankingCriterionSchema,
   rankingModeSchema,
   searchRequestSchema,
+  temporalStatusSchema,
   unknownPolicySchema,
   upstreamFilterKeySchema,
 } from "@workspace/core";
@@ -21,8 +23,12 @@ import {
   providerCapabilitiesSummarySchema,
 } from "@workspace/gateway-contracts";
 import { z } from "zod";
+import {
+  compactRankedOpportunitySchema,
+  responseProjectionSchema,
+} from "./projection.js";
 
-export const POROS_VERSION = "0.3.2" as const;
+export const POROS_VERSION = "0.3.3" as const;
 export const AGENT_SCHEMA_VERSION = 1 as const;
 
 export const executionModeSchema = z.enum(["gateway", "direct", "fixture"]);
@@ -129,6 +135,12 @@ export const agentExecutionOverridesSchema = z.strictObject({
   maxCandidatesPerProvider:
     executionPolicySchema.shape.maxCandidatesPerProvider,
   timeoutMs: executionPolicySchema.shape.timeoutMs.optional(),
+  providerTimeouts: z
+    .record(
+      gatewayProviderIdSchema,
+      z.int().min(100).max(EXECUTION_LIMITS.maxTimeoutMs),
+    )
+    .optional(),
   deadlineMs: executionPolicySchema.shape.deadlineMs.optional(),
   retries: executionPolicySchema.shape.retries.optional(),
   retryJitterRatio: executionPolicySchema.shape.retryJitterRatio.optional(),
@@ -144,6 +156,47 @@ export const agentExecutionOverridesSchema = z.strictObject({
 export type AgentExecutionOverrides = z.infer<
   typeof agentExecutionOverridesSchema
 >;
+
+export const responseOptionsSchema = z.strictObject({
+  projection: responseProjectionSchema
+    .optional()
+    .describe(
+      "Response detail level: 'compact' (recommended for LLM agents), 'standard' (bounded excerpts/evidence), or 'full' (default when omitted).",
+    ),
+  maxResponseBytes: z
+    .int()
+    .min(2048)
+    .max(16 * 1024 * 1024)
+    .optional()
+    .describe(
+      "Optional caller-requested UTF-8 serialized response byte budget (e.g. 8192, 16384, 32768, 65536), clamped by operator host limits.",
+    ),
+});
+export type ResponseOptions = z.infer<typeof responseOptionsSchema>;
+
+export const verificationOptionsSchema = z.strictObject({
+  enabled: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Opt-in bounded public-page publication verification for top uncertain/unknown-date candidates (disabled by default).",
+    ),
+  maxRequests: z
+    .int()
+    .min(1)
+    .max(10)
+    .optional()
+    .describe(
+      "Maximum public-page verification fetches (bounded by host limit).",
+    ),
+  timeoutMs: z
+    .int()
+    .min(200)
+    .max(10_000)
+    .optional()
+    .describe("Per-page verification timeout in milliseconds."),
+});
+export type VerificationOptions = z.infer<typeof verificationOptionsSchema>;
 
 export const agentSearchInputSchema = z.strictObject({
   query: searchRequestSchema.shape.query.describe(
@@ -173,7 +226,17 @@ export const agentSearchInputSchema = z.strictObject({
   execution: agentExecutionOverridesSchema
     .optional()
     .describe(
-      "Optional execution limits and request budgets (clamped/enforced against host bounds).",
+      "Optional execution limits, per-provider timeouts, and request budgets (clamped/enforced against host bounds).",
+    ),
+  response: responseOptionsSchema
+    .optional()
+    .describe(
+      "Optional response projection ('compact' | 'standard' | 'full') and caller UTF-8 byte budget.",
+    ),
+  verification: verificationOptionsSchema
+    .optional()
+    .describe(
+      "Optional bounded public-page publication-date verification for uncertain candidates (disabled by default).",
     ),
   llm: llmSelectionSchema
     .optional()
@@ -188,6 +251,7 @@ export const executionStopReasonSchema = z.enum([
   "budget",
   "candidate-limit",
   "unauthorized",
+  "timeout",
   "deadline",
   "cancelled",
   "error",
@@ -210,7 +274,9 @@ export const providerExecutionSchema = z.strictObject({
   provider: gatewayProviderIdSchema,
   status: z.enum(["complete", "partial", "skipped", "failed"]),
   latencyMs: z.number().nonnegative(),
+  timeoutMs: z.int().positive().optional(),
   attempts: z.int().nonnegative(),
+  timedOutAttempts: z.int().nonnegative().optional(),
   retrieved: z.int().nonnegative(),
   valid: z.int().nonnegative(),
   stopReason: executionStopReasonSchema,
@@ -233,6 +299,7 @@ export const rankedOpportunitySchema = z.strictObject({
   job: jobOpportunitySchema,
   score: z.number(),
   matchStatus: z.enum(["confirmed", "uncertain"]),
+  temporalStatus: temporalStatusSchema.optional(),
   uncertainFields: z.array(z.string().min(1)).optional(),
   contributions: z.array(
     z.strictObject({
@@ -247,30 +314,73 @@ export const responseLimitSchema = z.strictObject({
   limited: z.literal(true),
   reason: z.literal("response-byte-limit"),
   maxResponseBytes: z.int().positive(),
+  requestedMaxResponseBytes: z.int().positive().optional(),
+  serializedBytes: z.int().nonnegative().optional(),
+  projection: responseProjectionSchema.optional(),
   originalCount: z.int().nonnegative(),
   returnedCount: z.int().nonnegative(),
   omittedCount: z.int().nonnegative(),
 });
 export type ResponseLimit = z.infer<typeof responseLimitSchema>;
 
+export const resultLimitSchema = z.strictObject({
+  limited: z.literal(true),
+  reason: z.literal("max-results"),
+  maxResults: z.int().positive(),
+  totalMatched: z.int().nonnegative(),
+  returnedCount: z.int().nonnegative(),
+  omittedCount: z.int().nonnegative(),
+});
+export type ResultLimit = z.infer<typeof resultLimitSchema>;
+
+export const verificationMetadataSchema = z.strictObject({
+  enabled: z.boolean(),
+  attempted: z.int().nonnegative(),
+  verified: z.int().nonnegative(),
+  skipped: z.int().nonnegative(),
+  failed: z.int().nonnegative(),
+  requests: z.int().nonnegative(),
+  deduplicatedUrls: z.int().nonnegative(),
+  stopReason: z
+    .enum(["exhausted", "budget", "deadline", "cancelled"])
+    .optional(),
+});
+export type VerificationMetadataSummary = z.infer<
+  typeof verificationMetadataSchema
+>;
+
+const searchMetadataSchema = z.strictObject({
+  expansion: expansionMetadataSchema.optional(),
+  executionId: z.string().min(1),
+  status: z.enum(["complete", "partial", "failed"]),
+  projection: responseProjectionSchema.optional(),
+  providers: z.array(providerExecutionSchema),
+  counts: z.strictObject({
+    retrieved: z.int().nonnegative(),
+    valid: z.int().nonnegative(),
+    unique: z.int().nonnegative(),
+    filteredOut: z.int().nonnegative(),
+    returned: z.int().nonnegative(),
+  }),
+  usage: gatewayUsageMetricsSchema,
+  verification: verificationMetadataSchema.optional(),
+  resultLimit: resultLimitSchema.optional(),
+  responseLimit: responseLimitSchema.optional(),
+});
+
 export const searchResultSchema = z.strictObject({
   schemaVersion: z.literal(1),
   opportunities: z.array(rankedOpportunitySchema),
-  metadata: z.strictObject({
-    expansion: expansionMetadataSchema.optional(),
-    executionId: z.string().min(1),
-    status: z.enum(["complete", "partial", "failed"]),
-    providers: z.array(providerExecutionSchema),
-    counts: z.strictObject({
-      retrieved: z.int().nonnegative(),
-      valid: z.int().nonnegative(),
-      unique: z.int().nonnegative(),
-      filteredOut: z.int().nonnegative(),
-      returned: z.int().nonnegative(),
-    }),
-    usage: gatewayUsageMetricsSchema,
-    responseLimit: responseLimitSchema.optional(),
-  }),
+  metadata: searchMetadataSchema,
+  errors: z.array(gatewaySearchErrorSchema),
+});
+
+export const projectedSearchResultSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  opportunities: z.array(
+    z.union([rankedOpportunitySchema, compactRankedOpportunitySchema]),
+  ),
+  metadata: searchMetadataSchema,
   errors: z.array(gatewaySearchErrorSchema),
 });
 
@@ -285,10 +395,21 @@ export type ProviderAvailabilityStatus = z.infer<
   typeof providerAvailabilityStatusSchema
 >;
 
+export const providerReasonCodeSchema = z.enum([
+  "ready",
+  "requires-config",
+  "missing-credentials",
+  "principal-unauthorized",
+  "disabled-in-environment",
+  "blocked",
+]);
+export type ProviderReasonCode = z.infer<typeof providerReasonCodeSchema>;
+
 export const providerStatusEntrySchema = z.strictObject({
   id: gatewayProviderIdSchema,
   category: gatewayProviderCategorySchema,
   status: providerAvailabilityStatusSchema,
+  reasonCode: providerReasonCodeSchema.optional(),
   supported: z.boolean(),
   authorized: z.boolean(),
   configured: z.boolean(),
@@ -297,6 +418,10 @@ export const providerStatusEntrySchema = z.strictObject({
   fixture: z.boolean(),
   operations: z.array(gatewayOperationSchema),
   capabilities: providerCapabilitiesSummarySchema.optional(),
+  filterModes: z
+    .partialRecord(upstreamFilterKeySchema, filterCapabilityModeSchema)
+    .optional(),
+  maxTimeoutMs: z.int().positive().optional(),
   quotaUnits: z
     .partialRecord(gatewayOperationSchema, z.int().positive())
     .optional(),
@@ -315,15 +440,28 @@ export const listProvidersInputSchema = z.strictObject({
 });
 export type ListProvidersInput = z.infer<typeof listProvidersInputSchema>;
 
+export const listProvidersSummarySchema = z.strictObject({
+  selectableSearchProviders: z.array(gatewayProviderIdSchema),
+  requiresConfigProviders: z.array(gatewayProviderIdSchema),
+  unauthorizedProviders: z.array(gatewayProviderIdSchema),
+  disabledProviders: z.array(gatewayProviderIdSchema),
+  blockedProviders: z.array(gatewayProviderIdSchema),
+});
+export type ListProvidersSummary = z.infer<typeof listProvidersSummarySchema>;
+
 export const listProvidersResultSchema = z.strictObject({
   schemaVersion: z.literal(1),
   executionMode: executionModeSchema,
   principalId: z.string().min(1).optional(),
+  summary: listProvidersSummarySchema.optional(),
   providers: z.array(providerStatusEntrySchema),
   limits: z.strictObject({
     maxProviders: z.int().positive(),
     maxPageSize: z.int().positive(),
     maxTimeoutMs: z.int().positive(),
+    providerMaxTimeoutMs: z
+      .record(gatewayProviderIdSchema, z.int().positive())
+      .optional(),
     maxRequestBudget: z.int().positive(),
     maxTotalRequestBudget: z.int().positive(),
   }),
@@ -349,7 +487,11 @@ export const providerPlanValidationSchema = z.strictObject({
   budgetSufficient: z.boolean(),
   upstreamFilters: z.array(upstreamFilterKeySchema),
   localOnlyFilters: z.array(upstreamFilterKeySchema),
+  unsupportedLocalOnlyFilters: z.array(upstreamFilterKeySchema).optional(),
   withheldForRecallFilters: z.array(upstreamFilterKeySchema),
+  filterModes: z
+    .partialRecord(upstreamFilterKeySchema, filterCapabilityModeSchema)
+    .optional(),
 });
 export type ProviderPlanValidation = z.infer<
   typeof providerPlanValidationSchema
@@ -362,6 +504,8 @@ export const validateRequestInputSchema = z.looseObject({
   preferences: z.unknown().optional(),
   providerOptions: z.unknown().optional(),
   execution: z.unknown().optional(),
+  response: z.unknown().optional(),
+  verification: z.unknown().optional(),
   llm: z.unknown().optional(),
   checkGateway: z
     .boolean()
@@ -400,7 +544,12 @@ export const validateRequestResultSchema = z.strictObject({
       totalRequestBudget: z.int().positive().optional(),
       retries: z.int().nonnegative(),
       timeoutMs: z.int().positive(),
+      providerTimeouts: z
+        .record(gatewayProviderIdSchema, z.int().positive())
+        .optional(),
       deadlineMs: z.int().positive(),
+      maxResponseBytes: z.int().positive().optional(),
+      projection: responseProjectionSchema.optional(),
     })
     .optional(),
 });
@@ -414,6 +563,8 @@ export const agentCapabilitiesResultSchema = z.strictObject({
   supportedSearchSchemaVersions: z.array(z.int().positive()).min(1),
   executionMode: executionModeSchema,
   availableExecutionModes: z.array(executionModeSchema).min(1),
+  responseProjections: z.array(responseProjectionSchema).optional(),
+  recommendedResponseByteBudgets: z.array(z.int().positive()).optional(),
   filters: z.strictObject({
     supportedKeys: z.array(upstreamFilterKeySchema),
     employmentTypes: z.array(employmentType),
@@ -436,6 +587,7 @@ export const agentCapabilitiesResultSchema = z.strictObject({
       maxTotalPlannedUnits: z.int().positive(),
       maxRetries: z.int().nonnegative(),
       maxTimeoutMs: z.int().positive(),
+      maxProviderTimeoutMs: z.int().positive().optional(),
       maxDeadlineMs: z.int().positive(),
     }),
     hostBounds: z.strictObject({
@@ -448,6 +600,10 @@ export const agentCapabilitiesResultSchema = z.strictObject({
       maxTotalRequestBudget: z.int().positive(),
       maxRetries: z.int().nonnegative(),
       maxTimeoutMs: z.int().positive(),
+      maxProviderTimeoutMs: z.int().positive().optional(),
+      providerMaxTimeoutMs: z
+        .record(gatewayProviderIdSchema, z.int().positive())
+        .optional(),
       maxDeadlineMs: z.int().positive(),
       maxRequestBytes: z.int().positive(),
       maxResponseBytes: z.int().positive(),
@@ -466,6 +622,7 @@ export const agentCapabilitiesResultSchema = z.strictObject({
     scopeAwareDiscovery: z.boolean(),
     webDiscoveryScopes: z.array(z.string().min(1)),
     fixtureMode: z.boolean(),
+    publicationVerification: z.boolean().optional(),
   }),
   authentication: z.strictObject({
     required: z.boolean(),

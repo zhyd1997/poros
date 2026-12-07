@@ -30,6 +30,8 @@ export interface ProviderDescriptor {
   readonly credentialEnvVars: readonly string[];
   readonly requiresConfig: boolean;
   readonly fixture?: boolean;
+  readonly defaultTimeoutMs?: number;
+  readonly recommendedMaxTimeoutMs?: number;
   readonly setupHint?: string;
   create(options: unknown, deps: ProviderRuntimeDependencies): SearchProvider;
 }
@@ -114,6 +116,8 @@ export const builtInProviders: readonly ProviderDescriptor[] = [
     capabilities: serpapiCapabilities,
     credentialEnvVars: ["SERPAPI_API_KEY", "SERPAPI_KEY"],
     requiresConfig: false,
+    defaultTimeoutMs: 18_000,
+    recommendedMaxTimeoutMs: 20_000,
     setupHint:
       "Set SERPAPI_API_KEY (or SERPAPI_KEY) in the runtime environment.",
     create: (options, deps) => createSerpApiProvider(options, deps),

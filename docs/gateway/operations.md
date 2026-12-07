@@ -115,6 +115,21 @@ pnpm --filter @workspace/gateway exec wrangler deploy --env production
 
 > **Preserving environment-specific configuration**: Wrangler overwrites dashboard-configured variables, routes, and compatibility flags on deploy. Keep real Secrets Store IDs, custom routes, and production `MCP_GATEWAY_URL` values in an untracked local override config (passed via `--config`) or reconcile dashboard settings before redeploying.
 
+### Per-Provider Timeout Overrides (`v0.3.3`)
+
+Keep `GATEWAY_MAX_TIMEOUT_MS` conservative (`10000` ms) for fast structured job-search APIs and grant bounded per-provider overrides via `GATEWAY_PROVIDER_TIMEOUTS_JSON` (capped at `25000` ms in `@workspace/gateway-contracts`):
+
+```json
+{
+  "GATEWAY_MAX_TIMEOUT_MS": "10000",
+  "GATEWAY_PROVIDER_TIMEOUTS_JSON": "{\"serpapi\":20000}"
+}
+```
+
+- `/v1/capabilities` exposes `limits.providerMaxTimeoutMs` scoped strictly to providers the authenticated principal is authorized to search.
+- `POST /v1/providers/:providerId/execute` accepts an optional `input.timeoutMs` which is always clamped to the server-configured ceiling for that provider (`Math.min(requestedTimeoutMs, providerMaxTimeoutFor(config, providerId))`).
+- Structured logs and sanitized error envelopes record `timeoutMs`, `upstreamDurationMs`, and `timeoutStage` (`"upstream_provider"` when an upstream provider call times out) without exposing credentials, headers, or upstream URLs.
+
 ### Remote MCP Worker Service Binding & Rate-Limiting Notes
 
 When `apps/mcp-worker` connects to `apps/gateway` via Cloudflare Service Binding (`services: [{ binding: "GATEWAY", service: "poros-gateway-production" }]`, `MCP_GATEWAY_TRANSPORT="service-binding"`):

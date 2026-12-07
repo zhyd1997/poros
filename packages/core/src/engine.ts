@@ -20,6 +20,8 @@ import {
 import {
   jobOpportunitySchema,
   type ExecutionStopReason,
+  type FieldState,
+  type ListingAvailability,
   type ProviderExecution,
   type ExpansionMetadata,
   type ScopeExecution,
@@ -27,10 +29,23 @@ import {
   type JobOpportunity,
   type SearchResult,
   type UsageMetrics,
+  type VerificationMetadata,
 } from "./result.js";
 import { diagnostic, emptyUsage, pageSchema, totalUsage } from "./page.js";
-import { processJobs } from "./processing.js";
+import {
+  canonicalPostingUrl,
+  deduplicateJobs,
+  evaluateNonTemporalFilters,
+  processJobs,
+} from "./processing.js";
 import { transferSearchableContent } from "./keywords.js";
+import {
+  classifyTemporalStatus,
+  createDateOnlyPublicationWindow,
+  createExactPublicationWindow,
+  resolveJobPublicationWindow,
+  type PublicationWindow,
+} from "./temporal.js";
 
 import {
   distinctExpansions,
@@ -41,11 +56,55 @@ import {
   type LlmSelection,
 } from "./expansion.js";
 
+export interface PublicationVerificationPolicy {
+  readonly enabled?: boolean;
+  /** Maximum number of outbound verification requests per search execution (default 3, hard max 10). */
+  readonly maxRequests?: number;
+  /** Per-verification-request timeout in milliseconds (default 4000, clamped to remaining deadline). */
+  readonly timeoutMs?: number;
+}
+
+export interface PublicationVerificationRequest {
+  readonly url: string;
+  readonly job: JobOpportunity;
+  readonly referenceTime: string;
+  readonly timeoutMs: number;
+  readonly signal: AbortSignal;
+}
+
+export interface PublicationVerificationResult {
+  readonly status: "verified" | "unresolved" | "failed";
+  readonly requests: number;
+  readonly publishedAt?: string | null;
+  readonly publishedWindow?: PublicationWindow;
+  readonly publishedState?: FieldState;
+  readonly listingAvailability?: ListingAvailability;
+  readonly sourcePrecedence?:
+    | "ats-metadata"
+    | "json-ld"
+    | "visible-date"
+    | "relative-evidence";
+  readonly evidence?: readonly {
+    field: string;
+    excerpt: string;
+    status?: FieldState;
+  }[];
+  readonly errorCode?: SearchError["code"];
+}
+
+export interface PublicationVerifier {
+  verify(
+    request: PublicationVerificationRequest,
+  ): Promise<PublicationVerificationResult>;
+}
+
 export interface SearchOptions {
   llm?: LlmSelection;
   providers: string[];
   policy?: Partial<ExecutionPolicy>;
   signal?: AbortSignal;
+  verification?: PublicationVerificationPolicy;
+  publicationVerifier?: PublicationVerifier;
 }
 export interface SearchClock {
   now(): number;
@@ -162,6 +221,19 @@ function resolveCandidatePolicy(
   return { providerPageSize, maxCandidates, maxCandidatesPerProvider };
 }
 
+function resolveProviderTimeoutMs(
+  policy: ExecutionPolicy,
+  providerId: string,
+): number {
+  return Object.hasOwn(policy.providerTimeouts, providerId)
+    ? policy.providerTimeouts[providerId]!
+    : policy.timeoutMs;
+}
+
+function minimumRetryExecutionWindowMs(providerTimeoutMs: number): number {
+  return Math.min(250, Math.max(1, Math.floor(providerTimeoutMs / 4)));
+}
+
 async function collect(
   provider: SearchProvider,
   queries: SearchQuery[],
@@ -176,13 +248,17 @@ async function collect(
   const budget = Object.hasOwn(policy.providerBudgets, provider.id)
     ? policy.providerBudgets[provider.id]!
     : policy.requestBudget;
+  const providerTimeoutMs = resolveProviderTimeoutMs(policy, provider.id);
+  const hasCustomTimeout = Object.hasOwn(policy.providerTimeouts, provider.id);
+  const minRetryWindowMs = minimumRetryExecutionWindowMs(providerTimeoutMs);
   let queryIndex = 0;
   let cursor: string | null = null,
     attempts = 0,
     retries = 0,
     pageRetries = 0,
     retrieved = 0,
-    successfulPages = 0;
+    successfulPages = 0,
+    timedOutAttempts = 0;
   let stop: ProviderExecution["stopReason"] = "budget";
   const hasGlobalBudget = () =>
     policy.totalRequestBudget === undefined ||
@@ -204,8 +280,8 @@ async function collect(
 
       const previous = rows.length;
       await run(async () => {
-        if (time.monotonic() >= runtime.deadline)
-          runtime.deadlineController.abort();
+        const remainingDeadlineMs = runtime.deadline - time.monotonic();
+        if (remainingDeadlineMs <= 0) runtime.deadlineController.abort();
         signal.throwIfAborted();
         if (!hasCandidateRoom()) {
           candidateLimitBlocked = true;
@@ -227,8 +303,12 @@ async function collect(
           ),
         );
         runtime.totalDispatched++;
+        const attemptTimeoutMs = Math.max(
+          1,
+          Math.min(providerTimeoutMs, Math.floor(remainingDeadlineMs)),
+        );
         const timeout = new AbortController();
-        const clear = time.schedule(() => timeout.abort(), policy.timeoutMs);
+        const clear = time.schedule(() => timeout.abort(), attemptTimeoutMs);
         const attemptSignal = AbortSignal.any([signal, timeout.signal]);
         attempts++;
         if (pageRetries) retries++;
@@ -241,6 +321,7 @@ async function collect(
               cursor,
               limit: pageLimit,
               signal: attemptSignal,
+              timeoutMs: attemptTimeoutMs,
             });
           }, attemptSignal);
           const page = pageSchema.safeParse(response);
@@ -273,7 +354,8 @@ async function collect(
             } else if (!issues.length)
               issues.push(diagnostic(provider.id, "invalid-response"));
           }
-          for (const issue of page.data.errors)
+          for (const issue of page.data.errors) {
+            if (issue.code === "timeout") timedOutAttempts++;
             issues.push(
               diagnostic(
                 provider.id,
@@ -282,11 +364,13 @@ async function collect(
                 issue.retryAfterMs,
               ),
             );
+          }
         } catch {
           // Account for an upstream request dispatched before timeout, abort, or exception.
           if (dispatched && !recordedUsage)
             usage.push({ ...emptyUsage(), requests: 1 });
           signal.throwIfAborted();
+          if (timeout.signal.aborted) timedOutAttempts++;
           issues.push(
             diagnostic(
               provider.id,
@@ -331,7 +415,7 @@ async function collect(
             (ms, issue) => Math.max(ms, issue.retryAfterMs ?? 0),
             base + jitter,
           );
-          if (time.monotonic() + wait >= runtime.deadline) {
+          if (time.monotonic() + wait + minRetryWindowMs > runtime.deadline) {
             errors.push(...issues);
             stop = "deadline";
             break;
@@ -353,7 +437,9 @@ async function collect(
           errors.push(...issues);
           stop = issues.some((issue) => issue.code === "unauthorized")
             ? "unauthorized"
-            : "error";
+            : issues.every((issue) => issue.code === "timeout")
+              ? "timeout"
+              : "error";
           break;
         }
       } else {
@@ -426,6 +512,10 @@ async function collect(
     valid: rows.length,
     stopReason: stop,
     usage: metrics,
+    ...(hasCustomTimeout || timedOutAttempts > 0
+      ? { timeoutMs: providerTimeoutMs }
+      : {}),
+    ...(timedOutAttempts > 0 ? { timedOutAttempts } : {}),
   };
   return { execution, rows, errors };
 }
@@ -451,6 +541,7 @@ const STOP_REASON_PRIORITY: readonly ExecutionStopReason[] = [
   "cancelled",
   "deadline",
   "unauthorized",
+  "timeout",
   "error",
   "repeated-cursor",
   "candidate-limit",
@@ -512,6 +603,9 @@ async function collectPlanned(
   const budget = Object.hasOwn(policy.providerBudgets, provider.id)
     ? policy.providerBudgets[provider.id]!
     : policy.requestBudget;
+  const providerTimeoutMs = resolveProviderTimeoutMs(policy, provider.id);
+  const hasCustomTimeout = Object.hasOwn(policy.providerTimeouts, provider.id);
+  const minRetryWindowMs = minimumRetryExecutionWindowMs(providerTimeoutMs);
 
   const orderedUnits = executionPlan.units
     .map((unit, index) => ({ unit, index }))
@@ -550,6 +644,7 @@ async function collectPlanned(
   let retries = 0;
   let retrieved = 0;
   let successfulPages = 0;
+  let timedOutAttempts = 0;
   let providerBackoffUntil = 0;
   let providerTerminalStop: ExecutionStopReason | undefined;
   let activeScope: string | undefined;
@@ -606,8 +701,8 @@ async function collectPlanned(
 
       const previous = rows.length;
       await run(async () => {
-        if (time.monotonic() >= runtime.deadline)
-          runtime.deadlineController.abort();
+        const remainingDeadlineMs = runtime.deadline - time.monotonic();
+        if (remainingDeadlineMs <= 0) runtime.deadlineController.abort();
         signal.throwIfAborted();
         if (!hasCandidateRoom()) {
           candidateLimitBlocked = true;
@@ -661,8 +756,12 @@ async function collectPlanned(
           Math.min(runtime.providerPageSize, scopeCap, available),
         );
         runtime.totalDispatched++;
+        const attemptTimeoutMs = Math.max(
+          1,
+          Math.min(providerTimeoutMs, Math.floor(remainingDeadlineMs)),
+        );
         const timeout = new AbortController();
-        const clear = time.schedule(() => timeout.abort(), policy.timeoutMs);
+        const clear = time.schedule(() => timeout.abort(), attemptTimeoutMs);
         const attemptSignal = AbortSignal.any([signal, timeout.signal]);
         attempts++;
         state.attempts++;
@@ -677,6 +776,7 @@ async function collectPlanned(
               cursor: state.cursor,
               limit: pageLimit,
               signal: attemptSignal,
+              timeoutMs: attemptTimeoutMs,
               unit: {
                 id: state.unit.id,
                 ...(state.unit.group !== undefined
@@ -742,6 +842,7 @@ async function collectPlanned(
             }
           }
           for (const issue of page.data.errors) {
+            if (issue.code === "timeout") timedOutAttempts++;
             issues.push(
               diagnostic(
                 provider.id,
@@ -756,6 +857,7 @@ async function collectPlanned(
           if (dispatched && !recordedUsage)
             usage.push({ ...emptyUsage(), requests: 1 });
           signal.throwIfAborted();
+          if (timeout.signal.aborted) timedOutAttempts++;
           issues.push(
             diagnostic(
               provider.id,
@@ -822,7 +924,7 @@ async function collectPlanned(
             time,
           );
           const readyAt = time.monotonic() + wait;
-          if (readyAt >= runtime.deadline) {
+          if (readyAt + minRetryWindowMs > runtime.deadline) {
             recordIssues(state, issues);
             state.pendingIssues = [];
             state.done = true;
@@ -862,7 +964,9 @@ async function collectPlanned(
           recordIssues(state, issues);
           state.pendingIssues = [];
           state.done = true;
-          state.stopReason = "error";
+          state.stopReason = issues.every((issue) => issue.code === "timeout")
+            ? "timeout"
+            : "error";
           state.status = state.successfulPages > 0 ? "partial" : "failed";
           continue;
         }
@@ -1055,6 +1159,10 @@ async function collectPlanned(
     valid: rows.length,
     stopReason: stop,
     usage: metrics,
+    ...(hasCustomTimeout || timedOutAttempts > 0
+      ? { timeoutMs: providerTimeoutMs }
+      : {}),
+    ...(timedOutAttempts > 0 ? { timedOutAttempts } : {}),
     ...(executionPlan.strategy !== undefined
       ? { strategy: executionPlan.strategy }
       : {}),
@@ -1097,6 +1205,272 @@ function capTotalPlannedUnits(
     entries[targetEntryIndex]!.executionPlan!.units.splice(targetUnitIndex, 1);
     total--;
   }
+}
+
+const MAX_VERIFICATION_REQUESTS_CAP = 10;
+const DEFAULT_VERIFICATION_MAX_REQUESTS = 3;
+const DEFAULT_VERIFICATION_TIMEOUT_MS = 4_000;
+
+function applyVerificationToJob(
+  job: JobOpportunity,
+  verification: PublicationVerificationResult,
+): void {
+  if (verification.listingAvailability !== undefined) {
+    job.listingAvailability = verification.listingAvailability;
+  }
+  if (verification.evidence && verification.evidence.length > 0) {
+    const primarySource = job.sources[0];
+    if (primarySource) {
+      for (const ev of verification.evidence) {
+        if (
+          !primarySource.evidence.some(
+            (existing) =>
+              existing.field === ev.field && existing.excerpt === ev.excerpt,
+          )
+        ) {
+          primarySource.evidence.push({ ...ev });
+        }
+      }
+    }
+  }
+  if (verification.status !== "verified") return;
+
+  const currentState = job.fieldStates?.publishedAt;
+  if (currentState === "confirmed" && job.publishedAt) {
+    return;
+  }
+
+  if (verification.publishedAt) {
+    job.publishedAt = verification.publishedAt;
+    const nextState: FieldState =
+      verification.publishedState ??
+      (verification.sourcePrecedence === "ats-metadata" ||
+      verification.sourcePrecedence === "json-ld"
+        ? "confirmed"
+        : "inferred");
+    if (!job.fieldStates) job.fieldStates = {};
+    job.fieldStates.publishedAt = nextState;
+    if (verification.publishedWindow) {
+      job.publishedWindow = verification.publishedWindow;
+    } else if (/T00:00:00(?:\.000)?Z$/.test(verification.publishedAt)) {
+      const dateWin = createDateOnlyPublicationWindow(
+        verification.publishedAt.slice(0, 10),
+      );
+      job.publishedWindow =
+        dateWin ?? createExactPublicationWindow(verification.publishedAt);
+    } else {
+      job.publishedWindow = createExactPublicationWindow(
+        verification.publishedAt,
+      );
+    }
+  } else if (
+    verification.publishedWindow &&
+    verification.publishedWindow.precision !== "unknown"
+  ) {
+    job.publishedWindow = verification.publishedWindow;
+    if (!job.fieldStates) job.fieldStates = {};
+    job.fieldStates.publishedAt =
+      verification.publishedState ??
+      (verification.publishedWindow.precision === "exact" ||
+      verification.publishedWindow.precision === "date-only"
+        ? "confirmed"
+        : "inferred");
+  }
+}
+
+async function verifyUncertainCandidates(params: {
+  uniqueJobs: JobOpportunity[];
+  request: SearchRequest;
+  referenceTime: string;
+  verifier: PublicationVerifier;
+  policy: PublicationVerificationPolicy;
+  runtime: Runtime;
+}): Promise<{ metadata: VerificationMetadata; errors: SearchError[] }> {
+  const { uniqueJobs, request, referenceTime, verifier, policy, runtime } =
+    params;
+  const referenceMs = Date.parse(referenceTime);
+  const filters = request.filters ?? {};
+  const fromMs = filters.publishedFrom
+    ? Date.parse(filters.publishedFrom)
+    : null;
+  const untilMs = filters.publishedUntil
+    ? Date.parse(filters.publishedUntil)
+    : null;
+
+  const maxRequests = Math.max(
+    1,
+    Math.min(
+      MAX_VERIFICATION_REQUESTS_CAP,
+      policy.maxRequests ?? DEFAULT_VERIFICATION_MAX_REQUESTS,
+    ),
+  );
+  const configuredTimeoutMs = Math.max(
+    200,
+    Math.min(
+      runtime.policy.timeoutMs,
+      policy.timeoutMs ?? DEFAULT_VERIFICATION_TIMEOUT_MS,
+    ),
+  );
+
+  // Select relevant candidates passing non-temporal filters whose publication date is uncertain.
+  const candidates: {
+    job: JobOpportunity;
+    url: string;
+    canonicalKey: string;
+  }[] = [];
+  for (const job of uniqueJobs) {
+    if (!evaluateNonTemporalFilters(job, filters)) continue;
+    const resolved = resolveJobPublicationWindow(
+      job,
+      referenceMs,
+      job.fieldStates?.publishedAt ??
+        (job.publishedAt ||
+        (job.publishedWindow && job.publishedWindow.precision !== "unknown")
+          ? "confirmed"
+          : "unknown"),
+    );
+    const temporalStatus = classifyTemporalStatus(
+      resolved.window,
+      resolved.state,
+      fromMs,
+      untilMs,
+    );
+    const needsVerification =
+      temporalStatus === "unknown" ||
+      temporalStatus === "possibly-in-window" ||
+      temporalStatus === "inferred-in-window" ||
+      temporalStatus === "inferred-outside-window";
+    if (!needsVerification) continue;
+    const targetUrl = job.applicationUrl ?? job.sources[0]?.url;
+    if (!targetUrl) continue;
+    const canonicalKey = canonicalPostingUrl(targetUrl) ?? targetUrl;
+    candidates.push({ job, url: targetUrl, canonicalKey });
+  }
+
+  const cache = new Map<string, PublicationVerificationResult>();
+  const errors: SearchError[] = [];
+  let attempted = 0;
+  let verified = 0;
+  let skipped = 0;
+  let failed = 0;
+  let requests = 0;
+  let deduplicatedUrls = 0;
+  let stopReason: VerificationMetadata["stopReason"] = "exhausted";
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i]!;
+    const cached = cache.get(candidate.canonicalKey);
+    if (cached) {
+      deduplicatedUrls++;
+      applyVerificationToJob(candidate.job, cached);
+      if (cached.status === "verified") verified++;
+      continue;
+    }
+
+    if (runtime.signal.aborted) {
+      stopReason = runtime.deadlineController.signal.aborted
+        ? "deadline"
+        : "cancelled";
+      skipped += candidates.length - i;
+      break;
+    }
+    if (requests >= maxRequests) {
+      stopReason = "budget";
+      skipped += candidates.length - i;
+      break;
+    }
+    const remainingMs = runtime.deadline - runtime.time.monotonic();
+    if (remainingMs < 150) {
+      stopReason = "deadline";
+      skipped += candidates.length - i;
+      break;
+    }
+
+    const attemptTimeoutMs = Math.max(
+      100,
+      Math.min(configuredTimeoutMs, Math.floor(remainingMs)),
+    );
+    const timeoutController = new AbortController();
+    const clear = runtime.time.schedule(
+      () => timeoutController.abort(),
+      attemptTimeoutMs,
+    );
+    const attemptSignal = AbortSignal.any([
+      runtime.signal,
+      timeoutController.signal,
+    ]);
+    attempted++;
+    try {
+      const outcome = await untilAbort(
+        () =>
+          verifier.verify({
+            url: candidate.url,
+            job: candidate.job,
+            referenceTime,
+            timeoutMs: attemptTimeoutMs,
+            signal: attemptSignal,
+          }),
+        attemptSignal,
+      );
+      requests += Math.max(0, outcome.requests);
+      cache.set(candidate.canonicalKey, outcome);
+      applyVerificationToJob(candidate.job, outcome);
+      if (outcome.status === "verified") {
+        verified++;
+      } else if (outcome.status === "failed") {
+        failed++;
+        errors.push({
+          stage: "publication-verification",
+          provider: candidate.job.sources[0]?.provider ?? null,
+          code: outcome.errorCode ?? "unavailable",
+          message:
+            "Publication verification " + (outcome.errorCode ?? "failed"),
+          retryable: false,
+        });
+      }
+    } catch {
+      requests += 1;
+      failed++;
+      const code: SearchError["code"] = timeoutController.signal.aborted
+        ? "timeout"
+        : runtime.deadlineController.signal.aborted
+          ? "timeout"
+          : runtime.signal.aborted
+            ? "cancelled"
+            : "unavailable";
+      const failOutcome: PublicationVerificationResult = {
+        status: "failed",
+        requests: 1,
+        listingAvailability: "unknown",
+        errorCode: code,
+      };
+      cache.set(candidate.canonicalKey, failOutcome);
+      applyVerificationToJob(candidate.job, failOutcome);
+      errors.push({
+        stage: "publication-verification",
+        provider: candidate.job.sources[0]?.provider ?? null,
+        code,
+        message: "Publication verification " + code,
+        retryable: false,
+      });
+    } finally {
+      clear();
+    }
+  }
+
+  return {
+    metadata: {
+      enabled: true,
+      attempted,
+      verified,
+      skipped,
+      failed,
+      requests,
+      deduplicatedUrls,
+      stopReason,
+    },
+    errors,
+  };
 }
 
 async function expandQuery(
@@ -1309,21 +1683,48 @@ export class SearchEngine {
       );
       const providers = runs.map((run) => run.execution);
       const rows = runs.flatMap((run) => run.rows);
-      const { opportunities, unique, filteredOut } = processJobs(
-        rows,
+      const referenceMs = Date.parse(plan.referenceTime);
+      const uniqueJobs = deduplicateJobs(rows, referenceMs);
+      const verification =
+        options.verification?.enabled === true && options.publicationVerifier
+          ? await verifyUncertainCandidates({
+              uniqueJobs,
+              request: input,
+              referenceTime: plan.referenceTime,
+              verifier: options.publicationVerifier,
+              policy: options.verification,
+              runtime,
+            })
+          : undefined;
+      const { opportunities, unique, totalMatched, filteredOut } = processJobs(
+        uniqueJobs,
         input,
-        Date.parse(plan.referenceTime),
+        referenceMs,
         plan.policy.maxResults,
+        { alreadyDeduplicated: true },
       );
+      const resultLimit =
+        totalMatched > opportunities.length
+          ? {
+              limited: true as const,
+              reason: "max-results" as const,
+              maxResults: plan.policy.maxResults,
+              totalMatched,
+              returnedCount: opportunities.length,
+              omittedCount: totalMatched - opportunities.length,
+            }
+          : undefined;
       return {
         schemaVersion: 1,
         opportunities,
         errors: [
           ...(expansion?.errors ?? []),
           ...runs.flatMap((run) => run.errors),
+          ...(verification?.errors ?? []),
         ],
         metadata: {
           ...(expansion && { expansion: expansion.metadata }),
+          ...(verification && { verification: verification.metadata }),
           executionId: crypto.randomUUID(),
           status: providers.every((p) => p.status === "complete")
             ? "complete"
@@ -1344,6 +1745,7 @@ export class SearchEngine {
             ...providers.map((p) => p.usage),
             ...(expansion ? [expansion.metadata.usage] : []),
           ]),
+          ...(resultLimit ? { resultLimit } : {}),
         },
       };
     } finally {

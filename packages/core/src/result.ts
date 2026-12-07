@@ -5,7 +5,11 @@ import {
   geoEligibilitySchema,
   hasMeaningfulGeoEligibility,
 } from "./geography.js";
-import { publicationWindowSchema } from "./temporal.js";
+import {
+  publicationWindowSchema,
+  temporalStatusSchema,
+  type TemporalStatus,
+} from "./temporal.js";
 
 const url = z.url({ protocol: /^https?$/ }).refine((value) => {
   if (!URL.canParse(value)) return false;
@@ -19,6 +23,15 @@ export const fieldStateSchema = z.enum([
   "conflicting",
 ]);
 export type FieldState = z.infer<typeof fieldStateSchema>;
+
+export const listingAvailabilitySchema = z.enum([
+  "open",
+  "closed",
+  "expired",
+  "removed",
+  "unknown",
+]);
+export type ListingAvailability = z.infer<typeof listingAvailabilitySchema>;
 
 const sourceSchema = z.strictObject({
   provider: providerId,
@@ -91,6 +104,7 @@ export const jobOpportunitySchema = z
     publishedAt: timestamp.nullable(),
     publishedWindow: publicationWindowSchema.optional(),
     updatedAt: timestamp.nullable().default(null),
+    listingAvailability: listingAvailabilitySchema.optional(),
     applicationUrl: url.nullable(),
     visaSponsorship: z.boolean().nullable(),
     timezones: z.array(text).nullable(),
@@ -137,7 +151,7 @@ export interface UsageMetrics {
   estimatedCost: { amount: number; currency: string; basis: string } | null;
 }
 export interface SearchError {
-  stage?: "query-expansion";
+  stage?: "query-expansion" | "publication-verification";
   provider: string | null;
   scope?: string;
   code:
@@ -157,6 +171,7 @@ export type ExecutionStopReason =
   | "budget"
   | "candidate-limit"
   | "unauthorized"
+  | "timeout"
   | "deadline"
   | "cancelled"
   | "error"
@@ -181,6 +196,8 @@ export interface ProviderExecution {
   valid: number;
   stopReason: ExecutionStopReason;
   usage: UsageMetrics;
+  timeoutMs?: number;
+  timedOutAttempts?: number;
   strategy?: string;
   plannedUnits?: number;
   executedUnits?: number;
@@ -193,6 +210,16 @@ export interface ExpansionMetadata extends LlmSelection {
   additionalQueries: number;
   usage: UsageMetrics;
 }
+export interface VerificationMetadata {
+  enabled: boolean;
+  attempted: number;
+  verified: number;
+  skipped: number;
+  failed: number;
+  requests: number;
+  deduplicatedUrls: number;
+  stopReason?: "exhausted" | "budget" | "deadline" | "cancelled";
+}
 export interface ResponseLimitMetadata {
   limited: true;
   reason: "response-byte-limit";
@@ -200,9 +227,21 @@ export interface ResponseLimitMetadata {
   originalCount: number;
   returnedCount: number;
   omittedCount: number;
+  requestedMaxResponseBytes?: number;
+  serializedBytes?: number;
+  projection?: "compact" | "standard" | "full";
+}
+export interface ResultLimitMetadata {
+  limited: true;
+  reason: "max-results";
+  maxResults: number;
+  totalMatched: number;
+  returnedCount: number;
+  omittedCount: number;
 }
 export interface SearchMetadata {
   expansion?: ExpansionMetadata;
+  verification?: VerificationMetadata;
   executionId: string;
   status: "complete" | "partial" | "failed";
   providers: ProviderExecution[];
@@ -214,12 +253,14 @@ export interface SearchMetadata {
     returned: number;
   };
   usage: UsageMetrics;
+  resultLimit?: ResultLimitMetadata;
   responseLimit?: ResponseLimitMetadata;
 }
 export interface RankedOpportunity {
   job: JobOpportunity;
   score: number;
   matchStatus: "confirmed" | "uncertain";
+  temporalStatus?: TemporalStatus;
   uncertainFields?: string[];
   contributions: { criterion: string; score: number; weight?: number }[];
 }
@@ -229,3 +270,4 @@ export interface SearchResult {
   metadata: SearchMetadata;
   errors: SearchError[];
 }
+export { temporalStatusSchema, type TemporalStatus };
