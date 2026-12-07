@@ -22,7 +22,7 @@ import {
 } from "@workspace/gateway-contracts";
 import { z } from "zod";
 
-export const POROS_VERSION = "0.3.0" as const;
+export const POROS_VERSION = "0.3.1" as const;
 export const AGENT_SCHEMA_VERSION = 1 as const;
 
 export const executionModeSchema = z.enum(["gateway", "direct", "fixture"]);
@@ -243,6 +243,16 @@ export const rankedOpportunitySchema = z.strictObject({
   ),
 });
 
+export const responseLimitSchema = z.strictObject({
+  limited: z.literal(true),
+  reason: z.literal("response-byte-limit"),
+  maxResponseBytes: z.int().positive(),
+  originalCount: z.int().nonnegative(),
+  returnedCount: z.int().nonnegative(),
+  omittedCount: z.int().nonnegative(),
+});
+export type ResponseLimit = z.infer<typeof responseLimitSchema>;
+
 export const searchResultSchema = z.strictObject({
   schemaVersion: z.literal(1),
   opportunities: z.array(rankedOpportunitySchema),
@@ -259,6 +269,7 @@ export const searchResultSchema = z.strictObject({
       returned: z.int().nonnegative(),
     }),
     usage: gatewayUsageMetricsSchema,
+    responseLimit: responseLimitSchema.optional(),
   }),
   errors: z.array(gatewaySearchErrorSchema),
 });

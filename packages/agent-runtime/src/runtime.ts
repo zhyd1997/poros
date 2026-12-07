@@ -1,6 +1,5 @@
 import {
   EXECUTION_LIMITS,
-  SearchEngine,
   employmentType,
   planFilterPushdown,
   rankingCriterionSchema,
@@ -8,6 +7,7 @@ import {
   unknownPolicySchema,
   upstreamFilterKeySchema,
   validateProviderExecutionPlan,
+  type ExecutionPolicy,
   type SearchClock,
   type SearchResult,
 } from "@workspace/core";
@@ -17,8 +17,6 @@ import {
   type GatewayClientDependencies,
 } from "@workspace/gateway-client";
 import {
-  containsAnySecret,
-  normalizeSecrets,
   redactSecretText,
   type CapabilitiesResponse,
 } from "@workspace/gateway-contracts";
@@ -30,19 +28,26 @@ import {
 } from "@workspace/providers";
 import {
   BLOCKED_PROVIDERS,
-  assembleSearchRuntime,
   createPlannerAdapter,
   findBlockedProvider,
   type LlmRuntimeConfig,
   type ProviderConfigEntry,
 } from "./assembly.js";
 import { AgentRuntimeError, type ResolvedExecutionConfig } from "./config.js";
+import { collectRuntimeSecrets, executeAssembledSearch } from "./execution.js";
+import {
+  createRequestLifecycle,
+  isAbortError,
+  isTimeoutError,
+  raceWithSignal,
+} from "./lifecycle.js";
 import {
   resolveHostBounds,
   validateHostedProviderOptionCeilings,
   validatePolicyAgainstBounds,
   type AgentHostBounds,
 } from "./limits.js";
+import { fitSearchResultToByteLimit } from "./response-budget.js";
 import {
   AGENT_SCHEMA_VERSION,
   POROS_VERSION,
@@ -67,6 +72,11 @@ import {
 export interface AgentCallContext {
   readonly signal?: AbortSignal;
   /**
+   * Optional absolute UTC epoch deadline (ms) for the enclosing host request
+   * lifecycle. Never resets across auth, validation, search, or response stages.
+   */
+  readonly deadlineAtMs?: number;
+  /**
    * Optional per-request Gateway Bearer token (e.g., forwarded from an HTTP
    * Authorization header in remote MCP Workers). Never accepted from tool input.
    */
@@ -75,6 +85,11 @@ export interface AgentCallContext {
    * Optional pre-verified Gateway capabilities snapshot for this single request.
    */
   readonly gatewayCapabilities?: CapabilitiesResponse;
+  /**
+   * Optional wire-byte measurer (e.g., MCP CallToolResult + text summary +
+   * JSON-RPC/SSE framing overhead) used by deterministic result fitting.
+   */
+  readonly measureResponseBytes?: (candidate: SearchResult) => number;
 }
 
 export interface AgentRuntimeAuthMetadata {
@@ -107,13 +122,6 @@ export interface AgentRuntimeOptions {
 }
 
 const MAX_VALIDATION_INPUT_BYTES = 128 * 1024;
-
-function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
-  if (error instanceof DOMException && error.name === "AbortError") return true;
-  if (error instanceof Error && error.name === "AbortError") return true;
-  return false;
-}
 
 function mapGatewayClientError(
   error: GatewayClientError,
@@ -203,32 +211,26 @@ export class AgentRuntime {
     this.version = options.version ?? POROS_VERSION;
   }
 
-  getRedactSecrets(context?: AgentCallContext): string[] {
-    const secrets: (string | undefined)[] = [];
-    if (
-      this.#options.executionConfig.mode === "gateway" &&
-      this.#options.executionConfig.gateway
-    ) {
-      secrets.push(this.#options.executionConfig.gateway.token);
-    }
-    if (context?.gatewayToken) {
-      secrets.push(context.gatewayToken);
-    }
-    if (
-      this.#options.executionConfig.mode === "direct" &&
-      this.#options.directEnv
-    ) {
-      for (const descriptor of builtInProviders) {
-        for (const envVar of descriptor.credentialEnvVars) {
-          secrets.push(this.#options.directEnv[envVar]);
-        }
-      }
-      secrets.push(this.#options.directEnv.OPENAI_API_KEY);
-    }
-    return normalizeSecrets(secrets);
+  #nowMs(): number {
+    return (
+      this.#options.clock?.now() ??
+      this.#options.gatewayDeps?.now?.() ??
+      Date.now()
+    );
   }
 
-  #resolveGatewayClient(context?: AgentCallContext): GatewayClient {
+  getRedactSecrets(context?: AgentCallContext): string[] {
+    return collectRuntimeSecrets({
+      executionConfig: this.#options.executionConfig,
+      extraSecrets: context?.gatewayToken ? [context.gatewayToken] : undefined,
+      directEnv: this.#options.directEnv,
+    });
+  }
+
+  #resolveGatewayClient(
+    context?: AgentCallContext,
+    remainingDeadlineMs?: number,
+  ): GatewayClient {
     if (this.#options.executionConfig.mode !== "gateway") {
       throw new AgentRuntimeError({
         code: "CONFIGURATION_ERROR",
@@ -236,12 +238,28 @@ export class AgentRuntime {
       });
     }
 
+    const boundTimeout = (baseTimeoutMs: number) => {
+      if (remainingDeadlineMs === undefined) return baseTimeoutMs;
+      return Math.max(
+        100,
+        Math.min(baseTimeoutMs, Math.floor(remainingDeadlineMs)),
+      );
+    };
+
     const perRequestToken = context?.gatewayToken?.trim();
     const baseUrl =
       this.#options.gatewayBaseUrlOverride ??
       this.#options.executionConfig.gateway?.baseUrl;
 
     if (perRequestToken && baseUrl) {
+      const capLimits = context?.gatewayCapabilities?.limits;
+      const baseTimeout = capLimits
+        ? Math.min(this.hostBounds.maxTimeoutMs, capLimits.maxTimeoutMs)
+        : this.hostBounds.maxTimeoutMs;
+      const maxResponseBytes =
+        capLimits?.maxResponseBodyBytes ??
+        this.#options.executionConfig.gateway?.maxResponseBytes ??
+        Math.max(this.hostBounds.maxResponseBytes, 2 * 1024 * 1024);
       return new GatewayClient(
         {
           baseUrl,
@@ -249,27 +267,30 @@ export class AgentRuntime {
           allowInsecureLocalhost:
             this.#options.allowInsecureLocalhost ??
             baseUrl.startsWith("http://"),
-          timeoutMs: this.hostBounds.maxTimeoutMs,
-          maxResponseBytes: this.hostBounds.maxResponseBytes,
+          timeoutMs: boundTimeout(baseTimeout),
+          maxResponseBytes,
         },
         this.#options.gatewayDeps,
       );
     }
 
     if (this.#options.executionConfig.gateway) {
+      const capLimits = context?.gatewayCapabilities?.limits;
+      const baseTimeout = Math.min(
+        this.#options.executionConfig.gateway.timeoutMs,
+        this.hostBounds.maxTimeoutMs,
+        ...(capLimits ? [capLimits.maxTimeoutMs] : []),
+      );
       return new GatewayClient(
         {
           baseUrl: this.#options.executionConfig.gateway.baseUrl,
           token: this.#options.executionConfig.gateway.token,
           allowInsecureLocalhost:
             this.#options.executionConfig.gateway.baseUrl.startsWith("http://"),
-          timeoutMs: Math.min(
-            this.#options.executionConfig.gateway.timeoutMs,
-            this.hostBounds.maxTimeoutMs,
-          ),
+          timeoutMs: boundTimeout(baseTimeout),
           maxResponseBytes: Math.min(
             this.#options.executionConfig.gateway.maxResponseBytes,
-            this.hostBounds.maxResponseBytes,
+            ...(capLimits ? [capLimits.maxResponseBodyBytes] : []),
           ),
         },
         this.#options.gatewayDeps,
@@ -303,7 +324,7 @@ export class AgentRuntime {
     return merged;
   }
 
-  getCapabilities(): AgentCapabilitiesResult {
+  getCapabilities(context?: AgentCallContext): AgentCapabilitiesResult {
     const availableExecutionModes: ExecutionMode[] = this.#options
       .availableExecutionModes
       ? [...this.#options.availableExecutionModes]
@@ -315,6 +336,27 @@ export class AgentRuntime {
       credentialSource:
         this.executionMode === "gateway" ? "runtime-environment" : "none",
     };
+
+    const gatewayCaps = context?.gatewayCapabilities;
+    const effectiveMaxPageSize = gatewayCaps
+      ? Math.min(
+          this.hostBounds.maxProviderPageSize,
+          gatewayCaps.limits.maxPageSize,
+        )
+      : this.hostBounds.maxProviderPageSize;
+    const effectiveMaxTimeoutMs = gatewayCaps
+      ? Math.min(this.hostBounds.maxTimeoutMs, gatewayCaps.limits.maxTimeoutMs)
+      : this.hostBounds.maxTimeoutMs;
+    const llmCap = gatewayCaps?.providers.find(
+      (p) => p.id === "openai-compatible",
+    );
+    const effectiveQueryExpansion =
+      this.hostBounds.allowLlmExpansion &&
+      (this.executionMode !== "gateway" ||
+        !gatewayCaps ||
+        Boolean(
+          llmCap && llmCap.available && llmCap.operations.includes("expand"),
+        ));
 
     return {
       schemaVersion: AGENT_SCHEMA_VERSION,
@@ -352,11 +394,11 @@ export class AgentRuntime {
           maxConcurrency: this.hostBounds.maxConcurrency,
           maxResults: this.hostBounds.maxResults,
           maxCandidates: this.hostBounds.maxCandidates,
-          maxProviderPageSize: this.hostBounds.maxProviderPageSize,
+          maxProviderPageSize: effectiveMaxPageSize,
           maxRequestBudget: this.hostBounds.maxRequestBudget,
           maxTotalRequestBudget: this.hostBounds.maxTotalRequestBudget,
           maxRetries: this.hostBounds.maxRetries,
-          maxTimeoutMs: this.hostBounds.maxTimeoutMs,
+          maxTimeoutMs: effectiveMaxTimeoutMs,
           maxDeadlineMs: this.hostBounds.maxDeadlineMs,
           maxRequestBytes: this.hostBounds.maxRequestBytes,
           maxResponseBytes: this.hostBounds.maxResponseBytes,
@@ -393,7 +435,7 @@ export class AgentRuntime {
         },
       ],
       optionalFeatures: {
-        queryExpansion: this.hostBounds.allowLlmExpansion,
+        queryExpansion: effectiveQueryExpansion,
         scopeAwareDiscovery: true,
         webDiscoveryScopes: [...webSearchScopeSchema.options],
         fixtureMode: availableExecutionModes.includes("fixture"),
@@ -422,150 +464,200 @@ export class AgentRuntime {
     const secrets = this.getRedactSecrets(context);
 
     if (this.executionMode === "gateway") {
-      let capabilities: CapabilitiesResponse;
-      if (context?.gatewayCapabilities) {
-        capabilities = context.gatewayCapabilities;
-      } else {
-        const client = this.#resolveGatewayClient(context);
-        try {
-          capabilities = await client.capabilities(context?.signal);
-        } catch (error) {
-          if (isAbortError(error, context?.signal)) {
+      const lifecycle = createRequestLifecycle({
+        signal: context?.signal,
+        deadlineAtMs: context?.deadlineAtMs,
+        deadlineMs: this.hostBounds.maxDeadlineMs,
+        now: () => this.#nowMs(),
+      });
+      try {
+        let capabilities: CapabilitiesResponse;
+        if (context?.gatewayCapabilities) {
+          capabilities = context.gatewayCapabilities;
+        } else {
+          if (lifecycle.isCallerCancelled()) {
             throw new AgentRuntimeError({
               code: "REQUEST_CANCELLED",
               message: "Request was cancelled.",
               status: 408,
             });
           }
-          if (error instanceof GatewayClientError) {
-            throw mapGatewayClientError(error, secrets);
+          if (lifecycle.isTimedOut()) {
+            throw new AgentRuntimeError({
+              code: "REQUEST_TIMEOUT",
+              message: "Request exceeded configured lifecycle deadline.",
+              status: 504,
+            });
           }
-          throw new AgentRuntimeError({
-            code: "GATEWAY_UNAVAILABLE",
-            message: "Unable to query Poros Gateway capabilities.",
-            retryable: true,
-          });
+          const client = this.#resolveGatewayClient(
+            context,
+            lifecycle.remainingMs(),
+          );
+          try {
+            capabilities = await raceWithSignal(
+              client.capabilities(lifecycle.signal),
+              lifecycle.signal,
+            );
+          } catch (error) {
+            if (lifecycle.isCallerCancelled()) {
+              throw new AgentRuntimeError({
+                code: "REQUEST_CANCELLED",
+                message: "Request was cancelled.",
+                status: 408,
+              });
+            }
+            if (lifecycle.isTimedOut() || isTimeoutError(error, lifecycle)) {
+              throw new AgentRuntimeError({
+                code: "REQUEST_TIMEOUT",
+                message: "Request exceeded configured lifecycle deadline.",
+                status: 504,
+              });
+            }
+            if (isAbortError(error, context?.signal)) {
+              throw new AgentRuntimeError({
+                code: "REQUEST_CANCELLED",
+                message: "Request was cancelled.",
+                status: 408,
+              });
+            }
+            if (error instanceof GatewayClientError) {
+              throw mapGatewayClientError(error, secrets);
+            }
+            throw new AgentRuntimeError({
+              code: "GATEWAY_UNAVAILABLE",
+              message: "Unable to query Poros Gateway capabilities.",
+              retryable: true,
+            });
+          }
         }
-      }
 
-      const capMap = new Map(capabilities.providers.map((p) => [p.id, p]));
-      const providers: ProviderStatusEntry[] = [];
+        const capMap = new Map(capabilities.providers.map((p) => [p.id, p]));
+        const providers: ProviderStatusEntry[] = [];
 
-      for (const descriptor of builtInProviders) {
-        const cap = capMap.get(descriptor.id);
-        const hasDefaultConfig = Boolean(
-          this.#options.defaultProviderOptions?.[descriptor.id],
-        );
-        if (!cap) {
+        for (const descriptor of builtInProviders) {
+          const cap = capMap.get(descriptor.id);
+          const hasDefaultConfig = Boolean(
+            this.#options.defaultProviderOptions?.[descriptor.id],
+          );
+          if (!cap || !cap.operations.includes("search")) {
+            providers.push({
+              id: descriptor.id,
+              category: descriptor.category,
+              status: "unauthorized",
+              supported: true,
+              authorized: false,
+              configured: hasDefaultConfig,
+              available: false,
+              requiresConfig: descriptor.requiresConfig,
+              fixture: descriptor.fixture ?? false,
+              operations: cap ? [...cap.operations] : [],
+              capabilities: cap?.capabilities ?? descriptor.capabilities,
+              reason:
+                "Not authorized to search for the current principal on this Gateway.",
+            });
+            continue;
+          }
+
+          const requiresAdditionalConfig =
+            cap.requiresConfig && !hasDefaultConfig;
+          const status: ProviderStatusEntry["status"] = !cap.available
+            ? "disabled"
+            : requiresAdditionalConfig
+              ? "requires-config"
+              : "available";
+
           providers.push({
             id: descriptor.id,
-            category: descriptor.category,
-            status: "unauthorized",
+            category: cap.category,
+            status,
             supported: true,
-            authorized: false,
-            configured: hasDefaultConfig,
-            available: false,
-            requiresConfig: descriptor.requiresConfig,
-            fixture: descriptor.fixture ?? false,
-            operations: [],
-            capabilities: descriptor.capabilities,
-            reason: "Not authorized for the current principal on this Gateway.",
+            authorized: true,
+            configured: !cap.requiresConfig || hasDefaultConfig,
+            available: cap.available,
+            requiresConfig: cap.requiresConfig,
+            fixture: cap.fixture,
+            operations: [...cap.operations],
+            capabilities: cap.capabilities ?? descriptor.capabilities,
+            quotaUnits: cap.quotaUnits,
+            ...(cap.unavailableReason
+              ? { reason: redactSecretText(cap.unavailableReason, secrets) }
+              : requiresAdditionalConfig
+                ? {
+                    reason: `Provide providerOptions.${descriptor.id} (e.g., public board tokens) per request.`,
+                  }
+                : {}),
           });
-          continue;
         }
 
-        const requiresAdditionalConfig =
-          cap.requiresConfig && !hasDefaultConfig;
-        const status: ProviderStatusEntry["status"] = !cap.available
-          ? "disabled"
-          : requiresAdditionalConfig
-            ? "requires-config"
-            : "available";
-
-        providers.push({
-          id: descriptor.id,
-          category: cap.category,
-          status,
-          supported: true,
-          authorized: true,
-          configured: !cap.requiresConfig || hasDefaultConfig,
-          available: cap.available,
-          requiresConfig: cap.requiresConfig,
-          fixture: cap.fixture,
-          operations: [...cap.operations],
-          capabilities: cap.capabilities ?? descriptor.capabilities,
-          quotaUnits: cap.quotaUnits,
-          ...(cap.unavailableReason
-            ? { reason: redactSecretText(cap.unavailableReason, secrets) }
-            : requiresAdditionalConfig
-              ? {
-                  reason: `Provide providerOptions.${descriptor.id} (e.g., public board tokens) per request.`,
-                }
-              : {}),
-        });
-      }
-
-      // Optional Gateway LLM expander capability (only expose authorized status without leaking server URLs/secrets)
-      const llmCap = capMap.get("openai-compatible");
-      if (llmCap) {
-        providers.push({
-          id: llmCap.id,
-          category: llmCap.category,
-          status: llmCap.available ? "available" : "disabled",
-          supported: true,
-          authorized: true,
-          configured: llmCap.available,
-          available: llmCap.available,
-          requiresConfig: false,
-          fixture: false,
-          operations: [...llmCap.operations],
-          quotaUnits: llmCap.quotaUnits,
-          ...(llmCap.allowedModels
-            ? { allowedModels: [...llmCap.allowedModels] }
-            : {}),
-          ...(llmCap.unavailableReason
-            ? { reason: redactSecretText(llmCap.unavailableReason, secrets) }
-            : {}),
-        });
-      }
-
-      if (includeUnsupported) {
-        for (const blocked of BLOCKED_PROVIDERS) {
+        // Optional Gateway LLM expander capability (only expose authorized status without leaking server URLs/secrets)
+        const llmCap = capMap.get("openai-compatible");
+        if (llmCap) {
+          const canExpand = llmCap.operations.includes("expand");
           providers.push({
-            id: blocked.id,
-            category: blocked.category,
-            status: "blocked",
-            supported: false,
-            authorized: false,
-            configured: false,
-            available: false,
+            id: llmCap.id,
+            category: llmCap.category,
+            status: !canExpand
+              ? "unauthorized"
+              : llmCap.available
+                ? "available"
+                : "disabled",
+            supported: true,
+            authorized: canExpand,
+            configured: canExpand && llmCap.available,
+            available: canExpand && llmCap.available,
             requiresConfig: false,
             fixture: false,
-            operations: [],
-            reason: blocked.reason,
+            operations: [...llmCap.operations],
+            quotaUnits: llmCap.quotaUnits,
+            ...(llmCap.allowedModels
+              ? { allowedModels: [...llmCap.allowedModels] }
+              : {}),
+            ...(llmCap.unavailableReason
+              ? { reason: redactSecretText(llmCap.unavailableReason, secrets) }
+              : {}),
           });
         }
-      }
 
-      return listProvidersResultSchema.parse({
-        schemaVersion: AGENT_SCHEMA_VERSION,
-        executionMode: "gateway",
-        principalId: capabilities.principalId,
-        providers,
-        limits: {
-          maxProviders: this.hostBounds.maxProviders,
-          maxPageSize: Math.min(
-            this.hostBounds.maxProviderPageSize,
-            capabilities.limits.maxPageSize,
-          ),
-          maxTimeoutMs: Math.min(
-            this.hostBounds.maxTimeoutMs,
-            capabilities.limits.maxTimeoutMs,
-          ),
-          maxRequestBudget: this.hostBounds.maxRequestBudget,
-          maxTotalRequestBudget: this.hostBounds.maxTotalRequestBudget,
-        },
-      });
+        if (includeUnsupported) {
+          for (const blocked of BLOCKED_PROVIDERS) {
+            providers.push({
+              id: blocked.id,
+              category: blocked.category,
+              status: "blocked",
+              supported: false,
+              authorized: false,
+              configured: false,
+              available: false,
+              requiresConfig: false,
+              fixture: false,
+              operations: [],
+              reason: blocked.reason,
+            });
+          }
+        }
+
+        return listProvidersResultSchema.parse({
+          schemaVersion: AGENT_SCHEMA_VERSION,
+          executionMode: "gateway",
+          principalId: capabilities.principalId,
+          providers,
+          limits: {
+            maxProviders: this.hostBounds.maxProviders,
+            maxPageSize: Math.min(
+              this.hostBounds.maxProviderPageSize,
+              capabilities.limits.maxPageSize,
+            ),
+            maxTimeoutMs: Math.min(
+              this.hostBounds.maxTimeoutMs,
+              capabilities.limits.maxTimeoutMs,
+            ),
+            maxRequestBudget: this.hostBounds.maxRequestBudget,
+            maxTotalRequestBudget: this.hostBounds.maxTotalRequestBudget,
+          },
+        });
+      } finally {
+        lifecycle.dispose();
+      }
     }
 
     if (this.executionMode === "fixture") {
@@ -1044,6 +1136,15 @@ export class AgentRuntime {
           provider: providerId,
           message: `Provider '${providerId}' planned ${plannedUnits} execution units${configuredScopes ? ` across scopes [${configuredScopes.join(", ")}]` : ""}, but effective request budget is ${effectiveBudget}. Remaining units will be skipped with stopReason='budget'.`,
         });
+      } else if (input.llm && plannedUnits * 3 > effectiveBudget) {
+        issues.push({
+          severity: "warning",
+          scope: "local",
+          code: "expansion-budget-shortfall",
+          path: `execution.providerBudgets.${providerId}`,
+          provider: providerId,
+          message: `Query expansion can add up to 2 variants (up to ${plannedUnits * 3} units for '${providerId}'), exceeding effective request budget (${effectiveBudget}). Expanded variants beyond budget will be skipped with stopReason='budget'.`,
+        });
       }
 
       totalPlannedUnits += plannedUnits;
@@ -1075,24 +1176,73 @@ export class AgentRuntime {
         path: "execution.totalRequestBudget",
         message: `Total planned units (${totalPlannedUnits}) exceed effective totalRequestBudget (${effectiveTotalBudget}). Some providers or scopes will be skipped.`,
       });
+    } else if (
+      input.llm &&
+      effectiveTotalBudget !== undefined &&
+      totalPlannedUnits * 3 > effectiveTotalBudget
+    ) {
+      issues.push({
+        severity: "warning",
+        scope: "local",
+        code: "expansion-budget-shortfall",
+        path: "execution.totalRequestBudget",
+        message: `Query expansion can multiply total planned units up to ${totalPlannedUnits * 3}, exceeding effective totalRequestBudget (${effectiveTotalBudget}).`,
+      });
     }
 
     // 8. Optional read-only Gateway capability validation (zero upstream credits).
     let gatewayValidated = false;
     let gatewaySkippedReason: string | undefined;
+    let effectiveProviderPageSize = boundedPolicy.providerPageSize;
+    let effectiveTimeoutMs = boundedPolicy.timeoutMs;
 
     if (this.executionMode !== "gateway") {
       gatewaySkippedReason = `Running in ${this.executionMode} mode; Gateway capability validation does not apply.`;
     } else if (!checkGateway) {
       gatewaySkippedReason =
         "Gateway validation disabled by checkGateway=false.";
+      issues.push({
+        severity: "warning",
+        scope: "gateway",
+        code: "gateway-validation-skipped",
+        message:
+          "Gateway authorization and limits were not checked because checkGateway=false; request is only locally validated.",
+      });
     } else {
+      const lifecycle = createRequestLifecycle({
+        signal: context?.signal,
+        deadlineAtMs: context?.deadlineAtMs,
+        deadlineMs: this.hostBounds.maxDeadlineMs,
+        now: () => this.#nowMs(),
+      });
       try {
-        const capabilities =
-          context?.gatewayCapabilities ??
-          (await this.#resolveGatewayClient(context).capabilities(
-            context?.signal,
-          ));
+        let capabilities: CapabilitiesResponse;
+        if (context?.gatewayCapabilities) {
+          capabilities = context.gatewayCapabilities;
+        } else {
+          if (lifecycle.isCallerCancelled()) {
+            throw new AgentRuntimeError({
+              code: "REQUEST_CANCELLED",
+              message: "Validation was cancelled.",
+              status: 408,
+            });
+          }
+          if (lifecycle.isTimedOut()) {
+            throw new AgentRuntimeError({
+              code: "REQUEST_TIMEOUT",
+              message: "Validation exceeded configured lifecycle deadline.",
+              status: 504,
+            });
+          }
+          const client = this.#resolveGatewayClient(
+            context,
+            lifecycle.remainingMs(),
+          );
+          capabilities = await raceWithSignal(
+            client.capabilities(lifecycle.signal),
+            lifecycle.signal,
+          );
+        }
         gatewayValidated = true;
         const capMap = new Map(capabilities.providers.map((p) => [p.id, p]));
 
@@ -1139,6 +1289,40 @@ export class AgentRuntime {
             message: `providerPageSize (${input.execution.providerPageSize}) exceeds Gateway limit (${capabilities.limits.maxPageSize}).`,
           });
         }
+        if (effectiveProviderPageSize !== undefined) {
+          effectiveProviderPageSize = Math.min(
+            effectiveProviderPageSize,
+            capabilities.limits.maxPageSize,
+          );
+        }
+
+        // Re-check provider option page-size ceilings when Gateway maxPageSize is tighter than hostBounds.
+        if (
+          capabilities.limits.maxPageSize < this.hostBounds.maxProviderPageSize
+        ) {
+          for (const providerId of uniqueProviders) {
+            if (
+              findBlockedProvider(providerId) ||
+              !findBuiltInProvider(providerId)
+            ) {
+              continue;
+            }
+            const gatewayCeilings = validateHostedProviderOptionCeilings(
+              providerId,
+              mergedOptions[providerId]?.options,
+              capabilities.limits.maxPageSize,
+            );
+            for (const issue of gatewayCeilings) {
+              const alreadyReported = issues.some(
+                (existing) =>
+                  existing.path === issue.path && existing.code === issue.code,
+              );
+              if (!alreadyReported) {
+                issues.push({ ...issue, scope: "gateway" });
+              }
+            }
+          }
+        }
 
         if (
           input.execution?.timeoutMs !== undefined &&
@@ -1152,6 +1336,10 @@ export class AgentRuntime {
             message: `timeoutMs (${input.execution.timeoutMs}) exceeds Gateway limit (${capabilities.limits.maxTimeoutMs}).`,
           });
         }
+        effectiveTimeoutMs = Math.min(
+          effectiveTimeoutMs,
+          capabilities.limits.maxTimeoutMs,
+        );
 
         if (input.llm && input.llm.provider === "openai-compatible") {
           const llmCap = capMap.get("openai-compatible");
@@ -1188,6 +1376,20 @@ export class AgentRuntime {
           }
         }
       } catch (error) {
+        if (lifecycle.isCallerCancelled()) {
+          throw new AgentRuntimeError({
+            code: "REQUEST_CANCELLED",
+            message: "Validation was cancelled.",
+            status: 408,
+          });
+        }
+        if (lifecycle.isTimedOut() || isTimeoutError(error, lifecycle)) {
+          throw new AgentRuntimeError({
+            code: "REQUEST_TIMEOUT",
+            message: "Validation exceeded configured lifecycle deadline.",
+            status: 504,
+          });
+        }
         if (isAbortError(error, context?.signal)) {
           throw new AgentRuntimeError({
             code: "REQUEST_CANCELLED",
@@ -1211,6 +1413,8 @@ export class AgentRuntime {
           code: mapped.code.toLowerCase().replace(/_/g, "-"),
           message: mapped.message,
         });
+      } finally {
+        lifecycle.dispose();
       }
     }
 
@@ -1238,15 +1442,15 @@ export class AgentRuntime {
         ...(boundedPolicy.maxCandidates !== undefined
           ? { maxCandidates: boundedPolicy.maxCandidates }
           : {}),
-        ...(boundedPolicy.providerPageSize !== undefined
-          ? { providerPageSize: boundedPolicy.providerPageSize }
+        ...(effectiveProviderPageSize !== undefined
+          ? { providerPageSize: effectiveProviderPageSize }
           : {}),
         requestBudget: boundedPolicy.requestBudget,
         ...(boundedPolicy.totalRequestBudget !== undefined
           ? { totalRequestBudget: boundedPolicy.totalRequestBudget }
           : {}),
         retries: boundedPolicy.retries,
-        timeoutMs: boundedPolicy.timeoutMs,
+        timeoutMs: effectiveTimeoutMs,
         deadlineMs: boundedPolicy.deadlineMs,
       },
     });
@@ -1315,10 +1519,48 @@ export class AgentRuntime {
       }
     }
 
-    // 5. Enforce host execution bounds (reject explicit caller overrides above host bounds).
+    // Validate provider keys in execution.providerBudgets and providerOptions consistently with validateRequest.
+    for (const budgetProvider of Object.keys(
+      input.execution?.providerBudgets ?? {},
+    )) {
+      if (!findBuiltInProvider(budgetProvider)) {
+        throw new AgentRuntimeError({
+          code: "INVALID_INPUT",
+          message: `Unknown provider '${budgetProvider}' in execution.providerBudgets.`,
+        });
+      }
+    }
+    for (const optionProvider of Object.keys(input.providerOptions ?? {})) {
+      if (!findBuiltInProvider(optionProvider)) {
+        throw new AgentRuntimeError({
+          code: "INVALID_INPUT",
+          message: `Unknown provider '${optionProvider}' in providerOptions.`,
+        });
+      }
+    }
+
+    // 5. Enforce host & known Gateway execution bounds (reject explicit caller overrides above bounds).
+    const gatewayCaps =
+      this.executionMode === "gateway"
+        ? context?.gatewayCapabilities
+        : undefined;
+    const effectiveBounds: AgentHostBounds = gatewayCaps
+      ? {
+          ...this.hostBounds,
+          maxProviderPageSize: Math.min(
+            this.hostBounds.maxProviderPageSize,
+            gatewayCaps.limits.maxPageSize,
+          ),
+          maxTimeoutMs: Math.min(
+            this.hostBounds.maxTimeoutMs,
+            gatewayCaps.limits.maxTimeoutMs,
+          ),
+        }
+      : this.hostBounds;
+
     const { issues: policyIssues, boundedPolicy } = validatePolicyAgainstBounds(
       input.execution,
-      this.hostBounds,
+      effectiveBounds,
     );
     const limitError = policyIssues.find((i) => i.severity === "error");
     if (limitError) {
@@ -1334,7 +1576,7 @@ export class AgentRuntime {
       const ceilingIssues = validateHostedProviderOptionCeilings(
         id,
         mergedOptions[id]?.options,
-        this.hostBounds.maxProviderPageSize,
+        effectiveBounds.maxProviderPageSize,
       );
       const firstCeilingError = ceilingIssues.find(
         (i) => i.severity === "error",
@@ -1347,7 +1589,7 @@ export class AgentRuntime {
       }
     }
 
-    // 7. Build LLM runtime config if requested.
+    // 7. Build LLM runtime config and enforce Gateway LLM authorization consistently with validateRequest.
     let llmConfig: LlmRuntimeConfig | undefined;
     if (input.llm) {
       if (!this.hostBounds.allowLlmExpansion) {
@@ -1363,6 +1605,36 @@ export class AgentRuntime {
             message:
               "Gateway mode only supports llm.provider = 'openai-compatible'.",
           });
+        }
+        if (gatewayCaps) {
+          const llmCap = gatewayCaps.providers.find(
+            (p) => p.id === "openai-compatible",
+          );
+          if (!llmCap || !llmCap.operations.includes("expand")) {
+            throw new AgentRuntimeError({
+              code: "AUTHORIZATION_FAILED",
+              message:
+                "Principal is not authorized for Gateway query expansion.",
+              status: 403,
+            });
+          }
+          if (!llmCap.available) {
+            throw new AgentRuntimeError({
+              code: "INVALID_INPUT",
+              message:
+                llmCap.unavailableReason ??
+                "Gateway query expansion is disabled.",
+            });
+          }
+          if (
+            llmCap.allowedModels &&
+            !llmCap.allowedModels.includes(input.llm.model)
+          ) {
+            throw new AgentRuntimeError({
+              code: "INVALID_INPUT",
+              message: `Model '${input.llm.model}' is not in the Gateway allowedModels list.`,
+            });
+          }
         }
         llmConfig = {
           provider: "openai-compatible",
@@ -1401,99 +1673,141 @@ export class AgentRuntime {
       }
     }
 
-    // 8. Assemble shared Core SearchEngine with Gateway/Direct/Fixture executors.
-    const gatewayClient =
-      this.executionMode === "gateway"
-        ? this.#resolveGatewayClient(context)
-        : undefined;
-
-    const assembled = assembleSearchRuntime({
-      executionConfig: this.#options.executionConfig,
-      providers: mergedOptions,
-      llm: llmConfig,
-      env: this.#options.directEnv,
-      gatewayClient,
-      gatewayDeps: this.#options.gatewayDeps,
-      providerDeps: this.#options.providerDeps,
-      llmFetch: this.#options.llmFetch,
-      selectedProviderIds: uniqueProviders,
+    // 8. Enforce single non-resetting lifecycle deadline covering Core search & Gateway calls.
+    const lifecycle = createRequestLifecycle({
+      signal: context?.signal,
+      deadlineAtMs: context?.deadlineAtMs,
+      deadlineMs: boundedPolicy.deadlineMs,
+      now: () => this.#nowMs(),
     });
 
-    const engine = new SearchEngine(
-      assembled.registry,
-      this.#options.clock,
-      assembled.expanders,
-    );
-
-    // 9. Execute Core search (zero duplicate retries or orchestration).
-    let result: SearchResult;
     try {
-      result = await engine.search(
-        {
-          query: input.query,
-          ...(input.filters !== undefined ? { filters: input.filters } : {}),
-          ...(input.preferences !== undefined
-            ? { preferences: input.preferences }
-            : {}),
-        },
-        {
-          providers: uniqueProviders,
-          policy: boundedPolicy,
-          ...(input.llm ? { llm: input.llm } : {}),
-          ...(context?.signal ? { signal: context.signal } : {}),
-        },
-      );
-    } catch (error) {
-      if (isAbortError(error, context?.signal)) {
+      if (lifecycle.isTimedOut()) {
         throw new AgentRuntimeError({
-          code: "REQUEST_CANCELLED",
-          message: "Search was cancelled.",
-          status: 408,
+          code: "REQUEST_TIMEOUT",
+          message: "Search exceeded configured lifecycle deadline.",
+          status: 504,
         });
       }
-      if (error instanceof GatewayClientError) {
-        throw mapGatewayClientError(error, secrets);
+
+      const remainingMs = lifecycle.remainingMs();
+      // Leave a small grace window when an enclosing host deadline exists so Core
+      // can emit a structured `deadline` result with preserved usage before the
+      // outer host timer aborts the HTTP response.
+      const coreBudgetMs =
+        remainingMs !== undefined
+          ? context?.deadlineAtMs !== undefined && remainingMs > 25
+            ? Math.floor(remainingMs - 15)
+            : Math.max(1, Math.floor(remainingMs))
+          : undefined;
+      const effectivePolicy: ExecutionPolicy =
+        coreBudgetMs !== undefined
+          ? {
+              ...boundedPolicy,
+              deadlineMs: Math.max(
+                1,
+                Math.min(boundedPolicy.deadlineMs, coreBudgetMs),
+              ),
+              timeoutMs: Math.max(
+                1,
+                Math.min(boundedPolicy.timeoutMs, coreBudgetMs),
+              ),
+            }
+          : boundedPolicy;
+
+      const gatewayClient =
+        this.executionMode === "gateway"
+          ? this.#resolveGatewayClient(context, remainingMs)
+          : undefined;
+
+      // 9. Execute shared Core search primitive (zero duplicate retries or orchestration).
+      // Pass caller/shutdown signal (distinct from host deadline) so Core reports
+      // `stopReason: "deadline"` on timeout and `stopReason: "cancelled"` on caller abort.
+      let result: SearchResult;
+      try {
+        result = await executeAssembledSearch({
+          request: {
+            query: input.query,
+            ...(input.filters !== undefined ? { filters: input.filters } : {}),
+            ...(input.preferences !== undefined
+              ? { preferences: input.preferences }
+              : {}),
+          },
+          providers: uniqueProviders,
+          policy: effectivePolicy,
+          ...(input.llm ? { llm: input.llm } : {}),
+          ...(context?.signal ? { signal: context.signal } : {}),
+          clock: this.#options.clock,
+          assembly: {
+            executionConfig: this.#options.executionConfig,
+            providers: mergedOptions,
+            llm: llmConfig,
+            env: this.#options.directEnv,
+            gatewayClient,
+            gatewayDeps: this.#options.gatewayDeps,
+            providerDeps: this.#options.providerDeps,
+            llmFetch: this.#options.llmFetch,
+            selectedProviderIds: uniqueProviders,
+          },
+          guardSecrets: secrets,
+        });
+      } catch (error) {
+        if (lifecycle.isCallerCancelled()) {
+          throw new AgentRuntimeError({
+            code: "REQUEST_CANCELLED",
+            message: "Search was cancelled.",
+            status: 408,
+          });
+        }
+        if (lifecycle.isTimedOut() || isTimeoutError(error, lifecycle)) {
+          throw new AgentRuntimeError({
+            code: "REQUEST_TIMEOUT",
+            message: "Search exceeded configured lifecycle deadline.",
+            status: 504,
+          });
+        }
+        if (isAbortError(error, context?.signal)) {
+          throw new AgentRuntimeError({
+            code: "REQUEST_CANCELLED",
+            message: "Search was cancelled.",
+            status: 408,
+          });
+        }
+        if (error instanceof GatewayClientError) {
+          throw mapGatewayClientError(error, secrets);
+        }
+        if (error instanceof AgentRuntimeError) {
+          throw error;
+        }
+        throw new AgentRuntimeError({
+          code: "EXECUTION_FAILED",
+          message: redactSecretText(
+            error instanceof Error ? error.message : "Search execution failed.",
+            secrets,
+          ),
+        });
       }
-      if (error instanceof AgentRuntimeError) {
-        throw error;
+
+      // 10. Deterministically fit results to host response byte ceiling without
+      //     re-ranking or dispatching extra upstream requests, then verify schema.
+      const fitted = fitSearchResultToByteLimit(result, {
+        maxResponseBytes: this.hostBounds.maxResponseBytes,
+        measureBytes: context?.measureResponseBytes,
+        secrets,
+      });
+
+      const validatedResult = searchResultSchema.safeParse(fitted);
+      if (!validatedResult.success) {
+        throw new AgentRuntimeError({
+          code: "EXECUTION_FAILED",
+          message: "Search result failed output schema verification.",
+        });
       }
-      throw new AgentRuntimeError({
-        code: "EXECUTION_FAILED",
-        message: redactSecretText(
-          error instanceof Error ? error.message : "Search execution failed.",
-          secrets,
-        ),
-      });
-    }
 
-    // 10. Validate envelope, enforce response size ceiling, and guard against secret leakage.
-    if (containsAnySecret(result, secrets)) {
-      throw new AgentRuntimeError({
-        code: "EXECUTION_FAILED",
-        message:
-          "Search result was blocked by output secret-redaction safeguard.",
-      });
+      return fitted;
+    } finally {
+      lifecycle.dispose();
     }
-
-    const encodedBytes = new TextEncoder().encode(
-      JSON.stringify(result),
-    ).byteLength;
-    if (encodedBytes > this.hostBounds.maxResponseBytes) {
-      throw new AgentRuntimeError({
-        code: "LIMIT_EXCEEDED",
-        message: `Search result size (${encodedBytes} bytes) exceeded host response bound (${this.hostBounds.maxResponseBytes} bytes). Lower execution.maxResults and retry.`,
-      });
-    }
-
-    const validatedResult = searchResultSchema.safeParse(result);
-    if (!validatedResult.success) {
-      throw new AgentRuntimeError({
-        code: "EXECUTION_FAILED",
-        message: "Search result failed output schema verification.",
-      });
-    }
-
-    return result;
   }
 }
 

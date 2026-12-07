@@ -53,7 +53,7 @@ Poros CLI supports two explicit execution modes with precedence `--execution-mod
   - `POROS_GATEWAY_URL=https://gateway.example.com` (HTTPS required for all non-local hosts; loopback HTTP requires explicit `POROS_GATEWAY_ALLOW_INSECURE_LOCAL=true`)
   - `POROS_GATEWAY_TOKEN=<token>` (never stored in `poros.json`, never printed in logs or stdout)
 
-Gateway mode **never** silently falls back to direct execution. Missing or invalid Gateway configuration exits with code `2`; unreachable or rejecting Gateways surface normalized provider failures (exit code `3` or `4`). While the CLI preserves `direct` as its default mode for local terminal ergonomics, the MCP server (`apps/mcp`) defaults to `gateway` mode for external agents. See [Gateway Operations](gateway/operations.md), [Gateway API](gateway/api.md), and [External Agent Integrations](agents/README.md).
+Gateway mode **never** silently falls back to direct execution. Missing or invalid Gateway configuration exits with code `2`; unreachable or rejecting Gateways surface normalized provider failures (exit code `3` or `4`). While the CLI preserves `direct` as its default mode and enforces full Core `EXECUTION_LIMITS` without hosted MCP byte-ceiling clamping for local terminal workloads, the MCP servers (`apps/mcp`, `apps/mcp-worker`) default to `gateway` mode and enforce stricter hosted execution bounds. Both surfaces share runtime assembly, Core search invocation (`executeAssembledSearch`), secret redaction, and diagnostics via `@workspace/agent-runtime`. See [Gateway Operations](gateway/operations.md), [Gateway API](gateway/api.md), and [External Agent Integrations](agents/README.md).
 
 ## Configuration
 

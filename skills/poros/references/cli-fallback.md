@@ -37,8 +37,8 @@ Never switch to `--execution-mode direct` or ask the user for upstream provider 
 
 | Exit Code | Meaning | Action |
 | --- | --- | --- |
-| `0` | Complete search (including 0 matches) | Parse stdout JSON and present results. |
+| `0` | Complete search (including 0 matches) | Parse stdout JSON and present results (if `metadata.responseLimit?.limited` is present, report omitted count and do not rerun blindly). |
 | `2` | Invalid arguments, provider selection, or Gateway config | Fix config or request; do not retry blindly. |
 | `3` | Partial search (budget/scope skip or partial provider failure) | Parse stdout JSON, present retained opportunities, and report skipped/failed providers from `metadata.providers` and `errors`. |
-| `4` | Search failed (auth, quota, or all providers failed) | Inspect sanitized error/diagnostics; report cause clearly without printing secrets. |
-| `130` | Cancelled (`SIGINT`) | Stop cleanly. |
+| `4` | Search failed (auth, quota, or all providers failed) | Inspect sanitized error/diagnostics; report cause clearly without printing secrets or retrying quota exhaustion blindly. |
+| `130` | Cancelled (`SIGINT`) | Stop cleanly; note that `metadata.usage.requests` reflects any upstream requests dispatched before cancellation. |

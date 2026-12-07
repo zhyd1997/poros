@@ -1,9 +1,11 @@
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { loadMcpWorkerConfig } from "../config.js";
+import { readBoundedRequestBody } from "../stream.js";
 import type {
   McpWorkerAppEnv,
   McpWorkerLogEntry,
+  McpWorkerRouteLabel,
   McpWorkerRuntimeDeps,
   RateLimiterBinding,
 } from "../types.js";
@@ -25,6 +27,17 @@ const CREDENTIAL_QUERY_KEYS = new Set([
   "password",
 ]);
 
+/**
+ * Map raw request paths to a bounded fixed route label so user-controlled
+ * paths (which could contain leaked tokens on malformed routes) are never
+ * written into structured logs.
+ */
+export function classifyRoute(path: string): McpWorkerRouteLabel {
+  if (path === "/health") return "/health";
+  if (path === "/mcp") return "/mcp";
+  return "unknown";
+}
+
 export function emitMcpLog(
   entry: McpWorkerLogEntry,
   sink?: (entry: McpWorkerLogEntry) => void,
@@ -39,7 +52,19 @@ export function emitMcpLog(
 export function jsonMcpError(
   c: Context<McpWorkerAppEnv>,
   params: {
-    readonly status: 400 | 401 | 403 | 404 | 405 | 413 | 415 | 429 | 500 | 503;
+    readonly status:
+      | 400
+      | 401
+      | 403
+      | 404
+      | 405
+      | 408
+      | 413
+      | 415
+      | 429
+      | 500
+      | 503
+      | 504;
     readonly code: string;
     readonly message: string;
     readonly event: string;
@@ -58,7 +83,7 @@ export function jsonMcpError(
       event: params.event,
       requestId,
       method: c.req.method,
-      path: c.req.path,
+      route: classifyRoute(c.req.path),
       principalId: c.get("caller")?.principalId,
       status: params.status,
       durationMs: Math.max(0, nowMs - startedAtMs),
@@ -288,49 +313,14 @@ export function createRequestHygieneMiddleware(deps: McpWorkerRuntimeDeps) {
 export async function readBoundedBodyBytes(
   request: Request,
   maxBytes: number,
-): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: 413 | 400 }> {
-  const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader !== null) {
-    const declared = Number(contentLengthHeader.trim());
-    if (!Number.isSafeInteger(declared) || declared < 0) {
-      return { ok: false, status: 400 };
-    }
-    if (declared > maxBytes) {
-      return { ok: false, status: 413 };
-    }
+  signal?: AbortSignal,
+): Promise<
+  { ok: true; bytes: Uint8Array } | { ok: false; status: 413 | 400 | 408 }
+> {
+  const result = await readBoundedRequestBody(request, maxBytes, signal);
+  if (result.ok) return result;
+  if (result.reason === "aborted") {
+    return { ok: false, status: 408 };
   }
-
-  if (!request.body) {
-    return { ok: true, bytes: new Uint8Array(0) };
-  }
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        void reader.cancel().catch(() => {});
-        return { ok: false, status: 413 };
-      }
-      chunks.push(value);
-    }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // Lock already released.
-    }
-  }
-
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, bytes: merged };
+  return { ok: false, status: result.status };
 }

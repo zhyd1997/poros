@@ -70,10 +70,14 @@ Call `poros_validate_request` with the candidate request. Inspect:
 - Avoid redundant duplicate calls with identical queries and filters within the same task.
 
 ### Step 6 — Interpret Results & Present Actionable Opportunities
-Inspect the structured `SearchResult` (`schemaVersion: 1`):
-1. **Execution Status**: Check `metadata.status` (`complete` | `partial` | `failed`), `metadata.providers[]` (`status`, `stopReason`, `scopes[]`), `metadata.usage`, and `errors[]`.
-   - If `status !== "complete"`, explicitly tell the user which providers or scopes were skipped (`budget`, `candidate-limit`, `deadline`) or failed (`unauthorized`, `rate-limited`, `unavailable`, `timeout`), and do not claim exhaustive coverage.
-   - If `opportunities` is empty and `status === "complete"`, report zero matches cleanly and suggest widening `unknownPolicy` to `"include"`, relaxing filters, or adjusting scopes.
+Inspect the structured `SearchResult` (`schemaVersion: 1`) and distinguish all six execution outcomes explicitly:
+1. **Outcome Classification**:
+   - **Complete search**: `metadata.status === "complete"` and `metadata.responseLimit` is absent. All selected providers finished within budget and every ranked match within `maxResults` is returned. If `opportunities` is empty, report zero matches cleanly and suggest widening `unknownPolicy` to `"include"`, relaxing filters, or adjusting scopes.
+   - **Partial provider execution**: `metadata.status === "partial"`. Some providers or scopes succeeded while others stopped due to `budget`, `candidate-limit`, `deadline`, or provider/scope errors (`unauthorized`, `rate-limited`, `unavailable`, `timeout`). Present retained opportunities and explicitly list skipped/failed providers and scopes from `metadata.providers[]` and `errors[]`; never claim exhaustive coverage.
+   - **Response-limited result**: `metadata.responseLimit?.limited === true` (`reason: "response-byte-limit"`). The search ran and ranked `originalCount` opportunities, returned the highest-ranked `returnedCount` complete opportunities within `maxResponseBytes`, and omitted `omittedCount` lower-ranked opportunities. **Never interpret omitted opportunities as nonexistent**, **never conflate `responseLimit` with incomplete provider execution** (`metadata.status` still reflects provider execution), and **never automatically repeat a paid search solely because output was response-limited**. Present the returned top-ranked opportunities and explicitly report `returnedCount` of `originalCount` (`omittedCount` omitted). If a `RESPONSE_TOO_LARGE` tool error occurs (even 0 opportunities could not fit), report the preserved execution status and `usage` from `error.details` without automatically rerunning.
+   - **Failed search**: `metadata.status === "failed"` (all providers failed) or a structured tool error (`AUTHENTICATION_FAILED`, `AUTHORIZATION_FAILED`, `GATEWAY_UNAVAILABLE`, `REQUEST_TIMEOUT`). Report the sanitized cause and preserved `metadata.usage` without leaking credentials.
+   - **Cancelled search**: `REQUEST_CANCELLED` or provider `stopReason === "cancelled"`. Stop cleanly; note that `metadata.usage.requests` may be non-zero if upstream requests were already dispatched before cancellation.
+   - **Quota exhaustion**: `QUOTA_EXCEEDED` or provider `errors[].code === "rate-limited"` with non-retryable quota exhaustion. Do not retry blindly; surface any `retryAfterMs` window to the user.
 2. **Opportunity Presentation**: For each recommended opportunity, present:
    - Title, company, and original clickable URL (`job.applicationUrl ?? job.sources[0].url`)
    - Source provenance (`job.sources[].provider`) and publication certainty (`publishedAt`, `publishedWindow.precision`)

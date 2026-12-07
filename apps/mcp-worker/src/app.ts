@@ -1,10 +1,16 @@
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { POROS_VERSION, createAgentRuntime } from "@workspace/agent-runtime";
-import { containsAnySecret } from "@workspace/gateway-contracts";
-import { Hono } from "hono";
+import {
+  POROS_VERSION,
+  createAgentRuntime,
+  createRequestLifecycle,
+  raceWithSignal,
+  type RequestLifecycle,
+} from "@workspace/agent-runtime";
+import { Hono, type Context } from "hono";
 import { createPorosMcpServer } from "poros-mcp";
 import {
   createGatewayBearerAuthenticator,
+  type McpAuthResult,
   type McpRequestAuthenticator,
 } from "./auth.js";
 import {
@@ -13,17 +19,99 @@ import {
   enforcePrincipalRateLimit,
   enforceUnauthenticatedRateLimit,
   jsonMcpError,
-  readBoundedBodyBytes,
 } from "./middleware/security.js";
+import {
+  NULL_BODY_STATUSES,
+  consumeBoundedMcpResponse,
+  readBoundedRequestBody,
+} from "./stream.js";
 import type { McpWorkerAppEnv, McpWorkerRuntimeDeps } from "./types.js";
 
 export interface CreateMcpWorkerAppOptions extends McpWorkerRuntimeDeps {
   readonly authenticator?: McpRequestAuthenticator;
+  /**
+   * Optional override for the SDK's `createMcpHandler` (used by tests to
+   * observe exact-once cleanup or inject synthetic response streams).
+   */
+  readonly createMcpHandlerFn?: typeof createMcpHandler;
+  /**
+   * Optional Streamable HTTP response mode forwarded to `createMcpHandler`
+   * (defaults to `"auto"`).
+   */
+  readonly responseMode?: "auto" | "json" | "sse";
+}
+
+function lifecycleAbortResponse(
+  c: Context<McpWorkerAppEnv>,
+  lifecycle: RequestLifecycle,
+  stage: string,
+  deps: McpWorkerRuntimeDeps,
+): Response {
+  if (lifecycle.isCallerCancelled()) {
+    return jsonMcpError(c, {
+      status: 408,
+      code: "REQUEST_CANCELLED",
+      message: "Request was cancelled by caller.",
+      event: `mcp.${stage}.cancelled`,
+      deps,
+    });
+  }
+  return jsonMcpError(c, {
+    status: 504,
+    code: "REQUEST_TIMEOUT",
+    message: "MCP request exceeded configured lifecycle deadline.",
+    event: `mcp.${stage}.timeout`,
+    deps,
+  });
+}
+
+async function runBoundedAuth(
+  authenticator: McpRequestAuthenticator,
+  request: Request,
+  c: Context<McpWorkerAppEnv>,
+  lifecycle: RequestLifecycle,
+  deps: McpWorkerRuntimeDeps,
+): Promise<McpAuthResult> {
+  const config = c.get("config");
+  try {
+    return await raceWithSignal(
+      authenticator.authenticate(request, config, deps, lifecycle),
+      lifecycle.signal,
+    );
+  } catch {
+    if (lifecycle.isCallerCancelled()) {
+      return {
+        ok: false,
+        status: 408,
+        code: "REQUEST_CANCELLED",
+        message: "Request was cancelled during authentication.",
+        reasonEvent: "mcp.auth.cancelled",
+      };
+    }
+    if (lifecycle.isTimedOut()) {
+      return {
+        ok: false,
+        status: 504,
+        code: "REQUEST_TIMEOUT",
+        message: "Request exceeded deadline during authentication.",
+        reasonEvent: "mcp.auth.timeout",
+      };
+    }
+    return {
+      ok: false,
+      status: 503,
+      code: "GATEWAY_UNAVAILABLE",
+      message: "Unable to verify credentials with Poros Gateway.",
+      reasonEvent: "mcp.auth.gateway_unavailable",
+    };
+  }
 }
 
 export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
   const authenticator =
     options.authenticator ?? createGatewayBearerAuthenticator();
+  const makeMcpHandler = options.createMcpHandlerFn ?? createMcpHandler;
+  const responseMode = options.responseMode ?? "auto";
   const app = new Hono<McpWorkerAppEnv>();
 
   app.use("*", createRequestHygieneMiddleware(options));
@@ -41,227 +129,334 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
 
   // Stateless Streamable HTTP endpoint: only POST is permitted; GET/DELETE return 405.
   app.on(["GET", "DELETE"], "/mcp", async (c) => {
-    const authResult = await authenticator.authenticate(
-      c.req.raw,
-      c.get("config"),
-      options,
-    );
-    if (!authResult.ok) {
-      const limited = await enforceUnauthenticatedRateLimit(c, options);
-      if (limited) return limited;
+    const config = c.get("config");
+    const deadlineMs = options.requestDeadlineMs ?? config.requestDeadlineMs;
+    const lifecycle = createRequestLifecycle({
+      signal: c.req.raw.signal,
+      deadlineMs,
+      now: () => (options.now?.() ?? new Date()).getTime(),
+    });
+
+    try {
+      const authResult = await runBoundedAuth(
+        authenticator,
+        c.req.raw,
+        c,
+        lifecycle,
+        options,
+      );
+      if (!authResult.ok) {
+        if (authResult.status === 401) {
+          const limited = await enforceUnauthenticatedRateLimit(c, options);
+          if (limited) return limited;
+        }
+        return jsonMcpError(c, {
+          status: authResult.status,
+          code: authResult.code,
+          message: authResult.message,
+          retryAfterMs: authResult.retryAfterMs,
+          wwwAuthenticate: authResult.wwwAuthenticate,
+          event: authResult.reasonEvent,
+          deps: options,
+        });
+      }
+      c.set("caller", authResult.caller);
       return jsonMcpError(c, {
-        status: authResult.status,
-        code: authResult.code,
-        message: authResult.message,
-        retryAfterMs: authResult.retryAfterMs,
-        wwwAuthenticate: authResult.wwwAuthenticate,
-        event: authResult.reasonEvent,
+        status: 405,
+        code: "METHOD_NOT_ALLOWED",
+        message:
+          "Stateless Streamable HTTP MCP endpoint accepts POST requests only.",
+        allow: "POST",
+        event: "mcp.method_not_allowed",
         deps: options,
       });
+    } finally {
+      lifecycle.dispose();
     }
-    return jsonMcpError(c, {
-      status: 405,
-      code: "METHOD_NOT_ALLOWED",
-      message:
-        "Stateless Streamable HTTP MCP endpoint accepts POST requests only.",
-      allow: "POST",
-      event: "mcp.method_not_allowed",
-      deps: options,
-    });
   });
 
   app.post("/mcp", async (c) => {
     const config = c.get("config");
-
-    // 1. Authenticate caller's Bearer credential via Gateway (zero upstream credits).
-    const authResult = await authenticator.authenticate(
-      c.req.raw,
-      config,
-      options,
-    );
-    if (!authResult.ok) {
-      if (authResult.status === 401) {
-        const limited = await enforceUnauthenticatedRateLimit(c, options);
-        if (limited) return limited;
-      }
-      return jsonMcpError(c, {
-        status: authResult.status,
-        code: authResult.code,
-        message: authResult.message,
-        retryAfterMs: authResult.retryAfterMs,
-        wwwAuthenticate: authResult.wwwAuthenticate,
-        event: authResult.reasonEvent,
-        deps: options,
-      });
-    }
-
-    const caller = authResult.caller;
-    c.set("caller", caller);
-
-    // 2. Enforce per-principal edge burst limit.
-    const principalLimited = await enforcePrincipalRateLimit(
-      c,
-      caller.principalId,
-      options,
-    );
-    if (principalLimited) return principalLimited;
-
-    // 3. Enforce strict JSON media type before reading body.
-    const contentType = c.req.header("content-type");
-    const mediaType = contentType?.split(";")[0]?.trim().toLowerCase();
-    if (mediaType !== "application/json") {
-      return jsonMcpError(c, {
-        status: 415,
-        code: "UNSUPPORTED_MEDIA_TYPE",
-        message: "Content-Type must be application/json.",
-        event: "mcp.invalid_content_type",
-        deps: options,
-      });
-    }
-
-    // 4. Read bounded request body BEFORE parsing or constructing MCP server.
-    const bodyResult = await readBoundedBodyBytes(
-      c.req.raw,
-      config.maxRequestBodyBytes,
-    );
-    if (!bodyResult.ok) {
-      return jsonMcpError(c, {
-        status: bodyResult.status,
-        code:
-          bodyResult.status === 413 ? "PAYLOAD_TOO_LARGE" : "INVALID_REQUEST",
-        message:
-          bodyResult.status === 413
-            ? `MCP request body exceeds limit (${config.maxRequestBodyBytes} bytes).`
-            : "Invalid Content-Length header.",
-        event: "mcp.body_rejected",
-        deps: options,
-      });
-    }
-
-    // 5. Build an isolated per-request AgentRuntime (gateway-only, caller-scoped token).
-    const runtime = createAgentRuntime({
-      executionConfig: {
-        mode: "gateway",
-        gateway: {
-          baseUrl: config.gatewayBaseUrl,
-          token: caller.token,
-          timeoutMs: caller.capabilities.limits.maxTimeoutMs,
-          maxResponseBytes: Math.min(
-            config.maxResponseBodyBytes,
-            caller.capabilities.limits.maxResponseBodyBytes,
-          ),
-        },
-      },
-      availableExecutionModes: ["gateway"],
-      hostBounds: {
-        ...options.hostBounds,
-        maxRequestBytes: config.maxRequestBodyBytes,
-        maxResponseBytes: config.maxResponseBodyBytes,
-        maxProviderPageSize: Math.min(
-          options.hostBounds?.maxProviderPageSize ??
-            caller.capabilities.limits.maxPageSize,
-          caller.capabilities.limits.maxPageSize,
-        ),
-        maxTimeoutMs: Math.min(
-          options.hostBounds?.maxTimeoutMs ??
-            caller.capabilities.limits.maxTimeoutMs,
-          caller.capabilities.limits.maxTimeoutMs,
-        ),
-      },
-      allowInsecureLocalhost: config.allowInsecureLocalhost,
-      gatewayDeps: {
-        ...(options.gatewayFetch ? { fetch: options.gatewayFetch } : {}),
-        ...(options.now ? { now: () => options.now!().getTime() } : {}),
-      },
-      authMetadata: {
-        required: true,
-        scheme: "bearer-token",
-        credentialSource: "http-authorization-header",
-      },
-      version: POROS_VERSION,
-    });
-
-    // 6. Execute stateless Streamable HTTP MCP handler (supports 2026-07-28 & 2025-era clients).
-    const mcpHandler = createMcpHandler(
-      () =>
-        createPorosMcpServer({
-          runtime,
-          getCallContext: () => ({
-            gatewayToken: caller.token,
-            gatewayCapabilities: caller.capabilities,
-            signal: c.req.raw.signal,
-          }),
-        }),
-      {
-        legacy: "stateless",
-        maxRequestBodySize: config.maxRequestBodyBytes,
-        responseMode: "auto",
-        keepAliveMs: 0,
-      },
-    );
-
-    const forwardedHeaders = new Headers(c.req.raw.headers);
-    // Strip Authorization before handing into MCP transport internals; auth is already bound in AgentCallContext.
-    forwardedHeaders.delete("authorization");
-    const boundedRequest = new Request(c.req.url, {
-      method: "POST",
-      headers: forwardedHeaders,
-      body: bodyResult.bytes,
+    const deadlineMs = options.requestDeadlineMs ?? config.requestDeadlineMs;
+    const lifecycle = createRequestLifecycle({
       signal: c.req.raw.signal,
+      deadlineMs,
+      now: () => (options.now?.() ?? new Date()).getTime(),
     });
 
-    let mcpResponse: Response;
     try {
-      mcpResponse = await mcpHandler.fetch(boundedRequest);
-    } finally {
-      await mcpHandler.close().catch(() => {});
-    }
+      // 1. Authenticate caller's Bearer credential via Gateway (zero upstream credits).
+      const authResult = await runBoundedAuth(
+        authenticator,
+        c.req.raw,
+        c,
+        lifecycle,
+        options,
+      );
+      if (!authResult.ok) {
+        if (authResult.status === 401) {
+          const limited = await enforceUnauthenticatedRateLimit(c, options);
+          if (limited) return limited;
+        }
+        return jsonMcpError(c, {
+          status: authResult.status,
+          code: authResult.code,
+          message: authResult.message,
+          retryAfterMs: authResult.retryAfterMs,
+          wwwAuthenticate: authResult.wwwAuthenticate,
+          event: authResult.reasonEvent,
+          deps: options,
+        });
+      }
 
-    // 7. Enforce response size ceiling and secret-leak guard on outgoing MCP payload.
-    const responseText = await mcpResponse.text();
-    const responseBytes = new TextEncoder().encode(responseText).byteLength;
-    if (responseBytes > config.maxResponseBodyBytes) {
-      return jsonMcpError(c, {
-        status: 500,
-        code: "RESPONSE_TOO_LARGE",
-        message: "MCP response exceeded configured byte ceiling.",
-        event: "mcp.response.oversized",
-        deps: options,
+      const caller = authResult.caller;
+      c.set("caller", caller);
+
+      if (lifecycle.signal.aborted) {
+        return lifecycleAbortResponse(c, lifecycle, "auth", options);
+      }
+
+      // 2. Enforce per-principal edge burst limit.
+      let principalLimited: Response | null;
+      try {
+        principalLimited = await raceWithSignal(
+          enforcePrincipalRateLimit(c, caller.principalId, options),
+          lifecycle.signal,
+        );
+      } catch {
+        return lifecycleAbortResponse(c, lifecycle, "rate_limit", options);
+      }
+      if (principalLimited) return principalLimited;
+
+      // 3. Enforce strict JSON media type before reading body.
+      const contentType = c.req.header("content-type");
+      const mediaType = contentType?.split(";")[0]?.trim().toLowerCase();
+      if (mediaType !== "application/json") {
+        return jsonMcpError(c, {
+          status: 415,
+          code: "UNSUPPORTED_MEDIA_TYPE",
+          message: "Content-Type must be application/json.",
+          event: "mcp.invalid_content_type",
+          deps: options,
+        });
+      }
+
+      // 4. Read bounded request body BEFORE parsing or constructing MCP server.
+      const bodyResult = await readBoundedRequestBody(
+        c.req.raw,
+        config.maxRequestBodyBytes,
+        lifecycle.signal,
+      );
+      if (!bodyResult.ok) {
+        if (bodyResult.reason === "aborted") {
+          return lifecycleAbortResponse(c, lifecycle, "request_body", options);
+        }
+        return jsonMcpError(c, {
+          status: bodyResult.status,
+          code:
+            bodyResult.status === 413 ? "PAYLOAD_TOO_LARGE" : "INVALID_REQUEST",
+          message:
+            bodyResult.status === 413
+              ? `MCP request body exceeds limit (${config.maxRequestBodyBytes} bytes).`
+              : bodyResult.reason === "invalid-content-length"
+                ? "Invalid Content-Length header."
+                : "Unable to read MCP request body.",
+          event: "mcp.body_rejected",
+          deps: options,
+        });
+      }
+
+      if (lifecycle.signal.aborted) {
+        return lifecycleAbortResponse(c, lifecycle, "request_body", options);
+      }
+
+      // 5. Build an isolated per-request AgentRuntime (gateway-only, caller-scoped token).
+      const llmCap = caller.capabilities.providers.find(
+        (p) => p.id === "openai-compatible",
+      );
+      const principalAllowsLlm = Boolean(
+        llmCap && llmCap.available && llmCap.operations.includes("expand"),
+      );
+
+      const runtime = createAgentRuntime({
+        executionConfig: {
+          mode: "gateway",
+          gateway: {
+            baseUrl: config.gatewayBaseUrl,
+            token: caller.token,
+            timeoutMs: caller.capabilities.limits.maxTimeoutMs,
+            maxResponseBytes: caller.capabilities.limits.maxResponseBodyBytes,
+          },
+        },
+        availableExecutionModes: ["gateway"],
+        hostBounds: {
+          ...options.hostBounds,
+          maxRequestBytes: config.maxRequestBodyBytes,
+          maxResponseBytes: config.maxResponseBodyBytes,
+          maxProviderPageSize: Math.min(
+            options.hostBounds?.maxProviderPageSize ??
+              caller.capabilities.limits.maxPageSize,
+            caller.capabilities.limits.maxPageSize,
+          ),
+          maxTimeoutMs: Math.min(
+            options.hostBounds?.maxTimeoutMs ??
+              caller.capabilities.limits.maxTimeoutMs,
+            caller.capabilities.limits.maxTimeoutMs,
+          ),
+          allowLlmExpansion:
+            (options.hostBounds?.allowLlmExpansion ?? true) &&
+            principalAllowsLlm,
+        },
+        allowInsecureLocalhost: config.allowInsecureLocalhost,
+        gatewayDeps: {
+          ...(options.gatewayFetch ? { fetch: options.gatewayFetch } : {}),
+          ...(options.now ? { now: () => options.now!().getTime() } : {}),
+        },
+        authMetadata: {
+          required: true,
+          scheme: "bearer-token",
+          credentialSource: "http-authorization-header",
+        },
+        version: POROS_VERSION,
       });
-    }
-    if (containsAnySecret(responseText, [caller.token])) {
-      return jsonMcpError(c, {
-        status: 500,
-        code: "INTERNAL_ERROR",
-        message: "Response blocked by secret redaction safeguard.",
-        event: "mcp.response.secret_blocked",
-        deps: options,
+
+      // 6. Execute stateless Streamable HTTP MCP handler (supports 2026-07-28 & 2025-era clients).
+      const mcpHandler = makeMcpHandler(
+        () =>
+          createPorosMcpServer({
+            runtime,
+            getCallContext: () => ({
+              gatewayToken: caller.token,
+              gatewayCapabilities: caller.capabilities,
+              signal: c.req.raw.signal,
+              deadlineAtMs: lifecycle.deadlineAtMs,
+            }),
+          }),
+        {
+          legacy: "stateless",
+          maxRequestBodySize: config.maxRequestBodyBytes,
+          responseMode,
+          keepAliveMs: 0,
+        },
+      );
+
+      const forwardedHeaders = new Headers(c.req.raw.headers);
+      // Strip Authorization before handing into MCP transport internals; auth is already bound in AgentCallContext.
+      forwardedHeaders.delete("authorization");
+      // Drop original Content-Length so Fetch calculates exact length from bounded bytes.
+      forwardedHeaders.delete("content-length");
+      const boundedRequest = new Request(c.req.url, {
+        method: "POST",
+        headers: forwardedHeaders,
+        body: bodyResult.bytes,
+        signal: lifecycle.signal,
       });
-    }
 
-    const outHeaders = new Headers(mcpResponse.headers);
-    outHeaders.set("X-Request-Id", c.get("requestId"));
-    outHeaders.set("Cache-Control", "no-store");
-    outHeaders.set("X-Content-Type-Options", "nosniff");
+      let handlerClosed = false;
+      const closeHandlerOnce = async () => {
+        if (handlerClosed) return;
+        handlerClosed = true;
+        await mcpHandler.close().catch(() => {});
+      };
 
-    const nowMs = (options.now?.() ?? new Date()).getTime();
-    emitMcpLog(
-      {
-        event: "mcp.request.completed",
-        requestId: c.get("requestId"),
-        method: c.req.method,
-        path: c.req.path,
-        principalId: caller.principalId,
+      // Keep the MCP handler alive until the response body has been fully
+      // consumed, cancelled, or failed so streaming SSE/modern exchanges are
+      // never prematurely aborted before emitting their frames.
+      let mcpResponse: Response;
+      let consumed: Awaited<ReturnType<typeof consumeBoundedMcpResponse>>;
+      try {
+        try {
+          mcpResponse = await raceWithSignal(
+            mcpHandler.fetch(boundedRequest),
+            lifecycle.signal,
+          );
+        } catch {
+          if (lifecycle.signal.aborted) {
+            return lifecycleAbortResponse(c, lifecycle, "handler", options);
+          }
+          return jsonMcpError(c, {
+            status: 500,
+            code: "INTERNAL_ERROR",
+            message: "MCP handler failed to process request.",
+            event: "mcp.handler.failed",
+            deps: options,
+          });
+        }
+
+        // 7. Incrementally consume & verify bounded response stream (byte ceiling + cross-chunk secret guard).
+        consumed = await consumeBoundedMcpResponse(mcpResponse, {
+          maxBytes: config.maxResponseBodyBytes,
+          secrets: [caller.token],
+          signal: lifecycle.signal,
+        });
+      } finally {
+        await closeHandlerOnce();
+      }
+
+      if (!consumed.ok) {
+        if (consumed.reason === "aborted") {
+          return lifecycleAbortResponse(c, lifecycle, "response", options);
+        }
+        if (consumed.reason === "too-large") {
+          return jsonMcpError(c, {
+            status: 500,
+            code: "RESPONSE_TOO_LARGE",
+            message: "MCP response exceeded configured byte ceiling.",
+            event: "mcp.response.oversized",
+            deps: options,
+          });
+        }
+        if (consumed.reason === "secret-detected") {
+          return jsonMcpError(c, {
+            status: 500,
+            code: "INTERNAL_ERROR",
+            message: "Response blocked by secret redaction safeguard.",
+            event: "mcp.response.secret_blocked",
+            deps: options,
+          });
+        }
+        return jsonMcpError(c, {
+          status: 500,
+          code: "INTERNAL_ERROR",
+          message: "Failed to read MCP response stream.",
+          event: "mcp.response.stream_error",
+          deps: options,
+        });
+      }
+
+      const outHeaders = new Headers(mcpResponse.headers);
+      // Never leave a stale Content-Length header on reconstructed responses.
+      outHeaders.delete("content-length");
+      outHeaders.set("X-Request-Id", c.get("requestId"));
+      outHeaders.set("Cache-Control", "no-store");
+      outHeaders.set("X-Content-Type-Options", "nosniff");
+
+      const nowMs = (options.now?.() ?? new Date()).getTime();
+      emitMcpLog(
+        {
+          event: "mcp.request.completed",
+          requestId: c.get("requestId"),
+          method: c.req.method,
+          route: "/mcp",
+          principalId: caller.principalId,
+          status: mcpResponse.status,
+          durationMs: Math.max(0, nowMs - c.get("startedAtMs")),
+        },
+        options.logSink,
+      );
+
+      const responseBody =
+        consumed.bytes === null || NULL_BODY_STATUSES.has(mcpResponse.status)
+          ? null
+          : consumed.bytes;
+
+      return new Response(responseBody, {
         status: mcpResponse.status,
-        durationMs: Math.max(0, nowMs - c.get("startedAtMs")),
-      },
-      options.logSink,
-    );
-
-    return new Response(responseText, {
-      status: mcpResponse.status,
-      headers: outHeaders,
-    });
+        headers: outHeaders,
+      });
+    } finally {
+      lifecycle.dispose();
+    }
   });
 
   app.notFound(async (c) => {

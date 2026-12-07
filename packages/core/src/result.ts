@@ -193,6 +193,14 @@ export interface ExpansionMetadata extends LlmSelection {
   additionalQueries: number;
   usage: UsageMetrics;
 }
+export interface ResponseLimitMetadata {
+  limited: true;
+  reason: "response-byte-limit";
+  maxResponseBytes: number;
+  originalCount: number;
+  returnedCount: number;
+  omittedCount: number;
+}
 export interface SearchMetadata {
   expansion?: ExpansionMetadata;
   executionId: string;
@@ -206,6 +214,7 @@ export interface SearchMetadata {
     returned: number;
   };
   usage: UsageMetrics;
+  responseLimit?: ResponseLimitMetadata;
 }
 export interface RankedOpportunity {
   job: JobOpportunity;
