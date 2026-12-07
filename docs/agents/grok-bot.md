@@ -1,11 +1,13 @@
 # Grok Bot & Grok Build Integration
 
-**Verification Status**: **Conditional** — Grok Build (CLI/terminal agent) and Grok Bot both support portable `SKILL.md` skills and MCP/tool connections depending on runtime configuration, but hosted Grok Bot MCP/environment injection surfaces differ from Grok Build CLI and have not been live-verified in CI.
+**Verification Status**: **Conditional** —
+- **Verified (production initialization, v0.3.1)**: During production integration testing with Grok Bot, `POST /mcp` `initialize` initially returned `503 GATEWAY_UNAVAILABLE` until Cloudflare's `global_fetch_strictly_public` compatibility flag was enabled on `apps/mcp-worker`, after which `initialize` returned HTTP 200 with a valid SSE JSON-RPC response (`protocolVersion: "2025-06-18"`).
+- **Unverified**: Full end-to-end Grok Bot multi-tool workflows, Grok Bot hosted environment injection, and live paid upstream provider searches have **not** been verified in CI. Grok Build CLI vs hosted Grok Bot MCP surfaces remain platform-dependent.
 
 ## Prerequisites
 
 - Grok Build CLI or Grok Bot environment with skill and MCP (or shell CLI) support
-- Scoped `POROS_GATEWAY_URL` and `POROS_GATEWAY_TOKEN`
+- Scoped `POROS_GATEWAY_URL` and `POROS_GATEWAY_TOKEN` (and deployed `apps/mcp-worker` URL for Option B)
 - Node.js `>=22.21.1` and pnpm `12.26.0` (for local stdio MCP or CLI fallback)
 
 ## Agent Skill Discovery
@@ -33,6 +35,8 @@ Consult your installed Grok Build / Grok Bot version's official MCP configuratio
 
 Where your Grok client supports remote Streamable HTTP MCP servers with custom `Authorization: Bearer <POROS_GATEWAY_TOKEN>` headers, point it at `https://mcp.example.com/mcp`.
 
+For reliable Cloudflare Worker-to-Worker connectivity between `apps/mcp-worker` and `apps/gateway`, deploy `v0.3.2` with the recommended Cloudflare Service Binding (`MCP_GATEWAY_TRANSPORT=service-binding` + `GATEWAY -> poros-gateway-production`) or keep `"compatibility_flags": ["global_fetch_strictly_public"]` when using `MCP_GATEWAY_TRANSPORT=http`. Verify the remote endpoint with `pnpm smoke:mcp-production` before connecting Grok Bot (see [`remote-mcp.md`](remote-mcp.md)).
+
 ### Option C — Gateway CLI Fallback
 
 In shell-capable Grok Build or Grok Bot environments:
@@ -51,4 +55,5 @@ POROS_EXECUTION_MODE=gateway pnpm poros search "Rust Systems Engineer" \
 ## Known Platform Limitations
 
 - Grok Bot and Grok Build are distinct products with different execution sandboxes and MCP auth surfaces; confirm whether your environment supports static Bearer headers on remote Streamable HTTP MCP before relying on Option B.
+- Only remote MCP `initialize` (HTTP 200 SSE) was verified in production on `v0.3.1`; full Grok Bot tool execution and real upstream searches remain unverified until explicitly tested by an operator.
 - OAuth 2.1 remote MCP is deferred past v0.3.

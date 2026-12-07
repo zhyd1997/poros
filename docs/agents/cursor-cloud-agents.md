@@ -46,11 +46,11 @@ In Cursor's MCP configuration (`.cursor/mcp.json` or user MCP settings):
 }
 ```
 
-Or connect to the remote Streamable HTTP Worker (`https://mcp.example.com/mcp`) with header `Authorization: Bearer <POROS_GATEWAY_TOKEN>`.
+Or connect to the remote Streamable HTTP Worker (`https://mcp.example.com/mcp`) with header `Authorization: Bearer <POROS_GATEWAY_TOKEN>` (deploy `apps/mcp-worker` `v0.3.2` with Service Binding or `global_fetch_strictly_public`; see [`remote-mcp.md`](remote-mcp.md)).
 
 ### Cursor Cloud Agents — CLI Fallback (Recommended Until Cloud MCP Is Verified)
 
-Because Cloud Agent sandboxes may not expose local IDE MCP configurations automatically, configure `POROS_EXECUTION_MODE=gateway`, `POROS_GATEWAY_URL`, and `POROS_GATEWAY_TOKEN` as Cloud Agent environment secrets and let the agent follow [`skills/poros/references/cli-fallback.md`](../../skills/poros/references/cli-fallback.md):
+Because Cloud Agent sandboxes may not expose local IDE MCP configurations automatically, configure `POROS_EXECUTION_MODE=gateway`, `POROS_GATEWAY_URL`, and `POROS_GATEWAY_TOKEN` as Cloud Agent environment secrets and let the agent follow [`skills/poros/references/cli-fallback.md`](../../skills/poros/references/cli-fallback.md). The public HTTPS Gateway interface (`apps/gateway`) remains active alongside `apps/mcp-worker`'s Service Binding so CLI and Cloud Agent callers continue connecting directly over HTTPS:
 
 ```sh
 pnpm poros providers list --execution-mode gateway --format json
@@ -64,5 +64,6 @@ Use `poros_list_providers` → `poros_validate_request` → `poros_search` (or C
 ## Known Platform Limitations
 
 - Cursor Cloud Agents run in remote containers where IDE-only MCP servers may be unavailable; CLI Gateway mode is the reliable fallback.
+- Neither Cursor IDE nor Cursor Cloud Agent integration has been live-verified in CI or production.
 - Ensure the Cloud Agent egress policy permits HTTPS access to your Trusted Provider Gateway origin (`POROS_GATEWAY_URL`).
 - OAuth-based remote MCP is not implemented in v0.3.

@@ -23,14 +23,14 @@ apps/gateway    ──▶ @workspace/core
                 ──▶ @workspace/gateway-contracts
 ```
 
-`apps/gateway` remains strictly separate from `apps/mcp-worker` and has zero dependencies on `apps/cli`, `apps/mcp`, `apps/web`, or `packages/db`.
+`apps/gateway` remains strictly separate from `apps/mcp-worker` and has zero dependencies on `apps/cli`, `apps/mcp`, `apps/web`, or `packages/db`. In Cloudflare production deployments (`v0.3.2+`), `apps/mcp-worker` connects to `apps/gateway` via a Cloudflare HTTP Service Binding (`env.GATEWAY -> poros-gateway-production`) while keeping portable HTTPS transport supported and preserving full Bearer token authentication, principal authorization, rate limits, and DO quotas on every call.
 
 ## Request Execution Lifecycle
 
 Every `POST /v1/providers/:providerId/execute` request traverses 13 deterministic steps:
 
 1. **Trusted request ID & transport hygiene**: Generate server-side `requestId = crypto.randomUUID()`, attach `X-Request-Id`, `Cache-Control: no-store`, and security headers, reject credential-like URL query parameters, require strict `application/json` media type on `POST`, and validate `Content-Length` against the 64 KiB body limit.
-2. **Coarse pre-authentication abuse protection**: Enforce `RL_PREAUTH` (`300 req / 60s` per trusted `cf-connecting-ip`, or shared `unknown-caller` bucket when metadata is absent; ignores `X-Forwarded-For` / `X-Real-IP` / `Forwarded`) before authentication or body parsing on all non-`/health` routes.
+2. **Coarse pre-authentication abuse protection**: Enforce `RL_PREAUTH` (`300 req / 60s` per trusted `cf-connecting-ip`, or shared `unknown-caller` bucket when metadata is absent — including internal Cloudflare Service Binding calls; ignores `X-Forwarded-For` / `X-Real-IP` / `Forwarded`) before authentication or body parsing on all non-`/health` routes.
 3. **Authentication**: Bound `Authorization` header size (`<= 600` bytes) and syntax before loading principal policy or running SHA-256; reject missing/malformed/unknown/disabled/expired/revoked tokens while throttling via path-independent `RL_UNAUTHENTICATED` (`30 req / 60s` per trusted caller identity). Principal policy strictly enforces unique principal IDs and unique `tokenSha256` digests.
 4. **Principal-tier edge rate limiting**: Enforce the authenticated principal's configured `rateLimitTier` (`standard` -> `RL_PRINCIPAL_STANDARD` `60/60s`; `restricted` -> `RL_PRINCIPAL_RESTRICTED` `15/60s`) keyed by `principal:<id>` consistently across `/v1/capabilities` and `/v1/providers/:providerId/execute`.
 5. **Contract validation**: Validate `:providerId`, stream bounded JSON body (`<= 64 KiB`), and validate against `gatewayExecuteRequestSchema`, recursively rejecting forbidden/prototype keys, excessive nesting, and unknown fields.
@@ -50,7 +50,7 @@ All 10 built-in providers (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `
 ## Rate Limiting vs. Global Quota Semantics
 
 - **Edge Rate Limiting (`ratelimits`)**: Location-local, eventually consistent burst protection per Cloudflare PoP. Never treated as globally exact usage accounting.
-  - `RL_PREAUTH` (ns `1005`/`2005`, `300/60s`): Coarse pre-auth ingress shield on non-`/health` routes keyed by trusted `cf-connecting-ip` (`unknown-caller` fallback).
+  - `RL_PREAUTH` (ns `1005`/`2005`, `300/60s`): Coarse pre-auth ingress shield on non-`/health` routes keyed by trusted `cf-connecting-ip` (`unknown-caller` fallback, which also aggregates internal Service Binding traffic from `apps/mcp-worker` while `apps/mcp-worker` enforces per-client-IP edge limits).
   - `RL_UNAUTHENTICATED` (ns `1001`/`2001`, `30/60s`): Tight path-independent throttling for missing/malformed credentials, failed auth attempts, and unauthenticated unknown-route probing.
   - `RL_PRINCIPAL_STANDARD` (ns `1002`/`2002`, `60/60s`): Standard-tier authenticated principal limit keyed by `principal:<id>`.
   - `RL_PRINCIPAL_RESTRICTED` (ns `1004`/`2004`, `15/60s`): Restricted-tier authenticated principal limit keyed by `principal:<id>`.

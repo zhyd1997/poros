@@ -107,11 +107,22 @@ pnpm --filter @workspace/gateway test
 pnpm --filter @workspace/gateway exec wrangler deploy --dry-run --env production
 ```
 
-Deploy when explicitly approved by an operator:
+Deploy when explicitly approved by an operator (always deploy `apps/gateway` **before** `apps/mcp-worker` so the `poros-gateway-production` Service Binding target is live):
 
 ```sh
 pnpm --filter @workspace/gateway exec wrangler deploy --env production
 ```
+
+> **Preserving environment-specific configuration**: Wrangler overwrites dashboard-configured variables, routes, and compatibility flags on deploy. Keep real Secrets Store IDs, custom routes, and production `MCP_GATEWAY_URL` values in an untracked local override config (passed via `--config`) or reconcile dashboard settings before redeploying.
+
+### Remote MCP Worker Service Binding & Rate-Limiting Notes
+
+When `apps/mcp-worker` connects to `apps/gateway` via Cloudflare Service Binding (`services: [{ binding: "GATEWAY", service: "poros-gateway-production" }]`, `MCP_GATEWAY_TRANSPORT="service-binding"`):
+
+- **Public HTTP remains active**: `apps/gateway` continues serving external HTTPS callers (CLI, Cursor Cloud Agents, and HTTP-mode MCP Workers) unchanged.
+- **No auth bypass**: `apps/mcp-worker` still forwards `Authorization: Bearer <token>` on every `/v1/capabilities` and `/v1/providers/:id/execute` call; `apps/gateway` enforces SHA-256 verification, principal authorization, provider/operation policies, Secrets Store isolation, and SQLite DO daily quotas identically.
+- **IP-based buckets under Service Binding**: Internal Service Binding subrequests do not carry end-user `cf-connecting-ip`, and `apps/gateway` intentionally ignores spoofable forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`). Consequently, `RL_PREAUTH` (`300/60s` per PoP) and `RL_UNAUTHENTICATED` (`30/60s` per PoP) count Service Binding calls in the shared `unknown-caller` bucket per PoP, while per-end-user IP protection runs on `apps/mcp-worker` (`RL_MCP_PREAUTH`, `RL_MCP_UNAUTHENTICATED`) and per-principal limits (`RL_PRINCIPAL_*`) remain keyed by verified `principalId`.
+- **Post-deploy smoke verification**: After deploying both Workers, run `pnpm smoke:mcp-production` (zero paid upstream calls by default; see [`docs/agents/remote-mcp.md`](../agents/remote-mcp.md)).
 
 ## 6. Configure Poros CLI for the Deployed Gateway
 

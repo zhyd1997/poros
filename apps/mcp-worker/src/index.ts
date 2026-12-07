@@ -17,15 +17,24 @@ export {
   createGatewayBearerAuthenticator,
   extractBearerToken,
   type McpAuthResult,
+  type McpAuthTransportContext,
   type McpRequestAuthenticator,
 } from "./auth.js";
 export { loadMcpWorkerConfig } from "./config.js";
+export {
+  GatewayTransportResolutionError,
+  resolveGatewayTransport,
+} from "./transport.js";
 export type {
   AuthenticatedMcpCaller,
+  GatewayServiceBinding,
+  McpFailureKind,
+  McpGatewayTransportMode,
   McpWorkerAppEnv,
   McpWorkerBindings,
   McpWorkerConfig,
   McpWorkerLogEntry,
   McpWorkerRuntimeDeps,
   RateLimiterBinding,
+  ResolvedGatewayTransport,
 } from "./types.js";

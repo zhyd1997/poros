@@ -81,7 +81,7 @@ test("stdio MCP negotiates protocol (2025 & 2026), discovers all 4 tools, runs f
       assert.notEqual(capsRes.isError, true);
       const caps = capsRes.structuredContent;
       assert.equal(caps.schemaVersion, 1);
-      assert.equal(caps.porosVersion, "0.3.1");
+      assert.equal(caps.porosVersion, "0.3.2");
       assert.equal(caps.executionMode, "fixture");
 
       // poros_list_providers

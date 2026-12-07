@@ -22,7 +22,7 @@ import {
 } from "@workspace/gateway-contracts";
 import { z } from "zod";
 
-export const POROS_VERSION = "0.3.1" as const;
+export const POROS_VERSION = "0.3.2" as const;
 export const AGENT_SCHEMA_VERSION = 1 as const;
 
 export const executionModeSchema = z.enum(["gateway", "direct", "fixture"]);

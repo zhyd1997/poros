@@ -9,6 +9,8 @@ export {
   GatewayClient,
   GatewayClientError,
   type GatewayClientDependencies,
+  type GatewayClientFailureKind,
+  type GatewayResponseMeta,
 } from "./client.js";
 
 export {
