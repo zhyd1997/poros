@@ -12,7 +12,7 @@ Poros CLI (Gateway mode)  OR  Poros MCP (stdio / Streamable HTTP)
 Shared Agent Runtime (@workspace/agent-runtime)
     ↓
 Poros Core (@workspace/core)
-    ↓
+    ↓  (Cloudflare Service Binding in remote MCP production, or portable HTTPS)
 Trusted Provider Gateway (apps/gateway)
     ↓
 Upstream Search Providers
@@ -22,7 +22,8 @@ Upstream Search Providers
 
 | Status | Meaning |
 | --- | --- |
-| **Verified (offline)** | Protocol, schema, auth, and end-to-end execution verified against Poros's offline test suite using the official MCP TypeScript SDK (`@modelcontextprotocol/client` + `@modelcontextprotocol/server`) and local Wrangler Workers. |
+| **Verified (offline)** | Protocol, schema, auth, Service Binding/HTTP transports, diagnostics, and end-to-end execution verified against Poros's offline test suite using the official MCP TypeScript SDK (`@modelcontextprotocol/client` + `@modelcontextprotocol/server`) and local Wrangler Workers. |
+| **Verified (production init)** | Remote MCP `initialize` (HTTP 200 valid SSE JSON-RPC) and `/health` + `/v1/capabilities` verified in production (`v0.3.1` with `global_fetch_strictly_public`); full multi-tool vendor workflows and live paid upstream searches remain unverified. |
 | **Protocol-compatible (unverified)** | Uses standard documented stdio/Streamable HTTP MCP, Bearer headers, or CLI + `SKILL.md` mechanisms supported by the platform, but has not been live-tested inside that vendor's hosted product in CI. |
 | **Conditional** | Works under specific deployment/auth conditions (for example, CLI fallback in shell sandboxes, or OpenAI API MCP tool rather than ChatGPT UI connectors). |
 | **Unsupported** | Blocked by a platform requirement not yet implemented in Poros v0.3 (for example, ChatGPT UI custom remote MCP connectors requiring OAuth 2.1). |
@@ -31,12 +32,12 @@ Upstream Search Providers
 
 | Environment | Stdio MCP | Remote Streamable HTTP MCP | Gateway CLI Fallback | Agent Skill (`SKILL.md`) | Status | Guide |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Generic MCP Clients (official SDK)** | Verified (offline) | Verified (offline, Bearer) | N/A | Portable | **Verified (offline)** | [remote-mcp.md](remote-mcp.md) |
+| **Generic MCP Clients (official SDK)** | Verified (offline) | Verified (offline, HTTP & Service Binding, Bearer); `initialize` verified in prod (`v0.3.1`) | N/A | Portable | **Verified (offline) / Prod init** | [remote-mcp.md](remote-mcp.md) |
 | **Claude Code** | Protocol-compatible (unverified) | Protocol-compatible (unverified, Bearer `--header`) | Protocol-compatible (unverified) | `.claude/skills/poros/` | **Protocol-compatible (unverified)** | [claude-code.md](claude-code.md) |
 | **OpenAI Codex** | Protocol-compatible (unverified) | Protocol-compatible (unverified, Bearer) | Protocol-compatible (unverified) | Skill directory (`SKILL.md`) | **Protocol-compatible (unverified)** | [codex.md](codex.md) |
 | **Google Antigravity** | Protocol-compatible (unverified) | Conditional (if Bearer header supported) | Protocol-compatible (unverified) | Skills directory (`SKILL.md`) | **Protocol-compatible (unverified)** | [google-antigravity.md](google-antigravity.md) |
-| **Cursor / Cursor Cloud Agents** | Protocol-compatible (local IDE) / Conditional (Cloud Agents) | Protocol-compatible (local IDE) / Conditional (Cloud Agents) | Conditional (Cloud Agent shell sandbox) | `.cursor/skills/poros/` | **Conditional** | [cursor-cloud-agents.md](cursor-cloud-agents.md) |
-| **Grok Bot / Grok Build** | Conditional (Grok Build CLI) | Conditional | Conditional (shell-capable runtime) | `.grok/skills/poros/` | **Conditional** | [grok-bot.md](grok-bot.md) |
+| **Cursor / Cursor Cloud Agents** | Protocol-compatible (local IDE) / Conditional (Cloud Agents) | Protocol-compatible (local IDE) / Conditional (Cloud Agents) | Conditional (Cloud Agent shell sandbox) | `.cursor/skills/poros/` | **Conditional (unverified)** | [cursor-cloud-agents.md](cursor-cloud-agents.md) |
+| **Grok Bot / Grok Build** | Conditional (Grok Build CLI) | Conditional (prod `initialize` verified on `v0.3.1`; full workflow unverified) | Conditional (shell-capable runtime) | `.grok/skills/poros/` | **Conditional (unverified end-to-end)** | [grok-bot.md](grok-bot.md) |
 | **ChatGPT / ChatGPT Work** | Unsupported | **Unsupported in ChatGPT UI** (requires OAuth 2.1); Conditional via OpenAI API MCP tool | Unsupported | Conditional (ChatGPT plugins/skills) | **Conditional / Deferred (OAuth)** | [chatgpt.md](chatgpt.md) |
 
 ## Host Memory Workflow (Zero Poros-Owned Memory)

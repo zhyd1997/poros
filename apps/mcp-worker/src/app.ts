@@ -11,6 +11,7 @@ import { createPorosMcpServer } from "poros-mcp";
 import {
   createGatewayBearerAuthenticator,
   type McpAuthResult,
+  type McpAuthTransportContext,
   type McpRequestAuthenticator,
 } from "./auth.js";
 import {
@@ -25,7 +26,15 @@ import {
   consumeBoundedMcpResponse,
   readBoundedRequestBody,
 } from "./stream.js";
-import type { McpWorkerAppEnv, McpWorkerRuntimeDeps } from "./types.js";
+import {
+  GatewayTransportResolutionError,
+  resolveGatewayTransport,
+} from "./transport.js";
+import type {
+  McpWorkerAppEnv,
+  McpWorkerRuntimeDeps,
+  ResolvedGatewayTransport,
+} from "./types.js";
 
 export interface CreateMcpWorkerAppOptions extends McpWorkerRuntimeDeps {
   readonly authenticator?: McpRequestAuthenticator;
@@ -53,6 +62,7 @@ function lifecycleAbortResponse(
       code: "REQUEST_CANCELLED",
       message: "Request was cancelled by caller.",
       event: `mcp.${stage}.cancelled`,
+      failureKind: "cancelled",
       deps,
     });
   }
@@ -61,8 +71,22 @@ function lifecycleAbortResponse(
     code: "REQUEST_TIMEOUT",
     message: "MCP request exceeded configured lifecycle deadline.",
     event: `mcp.${stage}.timeout`,
+    failureKind: "timeout",
     deps,
   });
+}
+
+function createPerRequestTransportResolver(
+  c: Context<McpWorkerAppEnv>,
+  deps: McpWorkerRuntimeDeps,
+): () => ResolvedGatewayTransport {
+  let cached: ResolvedGatewayTransport | undefined;
+  return () => {
+    if (!cached) {
+      cached = resolveGatewayTransport(c.env, c.get("config"), deps);
+    }
+    return cached;
+  };
 }
 
 async function runBoundedAuth(
@@ -71,11 +95,18 @@ async function runBoundedAuth(
   c: Context<McpWorkerAppEnv>,
   lifecycle: RequestLifecycle,
   deps: McpWorkerRuntimeDeps,
+  transportContext: McpAuthTransportContext,
 ): Promise<McpAuthResult> {
   const config = c.get("config");
   try {
     return await raceWithSignal(
-      authenticator.authenticate(request, config, deps, lifecycle),
+      authenticator.authenticate(
+        request,
+        config,
+        deps,
+        lifecycle,
+        transportContext,
+      ),
       lifecycle.signal,
     );
   } catch {
@@ -86,6 +117,7 @@ async function runBoundedAuth(
         code: "REQUEST_CANCELLED",
         message: "Request was cancelled during authentication.",
         reasonEvent: "mcp.auth.cancelled",
+        failureKind: "cancelled",
       };
     }
     if (lifecycle.isTimedOut()) {
@@ -95,6 +127,7 @@ async function runBoundedAuth(
         code: "REQUEST_TIMEOUT",
         message: "Request exceeded deadline during authentication.",
         reasonEvent: "mcp.auth.timeout",
+        failureKind: "timeout",
       };
     }
     return {
@@ -103,6 +136,7 @@ async function runBoundedAuth(
       code: "GATEWAY_UNAVAILABLE",
       message: "Unable to verify credentials with Poros Gateway.",
       reasonEvent: "mcp.auth.gateway_unavailable",
+      failureKind: "transport_error",
     };
   }
 }
@@ -136,6 +170,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
       deadlineMs,
       now: () => (options.now?.() ?? new Date()).getTime(),
     });
+    const resolveTransport = createPerRequestTransportResolver(c, options);
 
     try {
       const authResult = await runBoundedAuth(
@@ -144,6 +179,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         c,
         lifecycle,
         options,
+        { env: c.env, resolveTransport },
       );
       if (!authResult.ok) {
         if (authResult.status === 401) {
@@ -157,6 +193,10 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           retryAfterMs: authResult.retryAfterMs,
           wwwAuthenticate: authResult.wwwAuthenticate,
           event: authResult.reasonEvent,
+          gatewayRequestId: authResult.gatewayRequestId,
+          transport: config.gatewayTransport,
+          failureKind: authResult.failureKind,
+          upstreamStatus: authResult.upstreamStatus,
           deps: options,
         });
       }
@@ -168,6 +208,8 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           "Stateless Streamable HTTP MCP endpoint accepts POST requests only.",
         allow: "POST",
         event: "mcp.method_not_allowed",
+        gatewayRequestId: authResult.gatewayRequestId,
+        transport: config.gatewayTransport,
         deps: options,
       });
     } finally {
@@ -183,6 +225,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
       deadlineMs,
       now: () => (options.now?.() ?? new Date()).getTime(),
     });
+    const resolveTransport = createPerRequestTransportResolver(c, options);
 
     try {
       // 1. Authenticate caller's Bearer credential via Gateway (zero upstream credits).
@@ -192,6 +235,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         c,
         lifecycle,
         options,
+        { env: c.env, resolveTransport },
       );
       if (!authResult.ok) {
         if (authResult.status === 401) {
@@ -205,11 +249,16 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           retryAfterMs: authResult.retryAfterMs,
           wwwAuthenticate: authResult.wwwAuthenticate,
           event: authResult.reasonEvent,
+          gatewayRequestId: authResult.gatewayRequestId,
+          transport: config.gatewayTransport,
+          failureKind: authResult.failureKind,
+          upstreamStatus: authResult.upstreamStatus,
           deps: options,
         });
       }
 
       const caller = authResult.caller;
+      const authGatewayRequestId = authResult.gatewayRequestId;
       c.set("caller", caller);
 
       if (lifecycle.signal.aborted) {
@@ -270,7 +319,26 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         return lifecycleAbortResponse(c, lifecycle, "request_body", options);
       }
 
-      // 5. Build an isolated per-request AgentRuntime (gateway-only, caller-scoped token).
+      // 5. Resolve the exact same Gateway transport for AgentRuntime execution.
+      let gatewayTransport: ResolvedGatewayTransport;
+      try {
+        gatewayTransport = resolveTransport();
+      } catch (error) {
+        return jsonMcpError(c, {
+          status: 503,
+          code: "GATEWAY_UNAVAILABLE",
+          message: "Poros Gateway transport is unavailable.",
+          event: "mcp.gateway.transport_unavailable",
+          transport: config.gatewayTransport,
+          failureKind:
+            error instanceof GatewayTransportResolutionError
+              ? error.failureKind
+              : "transport_error",
+          deps: options,
+        });
+      }
+
+      // Build an isolated per-request AgentRuntime (gateway-only, caller-scoped token).
       const llmCap = caller.capabilities.providers.find(
         (p) => p.id === "openai-compatible",
       );
@@ -282,7 +350,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         executionConfig: {
           mode: "gateway",
           gateway: {
-            baseUrl: config.gatewayBaseUrl,
+            baseUrl: gatewayTransport.baseUrl,
             token: caller.token,
             timeoutMs: caller.capabilities.limits.maxTimeoutMs,
             maxResponseBytes: caller.capabilities.limits.maxResponseBodyBytes,
@@ -307,9 +375,9 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
             (options.hostBounds?.allowLlmExpansion ?? true) &&
             principalAllowsLlm,
         },
-        allowInsecureLocalhost: config.allowInsecureLocalhost,
+        allowInsecureLocalhost: gatewayTransport.allowInsecureLocalhost,
         gatewayDeps: {
-          ...(options.gatewayFetch ? { fetch: options.gatewayFetch } : {}),
+          fetch: gatewayTransport.fetch,
           ...(options.now ? { now: () => options.now!().getTime() } : {}),
         },
         authMetadata: {
@@ -436,6 +504,8 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         {
           event: "mcp.request.completed",
           requestId: c.get("requestId"),
+          gatewayRequestId: authGatewayRequestId,
+          transport: gatewayTransport.mode,
           method: c.req.method,
           route: "/mcp",
           principalId: caller.principalId,

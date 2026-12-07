@@ -4,6 +4,8 @@
 # Callers authenticate per request with `Authorization: Bearer <POROS_GATEWAY_TOKEN>`.
 
 MCP_ENV=local
+# Transport to Poros Gateway: "http" (default for local single-worker dev) or "service-binding".
+MCP_GATEWAY_TRANSPORT=http
 MCP_GATEWAY_URL=http://127.0.0.1:8787
 MCP_GATEWAY_ALLOW_INSECURE_LOCAL=true
 MCP_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000

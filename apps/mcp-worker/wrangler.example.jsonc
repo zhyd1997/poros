@@ -3,6 +3,7 @@
   "name": "poros-mcp-worker",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-06",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "upload_source_maps": true,
   "observability": {
     "enabled": true,
@@ -15,6 +16,12 @@
       "head_sampling_rate": 0.1
     }
   },
+  "services": [
+    {
+      "binding": "GATEWAY",
+      "service": "poros-gateway-production"
+    }
+  ],
   "ratelimits": [
     {
       "name": "RL_MCP_PREAUTH",
@@ -43,6 +50,7 @@
   ],
   "vars": {
     "MCP_ENV": "production",
+    "MCP_GATEWAY_TRANSPORT": "service-binding",
     "MCP_GATEWAY_URL": "https://gateway.example.com",
     "MCP_GATEWAY_ALLOW_INSECURE_LOCAL": "false",
     "MCP_ALLOWED_ORIGINS": "",

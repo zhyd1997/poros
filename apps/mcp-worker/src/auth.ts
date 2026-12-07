@@ -6,16 +6,27 @@ import {
 } from "@workspace/agent-runtime";
 import { GatewayClient, GatewayClientError } from "@workspace/gateway-client";
 import { GATEWAY_LIMITS } from "@workspace/gateway-contracts";
+import {
+  GatewayTransportResolutionError,
+  resolveGatewayTransport,
+} from "./transport.js";
 import type {
   AuthenticatedMcpCaller,
+  McpFailureKind,
+  McpWorkerBindings,
   McpWorkerConfig,
   McpWorkerRuntimeDeps,
+  ResolvedGatewayTransport,
 } from "./types.js";
 
 const VALID_BEARER_TOKEN = /^[!-~]{8,512}$/;
 
 export type McpAuthResult =
-  | { readonly ok: true; readonly caller: AuthenticatedMcpCaller }
+  | {
+      readonly ok: true;
+      readonly caller: AuthenticatedMcpCaller;
+      readonly gatewayRequestId?: string;
+    }
   | {
       readonly ok: false;
       readonly status: 401 | 408 | 429 | 503 | 504;
@@ -29,7 +40,15 @@ export type McpAuthResult =
       readonly retryAfterMs?: number;
       readonly wwwAuthenticate?: string;
       readonly reasonEvent: string;
+      readonly failureKind?: McpFailureKind;
+      readonly upstreamStatus?: number;
+      readonly gatewayRequestId?: string;
     };
+
+export interface McpAuthTransportContext {
+  readonly env?: McpWorkerBindings;
+  readonly resolveTransport?: () => ResolvedGatewayTransport;
+}
 
 /**
  * Clean authentication seam for the remote MCP Worker.
@@ -44,6 +63,7 @@ export interface McpRequestAuthenticator {
     config: McpWorkerConfig,
     deps: McpWorkerRuntimeDeps,
     lifecycle?: RequestLifecycle,
+    transportContext?: McpAuthTransportContext,
   ): Promise<McpAuthResult>;
 }
 
@@ -76,6 +96,7 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
       config,
       deps,
       lifecycle,
+      transportContext,
     ): Promise<McpAuthResult> {
       if (lifecycle?.isCallerCancelled() || request.signal.aborted) {
         return {
@@ -84,6 +105,7 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
           code: "REQUEST_CANCELLED",
           message: "Request was cancelled during authentication.",
           reasonEvent: "mcp.auth.cancelled",
+          failureKind: "cancelled",
         };
       }
       if (lifecycle?.isTimedOut()) {
@@ -93,6 +115,7 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
           code: "REQUEST_TIMEOUT",
           message: "Request exceeded deadline during authentication.",
           reasonEvent: "mcp.auth.timeout",
+          failureKind: "timeout",
         };
       }
 
@@ -110,6 +133,33 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
             extracted.error === "missing"
               ? "mcp.auth.missing"
               : "mcp.auth.malformed",
+          failureKind: "auth_rejected",
+        };
+      }
+
+      let transport: ResolvedGatewayTransport;
+      try {
+        transport = transportContext?.resolveTransport
+          ? transportContext.resolveTransport()
+          : resolveGatewayTransport(transportContext?.env ?? {}, config, deps);
+      } catch (error) {
+        if (error instanceof GatewayTransportResolutionError) {
+          return {
+            ok: false,
+            status: 503,
+            code: "GATEWAY_UNAVAILABLE",
+            message: "Unable to verify credentials with Poros Gateway.",
+            reasonEvent: "mcp.auth.gateway_unavailable",
+            failureKind: error.failureKind,
+          };
+        }
+        return {
+          ok: false,
+          status: 503,
+          code: "GATEWAY_UNAVAILABLE",
+          message: "Unable to verify credentials with Poros Gateway.",
+          reasonEvent: "mcp.auth.gateway_unavailable",
+          failureKind: "transport_error",
         };
       }
 
@@ -122,16 +172,22 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
             )
           : GATEWAY_LIMITS.maxTimeoutMs;
 
+      let observedGatewayRequestId: string | undefined;
       const client = new GatewayClient(
         {
-          baseUrl: config.gatewayBaseUrl,
+          baseUrl: transport.baseUrl,
           token: extracted.token,
-          allowInsecureLocalhost: config.allowInsecureLocalhost,
+          allowInsecureLocalhost: transport.allowInsecureLocalhost,
           timeoutMs,
           maxResponseBytes: config.maxResponseBodyBytes,
         },
         {
-          ...(deps.gatewayFetch ? { fetch: deps.gatewayFetch } : {}),
+          fetch: transport.fetch,
+          onResponse: (meta) => {
+            if (meta.requestId !== undefined) {
+              observedGatewayRequestId = meta.requestId;
+            }
+          },
           ...(deps.now ? { now: () => deps.now!().getTime() } : {}),
         },
       );
@@ -149,6 +205,9 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
             token: extracted.token,
             capabilities,
           },
+          ...(observedGatewayRequestId !== undefined
+            ? { gatewayRequestId: observedGatewayRequestId }
+            : {}),
         };
       } catch (error) {
         if (lifecycle?.isCallerCancelled() || request.signal.aborted) {
@@ -158,6 +217,10 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
             code: "REQUEST_CANCELLED",
             message: "Request was cancelled during authentication.",
             reasonEvent: "mcp.auth.cancelled",
+            failureKind: "cancelled",
+            ...(observedGatewayRequestId !== undefined
+              ? { gatewayRequestId: observedGatewayRequestId }
+              : {}),
           };
         }
         if (lifecycle?.isTimedOut() || isTimeoutError(error, lifecycle)) {
@@ -167,6 +230,10 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
             code: "REQUEST_TIMEOUT",
             message: "Request exceeded deadline during authentication.",
             reasonEvent: "mcp.auth.timeout",
+            failureKind: "timeout",
+            ...(observedGatewayRequestId !== undefined
+              ? { gatewayRequestId: observedGatewayRequestId }
+              : {}),
           };
         }
         if (isAbortError(error, signal)) {
@@ -176,10 +243,25 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
             code: "REQUEST_CANCELLED",
             message: "Request was cancelled during authentication.",
             reasonEvent: "mcp.auth.cancelled",
+            failureKind: "cancelled",
+            ...(observedGatewayRequestId !== undefined
+              ? { gatewayRequestId: observedGatewayRequestId }
+              : {}),
           };
         }
         if (error instanceof GatewayClientError) {
-          if (error.code === "AUTHENTICATION_FAILED") {
+          const gatewayRequestId = error.requestId ?? observedGatewayRequestId;
+          const diag = {
+            ...(gatewayRequestId !== undefined ? { gatewayRequestId } : {}),
+            ...(error.upstreamStatus !== undefined
+              ? { upstreamStatus: error.upstreamStatus }
+              : {}),
+          };
+
+          if (
+            error.code === "AUTHENTICATION_FAILED" &&
+            error.failureKind !== "cloudflare_infra_error"
+          ) {
             return {
               ok: false,
               status: 401,
@@ -188,9 +270,15 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
               wwwAuthenticate:
                 'Bearer realm="poros-mcp", error="invalid_token"',
               reasonEvent: "mcp.auth.rejected",
+              failureKind: "auth_rejected",
+              ...diag,
             };
           }
-          if (error.code === "RATE_LIMIT_EXCEEDED") {
+          if (
+            (error.code === "RATE_LIMIT_EXCEEDED" ||
+              error.code === "QUOTA_EXCEEDED") &&
+            error.failureKind !== "cloudflare_infra_error"
+          ) {
             return {
               ok: false,
               status: 429,
@@ -198,6 +286,8 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
               message: "Gateway rate limit exceeded.",
               retryAfterMs: error.retryAfterMs,
               reasonEvent: "mcp.auth.gateway_rate_limited",
+              failureKind: "rate_limited",
+              ...diag,
             };
           }
           if (error.code === "PROVIDER_TIMEOUT") {
@@ -207,8 +297,19 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
               code: "REQUEST_TIMEOUT",
               message: "Timed out verifying credentials with Poros Gateway.",
               reasonEvent: "mcp.auth.gateway_timeout",
+              failureKind: error.failureKind ?? "timeout",
+              ...diag,
             };
           }
+          return {
+            ok: false,
+            status: 503,
+            code: "GATEWAY_UNAVAILABLE",
+            message: "Unable to verify credentials with Poros Gateway.",
+            reasonEvent: "mcp.auth.gateway_unavailable",
+            failureKind: error.failureKind ?? "gateway_http_error",
+            ...diag,
+          };
         }
         return {
           ok: false,
@@ -216,6 +317,10 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
           code: "GATEWAY_UNAVAILABLE",
           message: "Unable to verify credentials with Poros Gateway.",
           reasonEvent: "mcp.auth.gateway_unavailable",
+          failureKind: "transport_error",
+          ...(observedGatewayRequestId !== undefined
+            ? { gatewayRequestId: observedGatewayRequestId }
+            : {}),
         };
       }
     },

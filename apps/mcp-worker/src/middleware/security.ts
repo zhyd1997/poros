@@ -3,6 +3,8 @@ import { createMiddleware } from "hono/factory";
 import { loadMcpWorkerConfig } from "../config.js";
 import { readBoundedRequestBody } from "../stream.js";
 import type {
+  McpFailureKind,
+  McpGatewayTransportMode,
   McpWorkerAppEnv,
   McpWorkerLogEntry,
   McpWorkerRouteLabel,
@@ -38,15 +40,41 @@ export function classifyRoute(path: string): McpWorkerRouteLabel {
   return "unknown";
 }
 
+function buildSafeLogEntry(entry: McpWorkerLogEntry): McpWorkerLogEntry {
+  return {
+    event: entry.event,
+    requestId: entry.requestId,
+    ...(entry.gatewayRequestId !== undefined
+      ? { gatewayRequestId: entry.gatewayRequestId }
+      : {}),
+    ...(entry.transport !== undefined ? { transport: entry.transport } : {}),
+    ...(entry.failureKind !== undefined
+      ? { failureKind: entry.failureKind }
+      : {}),
+    ...(entry.upstreamStatus !== undefined
+      ? { upstreamStatus: entry.upstreamStatus }
+      : {}),
+    ...(entry.method !== undefined ? { method: entry.method } : {}),
+    ...(entry.route !== undefined ? { route: entry.route } : {}),
+    ...(entry.principalId !== undefined
+      ? { principalId: entry.principalId }
+      : {}),
+    status: entry.status,
+    durationMs: Math.max(0, Math.round(entry.durationMs)),
+    ...(entry.errorCode !== undefined ? { errorCode: entry.errorCode } : {}),
+  };
+}
+
 export function emitMcpLog(
   entry: McpWorkerLogEntry,
   sink?: (entry: McpWorkerLogEntry) => void,
 ) {
+  const safe = buildSafeLogEntry(entry);
   if (sink) {
-    sink(entry);
+    sink(safe);
     return;
   }
-  console.log(JSON.stringify(entry));
+  console.log(JSON.stringify(safe));
 }
 
 export function jsonMcpError(
@@ -71,6 +99,10 @@ export function jsonMcpError(
     readonly retryAfterMs?: number;
     readonly wwwAuthenticate?: string;
     readonly allow?: string;
+    readonly gatewayRequestId?: string;
+    readonly transport?: McpGatewayTransportMode;
+    readonly failureKind?: McpFailureKind;
+    readonly upstreamStatus?: number;
     readonly deps: McpWorkerRuntimeDeps;
   },
 ): Response {
@@ -82,6 +114,10 @@ export function jsonMcpError(
     {
       event: params.event,
       requestId,
+      gatewayRequestId: params.gatewayRequestId,
+      transport: params.transport ?? c.get("config")?.gatewayTransport,
+      failureKind: params.failureKind,
+      upstreamStatus: params.upstreamStatus,
       method: c.req.method,
       route: classifyRoute(c.req.path),
       principalId: c.get("caller")?.principalId,

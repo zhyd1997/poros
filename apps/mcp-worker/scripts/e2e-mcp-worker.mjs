@@ -2,13 +2,20 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { unstable_startWorker } from "wrangler";
+import { unstable_readConfig, unstable_startWorker } from "wrangler";
+import {
+  parseMcpRpcResponse,
+  runProductionSmokeTest,
+} from "./smoke-production.mjs";
 
 const gatewayDir = fileURLToPath(new URL("../../gateway", import.meta.url));
 const mcpWorkerDir = fileURLToPath(new URL("..", import.meta.url));
@@ -24,6 +31,10 @@ const tokenAlphaHash = createHash("sha256")
 const tokenBeta = "pgw_e2e_v03_beta_token_9876543210";
 const tokenBetaHash = createHash("sha256")
   .update(tokenBeta, "utf8")
+  .digest("hex");
+const tokenGamma = "pgw_e2e_v032_gamma_token_1357924680";
+const tokenGammaHash = createHash("sha256")
+  .update(tokenGamma, "utf8")
   .digest("hex");
 
 function runCliJson(args, env) {
@@ -41,6 +52,50 @@ function runCliJson(args, env) {
     child.on("error", reject);
     child.on("close", (code) => resolve({ code, stdout, stderr }));
   });
+}
+
+// 0. Verify effective Wrangler production configuration for apps/mcp-worker
+const prodMcpConfig = unstable_readConfig({
+  config: `${mcpWorkerDir}/wrangler.jsonc`,
+  env: "production",
+});
+assert.ok(
+  prodMcpConfig.compatibility_flags.includes("global_fetch_strictly_public"),
+  "Effective production config must include global_fetch_strictly_public",
+);
+assert.equal(prodMcpConfig.vars.MCP_GATEWAY_TRANSPORT, "service-binding");
+assert.ok(
+  prodMcpConfig.services.some(
+    (s) => s.binding === "GATEWAY" && s.service === "poros-gateway-production",
+  ),
+  "Effective production config must bind GATEWAY to poros-gateway-production",
+);
+
+// Verify smoke helper JSON & SSE response parsing
+{
+  const jsonParsed = await parseMcpRpcResponse(
+    new Response(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      },
+    ),
+  );
+  assert.equal(jsonParsed.framing, "json");
+  assert.equal(jsonParsed.messages[0]?.id, 1);
+
+  const sseParsed = await parseMcpRpcResponse(
+    new Response(
+      'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}\n\n',
+      {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      },
+    ),
+  );
+  assert.equal(sseParsed.framing, "sse");
+  assert.equal(sseParsed.messages[0]?.result?.protocolVersion, "2025-06-18");
 }
 
 const principalsJson = JSON.stringify({
@@ -64,13 +119,27 @@ const principalsJson = JSON.stringify({
       rateLimitTier: "restricted",
       dailyQuotaUnits: 2,
     },
+    {
+      id: "e2e-gamma-sb",
+      enabled: true,
+      tokenSha256: tokenGammaHash,
+      allowedProviders: ["mock"],
+      allowedOperations: ["search"],
+      rateLimitTier: "standard",
+      dailyQuotaUnits: 3,
+    },
   ],
 });
 
+const registryDir = mkdtempSync(join(tmpdir(), "poros-wrangler-registry-"));
+
 let gatewayWorker;
-let mcpWorker;
+let mcpHttpWorker;
+let mcpServiceBindingWorker;
+let mcpMissingBindingWorker;
 let stdioClient;
 let httpClient;
+let sbClient;
 
 try {
   // 1. Start real local Trusted Gateway Cloudflare Worker (DO quota + Auth + Mock Provider)
@@ -81,6 +150,7 @@ try {
       logLevel: "error",
       server: { port: 0 },
       inspector: false,
+      registry: registryDir,
     },
     bindings: {
       GATEWAY_ENV: { type: "plain_text", value: "local" },
@@ -90,23 +160,85 @@ try {
   });
   const gatewayUrl = (await gatewayWorker.url).origin;
 
-  // 2. Start real local Remote MCP Cloudflare Worker pointed at the local Gateway Worker
-  mcpWorker = await unstable_startWorker({
+  // 2. Start real local Remote MCP Worker using portable HTTP transport
+  mcpHttpWorker = await unstable_startWorker({
     config: `${mcpWorkerDir}/wrangler.jsonc`,
     dev: {
       persist: false,
       logLevel: "error",
       server: { port: 0 },
       inspector: false,
+      registry: registryDir,
     },
     bindings: {
       MCP_ENV: { type: "plain_text", value: "local" },
+      MCP_GATEWAY_TRANSPORT: { type: "plain_text", value: "http" },
       MCP_GATEWAY_URL: { type: "plain_text", value: gatewayUrl },
       MCP_GATEWAY_ALLOW_INSECURE_LOCAL: { type: "plain_text", value: "true" },
       MCP_ALLOWED_ORIGINS: { type: "plain_text", value: "" },
     },
   });
-  const mcpUrl = `${(await mcpWorker.url).origin}/mcp`;
+  const mcpHttpUrl = `${(await mcpHttpWorker.url).origin}/mcp`;
+
+  // 3. Start real local Remote MCP Worker using native Cloudflare Service Binding (no MCP_GATEWAY_URL!)
+  mcpServiceBindingWorker = await unstable_startWorker({
+    config: `${mcpWorkerDir}/wrangler.jsonc`,
+    name: "poros-mcp-worker-sb-e2e",
+    dev: {
+      persist: false,
+      logLevel: "error",
+      server: { port: 0 },
+      inspector: false,
+      registry: registryDir,
+    },
+    bindings: {
+      MCP_ENV: { type: "plain_text", value: "production" },
+      MCP_GATEWAY_TRANSPORT: { type: "plain_text", value: "service-binding" },
+      MCP_GATEWAY_URL: { type: "plain_text", value: "" },
+      MCP_GATEWAY_ALLOW_INSECURE_LOCAL: { type: "plain_text", value: "false" },
+      MCP_ALLOWED_ORIGINS: { type: "plain_text", value: "" },
+      GATEWAY: { type: "service", service: "poros-gateway" },
+    },
+  });
+  const mcpSbOrigin = (await mcpServiceBindingWorker.url).origin;
+  const mcpSbUrl = `${mcpSbOrigin}/mcp`;
+
+  // 4. Start a misconfigured Service Binding Worker (missing GATEWAY binding) to verify fail-closed
+  mcpMissingBindingWorker = await unstable_startWorker({
+    config: `${mcpWorkerDir}/wrangler.jsonc`,
+    name: "poros-mcp-worker-missing-sb-e2e",
+    dev: {
+      persist: false,
+      logLevel: "error",
+      server: { port: 0 },
+      inspector: false,
+      registry: registryDir,
+    },
+    bindings: {
+      MCP_ENV: { type: "plain_text", value: "production" },
+      MCP_GATEWAY_TRANSPORT: { type: "plain_text", value: "service-binding" },
+      MCP_GATEWAY_URL: {
+        type: "plain_text",
+        value: "https://gateway.example.com",
+      },
+      MCP_GATEWAY_ALLOW_INSECURE_LOCAL: { type: "plain_text", value: "false" },
+      MCP_ALLOWED_ORIGINS: { type: "plain_text", value: "" },
+    },
+  });
+  const missingSbRes = await mcpMissingBindingWorker.fetch(
+    "https://mcp.local/mcp",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokenGamma}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    },
+  );
+  assert.equal(missingSbRes.status, 503);
+  const missingSbJson = await missingSbRes.json();
+  assert.equal(missingSbJson.error.code, "GATEWAY_UNAVAILABLE");
 
   const cleanEnv = { ...process.env };
   delete cleanEnv.POROS_EXECUTION_MODE;
@@ -115,7 +247,7 @@ try {
   delete cleanEnv.POROS_GATEWAY_ALLOW_INSECURE_LOCAL;
   delete cleanEnv.EXA_API_KEY;
 
-  // 3. Baseline CLI Direct & CLI Gateway results
+  // 5. Baseline CLI Direct & CLI Gateway results
   const cliDirect = await runCliJson(
     ["search", "Frontend", "--providers", "mock", "--format=json"],
     cleanEnv,
@@ -137,7 +269,7 @@ try {
   const cliGatewayJson = JSON.parse(cliGateway.stdout);
   assert.deepEqual(cliGatewayJson.opportunities, directJson.opportunities);
 
-  // 4. End-to-End stdio MCP -> AgentRuntime -> GatewayClient -> Local Gateway Worker -> Fixture Provider
+  // 6. End-to-End stdio MCP -> AgentRuntime -> GatewayClient -> Local Gateway Worker -> Fixture Provider
   const stdioTransport = new StdioClientTransport({
     command: process.execPath,
     args: [mcpBin],
@@ -150,7 +282,7 @@ try {
     },
     stderr: "pipe",
   });
-  stdioClient = new Client({ name: "e2e-stdio-client", version: "0.3.0" });
+  stdioClient = new Client({ name: "e2e-stdio-client", version: "0.3.2" });
   await stdioClient.connect(stdioTransport);
 
   const stdioList = await stdioClient.callTool({
@@ -175,15 +307,15 @@ try {
     directJson.metadata.counts,
   );
 
-  // 5. End-to-End Remote Streamable HTTP MCP Worker -> AgentRuntime -> GatewayClient -> Local Gateway Worker
-  const httpTransport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
+  // 7. End-to-End Remote Streamable HTTP MCP Worker (HTTP transport) -> Local Gateway Worker
+  const httpTransport = new StreamableHTTPClientTransport(new URL(mcpHttpUrl), {
     requestInit: {
       headers: {
         Authorization: `Bearer ${tokenAlpha}`,
       },
     },
   });
-  httpClient = new Client({ name: "e2e-http-client", version: "0.3.0" });
+  httpClient = new Client({ name: "e2e-http-client", version: "0.3.2" });
   await httpClient.connect(httpTransport);
 
   const httpSearch = await httpClient.callTool({
@@ -201,7 +333,7 @@ try {
     directJson.metadata.counts,
   );
 
-  // 6. Verify 4th Gateway search under e2e-alpha hits DO dailyQuotaUnits (3)
+  // 8. Verify 4th Gateway search under e2e-alpha hits DO dailyQuotaUnits (3)
   const quotaHit = await httpClient.callTool({
     name: "poros_search",
     arguments: { query: "Frontend", providers: ["mock"] },
@@ -209,15 +341,48 @@ try {
   assert.equal(quotaHit.structuredContent.metadata.status, "failed");
   assert.equal(quotaHit.structuredContent.errors[0]?.code, "rate-limited");
 
-  // 7. Verify Principal Beta cannot invoke 'mock' through Remote MCP Worker
-  const betaTransport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
+  // 9. End-to-End Remote Streamable HTTP MCP Worker (REAL Service Binding) -> Local Gateway Worker
+  const sbTransport = new StreamableHTTPClientTransport(new URL(mcpSbUrl), {
+    requestInit: {
+      headers: {
+        Authorization: `Bearer ${tokenGamma}`,
+      },
+    },
+  });
+  sbClient = new Client({ name: "e2e-sb-client", version: "0.3.2" });
+  await sbClient.connect(sbTransport);
+
+  const sbList = await sbClient.callTool({
+    name: "poros_list_providers",
+    arguments: {},
+  });
+  assert.notEqual(sbList.isError, true);
+  assert.equal(sbList.structuredContent.principalId, "e2e-gamma-sb");
+
+  const sbSearch = await sbClient.callTool({
+    name: "poros_search",
+    arguments: { query: "Frontend", providers: ["mock"] },
+  });
+  assert.notEqual(sbSearch.isError, true);
+  assert.ok(!JSON.stringify(sbSearch).includes(tokenGamma));
+  assert.deepEqual(
+    sbSearch.structuredContent.opportunities,
+    directJson.opportunities,
+  );
+  assert.deepEqual(
+    sbSearch.structuredContent.metadata.counts,
+    directJson.metadata.counts,
+  );
+
+  // 10. Verify Principal Beta cannot invoke 'mock' through Service Binding MCP Worker
+  const betaTransport = new StreamableHTTPClientTransport(new URL(mcpSbUrl), {
     requestInit: {
       headers: {
         Authorization: `Bearer ${tokenBeta}`,
       },
     },
   });
-  const betaClient = new Client({ name: "e2e-beta-client", version: "0.3.0" });
+  const betaClient = new Client({ name: "e2e-beta-client", version: "0.3.2" });
   try {
     await betaClient.connect(betaTransport);
     const betaValidate = await betaClient.callTool({
@@ -234,12 +399,55 @@ try {
     await betaClient.close().catch(() => {});
   }
 
+  // 11. Run production smoke test script offline against local Service-Binding MCP Worker + Gateway Worker
+  const smokeLogs = [];
+  const defaultSmoke = await runProductionSmokeTest({
+    env: {
+      POROS_GATEWAY_URL: gatewayUrl,
+      POROS_MCP_URL: mcpSbUrl,
+      POROS_GATEWAY_TOKEN: tokenGamma,
+      POROS_SMOKE_ALLOW_INSECURE_LOCAL: "true",
+    },
+    log: (line) => smokeLogs.push(line),
+  });
+  assert.equal(defaultSmoke.ok, true);
+  assert.equal(
+    defaultSmoke.results.find((r) => r.name === "mcp.tool.poros_search.opt_in")
+      ?.status,
+    "skipped",
+  );
+  assert.ok(!smokeLogs.join("\n").includes(tokenGamma));
+
+  const optInSmoke = await runProductionSmokeTest({
+    env: {
+      POROS_GATEWAY_URL: gatewayUrl,
+      POROS_MCP_URL: mcpSbUrl,
+      POROS_GATEWAY_TOKEN: tokenGamma,
+      POROS_SMOKE_ALLOW_INSECURE_LOCAL: "true",
+      POROS_SMOKE_ENABLE_REAL_SEARCH: "true",
+      POROS_SMOKE_SEARCH_PROVIDER: "mock",
+      POROS_SMOKE_SEARCH_QUERY: "Frontend",
+    },
+    log: (line) => smokeLogs.push(line),
+  });
+  assert.equal(optInSmoke.ok, true);
+  assert.equal(
+    optInSmoke.results.find((r) => r.name === "mcp.tool.poros_search.opt_in")
+      ?.status,
+    "pass",
+  );
+  assert.ok(!smokeLogs.join("\n").includes(tokenGamma));
+
   console.log(
-    "PASS: CLI Direct == CLI Gateway == Stdio MCP == Remote Streamable HTTP MCP Worker -> Local Gateway Worker (Auth, Authz, DO Quota, Mock Fixture) -> Poros Core E2E parity verified.",
+    "PASS: CLI Direct == CLI Gateway == Stdio MCP == Remote MCP (HTTP & Service Binding) -> Local Gateway Worker (Auth, Authz, DO Quota, Smoke Script, Mock Fixture) parity verified.",
   );
 } finally {
+  if (sbClient) await sbClient.close().catch(() => {});
   if (httpClient) await httpClient.close().catch(() => {});
   if (stdioClient) await stdioClient.close().catch(() => {});
-  if (mcpWorker) await mcpWorker.dispose();
+  if (mcpMissingBindingWorker) await mcpMissingBindingWorker.dispose();
+  if (mcpServiceBindingWorker) await mcpServiceBindingWorker.dispose();
+  if (mcpHttpWorker) await mcpHttpWorker.dispose();
   if (gatewayWorker) await gatewayWorker.dispose();
+  rmSync(registryDir, { recursive: true, force: true });
 }
