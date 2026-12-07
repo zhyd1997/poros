@@ -1,6 +1,6 @@
 {
   "name": "poros-cli",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "bin": {
     "poros": "./bin/poros"
@@ -13,6 +13,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
+    "@workspace/agent-runtime": "workspace:*",
     "@workspace/core": "workspace:*",
     "@workspace/gateway-client": "workspace:*",
     "@workspace/gateway-contracts": "workspace:*",

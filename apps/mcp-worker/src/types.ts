@@ -1,0 +1,63 @@
+import type { AgentHostBounds } from "@workspace/agent-runtime";
+import type { CapabilitiesResponse } from "@workspace/gateway-contracts";
+
+export interface RateLimiterBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface McpWorkerBindings {
+  MCP_ENV?: string;
+  MCP_GATEWAY_URL?: string;
+  MCP_GATEWAY_ALLOW_INSECURE_LOCAL?: string;
+  MCP_ALLOWED_ORIGINS?: string;
+  MCP_MAX_REQUEST_BODY_BYTES?: string;
+  MCP_MAX_RESPONSE_BODY_BYTES?: string;
+  RL_MCP_PREAUTH?: RateLimiterBinding;
+  RL_MCP_UNAUTHENTICATED?: RateLimiterBinding;
+  RL_MCP_PRINCIPAL?: RateLimiterBinding;
+}
+
+export interface AuthenticatedMcpCaller {
+  readonly principalId: string;
+  readonly token: string;
+  readonly capabilities: CapabilitiesResponse;
+}
+
+export interface McpWorkerLogEntry {
+  readonly event: string;
+  readonly requestId: string;
+  readonly method?: string;
+  readonly path?: string;
+  readonly principalId?: string;
+  readonly status: number;
+  readonly durationMs: number;
+  readonly errorCode?: string;
+}
+
+export interface McpWorkerConfig {
+  readonly env: "local" | "production";
+  readonly gatewayBaseUrl: string;
+  readonly allowInsecureLocalhost: boolean;
+  readonly allowedOrigins: ReadonlySet<string>;
+  readonly maxRequestBodyBytes: number;
+  readonly maxResponseBodyBytes: number;
+}
+
+export interface McpWorkerRuntimeDeps {
+  readonly gatewayFetch?: typeof fetch;
+  readonly now?: () => Date;
+  readonly logSink?: (entry: McpWorkerLogEntry) => void;
+  readonly hostBounds?: Partial<AgentHostBounds>;
+}
+
+export interface McpWorkerVariables {
+  requestId: string;
+  startedAtMs: number;
+  config: McpWorkerConfig;
+  caller?: AuthenticatedMcpCaller;
+}
+
+export type McpWorkerAppEnv = {
+  Bindings: McpWorkerBindings;
+  Variables: McpWorkerVariables;
+};

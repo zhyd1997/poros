@@ -5,15 +5,14 @@
 ## Package boundaries
 
 ```text
-apps/cli     → @workspace/core
-             → @workspace/providers         → @workspace/core
-             → @workspace/llm               → @workspace/core
-             → @workspace/gateway-contracts → @workspace/core
-             → @workspace/gateway-client    → @workspace/core, @workspace/gateway-contracts
-apps/gateway → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-contracts
+apps/cli        → @workspace/agent-runtime, @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
+apps/mcp        → @workspace/agent-runtime, @workspace/core, @workspace/gateway-contracts, @modelcontextprotocol/server
+apps/mcp-worker → poros-mcp (runtime-neutral server), @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server, hono
+@workspace/agent-runtime → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
+apps/gateway    → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-contracts
 ```
 
-Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, the Gateway runtime, and the web/database workspaces. `ProviderExecutor` (`createDirectProviderExecutor` / `createExecutorBackedProvider`) separates direct and Gateway execution cleanly without duplicating provider adapters. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts (such as the CLI and `apps/gateway`) discover and validate adapters without hardcoded branching. See [Gateway Architecture](gateway/architecture.md).
+Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, MCP transports, the Gateway runtime, and the web/database workspaces. `@workspace/agent-runtime` stays runtime-agnostic (zero Node.js APIs or MCP SDK imports) and shares execution configuration, host bounds, validation, and provider assembly across CLI, stdio MCP, and remote Streamable HTTP MCP. `ProviderExecutor` (`createDirectProviderExecutor` / `createExecutorBackedProvider`) separates direct and Gateway execution cleanly without duplicating provider adapters. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts discover and validate adapters without hardcoded branching. See [Gateway Architecture](gateway/architecture.md) and [External Agent Integrations](agents/README.md).
 
 ## Request, opportunity, and result schemas
 

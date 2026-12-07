@@ -96,3 +96,83 @@ jobs:
       - name: Run offline CLI-to-local-Worker E2E parity check
         run: pnpm --filter @workspace/gateway test:e2e
 
+  agent-runtime-and-mcp:
+    name: Agent Runtime & MCP Surfaces (Offline)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install pnpm
+        uses: pnpm/setup@v3
+        with:
+          install: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22.21.1
+          cache: "pnpm"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Agent Runtime, Local MCP, and Remote MCP Worker bundles (dry run)
+        run: |
+          pnpm --filter poros-cli... build
+          pnpm --filter poros-mcp... build
+          pnpm --filter @workspace/mcp-worker build
+          pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production --outdir dist
+
+      - name: Typecheck Agent Runtime and MCP apps
+        run: |
+          pnpm --filter @workspace/agent-runtime typecheck
+          pnpm --filter poros-mcp typecheck
+          pnpm --filter @workspace/mcp-worker typecheck
+
+      - name: Lint Agent Runtime and MCP apps
+        run: |
+          pnpm --filter @workspace/agent-runtime lint
+          pnpm --filter poros-mcp lint
+          pnpm --filter @workspace/mcp-worker lint
+
+      - name: Run offline Agent Runtime, stdio MCP, and Workers MCP test suites
+        run: |
+          pnpm --filter @workspace/agent-runtime test
+          pnpm --filter poros-mcp test
+          pnpm --filter @workspace/mcp-worker test
+
+      - name: Offline stdio MCP smoke check (fixture mode)
+        run: |
+          pnpm --filter poros-mcp exec node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { Client } from "@modelcontextprotocol/client";
+            import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+            const transport = new StdioClientTransport({
+              command: process.execPath,
+              args: ["./bin/poros-mcp"],
+              env: { ...process.env, POROS_EXECUTION_MODE: "fixture" },
+              stderr: "pipe",
+            });
+            const client = new Client({ name: "ci-smoke", version: "0.3.0" });
+            try {
+              await client.connect(transport);
+              const { tools } = await client.listTools();
+              assert.equal(tools.length, 4);
+              const res = await client.callTool({
+                name: "poros_search",
+                arguments: { query: "Frontend", providers: ["mock"] },
+              });
+              assert.notEqual(res.isError, true);
+              assert.equal(res.structuredContent.schemaVersion, 1);
+              assert.equal(res.structuredContent.opportunities.length, 2);
+            } finally {
+              await client.close();
+            }
+          '
+
+      - name: Run offline end-to-end MCP (stdio + HTTP Worker) to local Gateway Worker parity check
+        run: pnpm --filter @workspace/mcp-worker test:e2e
+
+

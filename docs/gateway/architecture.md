@@ -1,31 +1,29 @@
-# Poros Trusted Provider Gateway Architecture (`v0.2`)
+# Poros Trusted Provider Gateway Architecture (`v0.2`–`v0.3`)
 
-The Poros Trusted Provider Gateway (`apps/gateway`) isolates upstream job-search API credentials inside a Cloudflare Workers execution boundary so humans and external AI agents can run Poros without possessing upstream provider API keys.
+The Poros Trusted Provider Gateway (`apps/gateway`) isolates upstream job-search API credentials inside a Cloudflare Workers execution boundary so humans and external AI agents (via `apps/cli`, `apps/mcp`, or `apps/mcp-worker`) can run Poros without possessing upstream provider API keys.
 
 ## Design Principles
 
 - **Core remains runtime-agnostic**: `@workspace/core` owns request/result schemas, scheduling, filtering, deduplication, and explainable ranking. Search orchestration stays in Core rather than moving into the Gateway.
 - **Zero provider duplication**: `apps/gateway` directly reuses `builtInProviders` from `@workspace/providers` and opt-in bounded `createOpenAICompatibleQueryExpander` from `@workspace/llm`.
-- **Replaceable runtime boundary**: `@workspace/gateway-contracts` and `@workspace/gateway-client` depend only on Web Standard APIs and `@workspace/core` (zero Node.js or Cloudflare runtime APIs). Cloudflare-specific bindings live exclusively in `apps/gateway`.
+- **Replaceable runtime boundary**: `@workspace/gateway-contracts`, `@workspace/gateway-client`, and `@workspace/agent-runtime` depend only on Web Standard APIs and `@workspace/core` (zero Node.js or Cloudflare runtime APIs). Cloudflare-specific bindings live exclusively in `apps/gateway` and `apps/mcp-worker`.
 - **Explicit execution modes (no silent fallback)**: `ProviderExecutor` supports `direct` and `gateway` execution modes. Gateway mode fails explicitly when misconfigured or unreachable rather than silently falling back to local keys.
 - **Not an arbitrary HTTP proxy**: Clients select a registered `providerId` and supported `operation` (`search`, or opt-in `expand`). Upstream origins, HTTP methods, headers, and credential bindings are strictly server-controlled.
 
 ## Package Dependency Boundaries
 
 ```text
-apps/cli ──▶ @workspace/core
-         ──▶ @workspace/providers ──▶ @workspace/core
-         ──▶ @workspace/llm       ──▶ @workspace/core
-         ──▶ @workspace/gateway-contracts ──▶ @workspace/core
-         ──▶ @workspace/gateway-client    ──▶ @workspace/core, @workspace/gateway-contracts
+apps/cli        ──▶ @workspace/agent-runtime ──▶ @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
+apps/mcp        ──▶ @workspace/agent-runtime, @modelcontextprotocol/server
+apps/mcp-worker ──▶ poros-mcp, @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server
 
-apps/gateway ──▶ @workspace/core
-             ──▶ @workspace/providers
-             ──▶ @workspace/llm
-             ──▶ @workspace/gateway-contracts
+apps/gateway    ──▶ @workspace/core
+                ──▶ @workspace/providers
+                ──▶ @workspace/llm
+                ──▶ @workspace/gateway-contracts
 ```
 
-`apps/gateway` has zero dependencies on `apps/cli`, `apps/web`, or `packages/db`.
+`apps/gateway` remains strictly separate from `apps/mcp-worker` and has zero dependencies on `apps/cli`, `apps/mcp`, `apps/web`, or `packages/db`.
 
 ## Request Execution Lifecycle
 
