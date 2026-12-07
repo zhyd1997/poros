@@ -353,7 +353,7 @@ export async function runProductionSmokeTest(options = {}) {
           params: {
             protocolVersion: "2025-06-18",
             capabilities: {},
-            clientInfo: { name: "poros-smoke", version: "0.3.2" },
+            clientInfo: { name: "poros-smoke", version: "0.3.3" },
           },
         }),
       },
@@ -397,7 +397,7 @@ export async function runProductionSmokeTest(options = {}) {
           params: {
             protocolVersion: "2025-06-18",
             capabilities: {},
-            clientInfo: { name: "poros-smoke", version: "0.3.2" },
+            clientInfo: { name: "poros-smoke", version: "0.3.3" },
           },
         }),
       },
@@ -439,7 +439,7 @@ export async function runProductionSmokeTest(options = {}) {
           params: {
             protocolVersion: "2025-06-18",
             capabilities: {},
-            clientInfo: { name: "poros-smoke", version: "0.3.2" },
+            clientInfo: { name: "poros-smoke", version: "0.3.3" },
           },
         }),
       },
@@ -504,7 +504,7 @@ export async function runProductionSmokeTest(options = {}) {
   );
   const client = new Client({
     name: "poros-production-smoke",
-    version: "0.3.2",
+    version: "0.3.3",
   });
 
   try {
@@ -585,6 +585,10 @@ export async function runProductionSmokeTest(options = {}) {
             totalRequestBudget: 1,
             retries: 0,
           },
+          response: {
+            projection: "compact",
+            maxResponseBytes: 16_384,
+          },
         },
       });
       assertNoSecretLeak(res, secrets, "mcp.tool.poros_validate_request");
@@ -660,6 +664,10 @@ export async function runProductionSmokeTest(options = {}) {
               totalRequestBudget: 1,
               retries: 0,
             },
+            response: {
+              projection: "compact",
+              maxResponseBytes: 16_384,
+            },
           },
         });
         assertNoSecretLeak(res, secrets, "mcp.tool.poros_search.opt_in");
@@ -683,7 +691,7 @@ export async function runProductionSmokeTest(options = {}) {
             "Bounded search result violated schema, status, result limit, or request budget assertions.",
           );
         }
-        return `provider=${config.searchProvider}, status=${sc.metadata.status}, opportunities=${sc.opportunities.length}, requests=${sc.metadata.usage.requests}`;
+        return `provider=${config.searchProvider}, status=${sc.metadata.status}, projection=${sc.metadata.projection ?? "full"}, opportunities=${sc.opportunities.length}, requests=${sc.metadata.usage.requests}`;
       });
     }
   } finally {

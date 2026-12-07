@@ -67,6 +67,16 @@ export function createGatewayProviderExecutor(
         Math.max(1, request.input.limit),
         GATEWAY_LIMITS.maxPageSize,
       );
+      const boundedTimeoutMs =
+        context.timeoutMs !== undefined
+          ? Math.max(
+              100,
+              Math.min(
+                Math.floor(context.timeoutMs),
+                GATEWAY_LIMITS.maxProviderTimeoutMs,
+              ),
+            )
+          : undefined;
       try {
         const response = await client.executeSearch(
           request.provider,
@@ -76,6 +86,9 @@ export function createGatewayProviderExecutor(
               query: request.input.query,
               cursor: request.input.cursor,
               limit: boundedLimit,
+              ...(boundedTimeoutMs !== undefined
+                ? { timeoutMs: boundedTimeoutMs }
+                : {}),
               ...(request.input.unit !== undefined
                 ? {
                     unit: {
@@ -92,6 +105,9 @@ export function createGatewayProviderExecutor(
             },
           },
           context.signal,
+          boundedTimeoutMs !== undefined
+            ? { timeoutMs: boundedTimeoutMs }
+            : undefined,
         );
 
         const data: ProviderSearchResult = {

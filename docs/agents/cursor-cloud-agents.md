@@ -46,7 +46,7 @@ In Cursor's MCP configuration (`.cursor/mcp.json` or user MCP settings):
 }
 ```
 
-Or connect to the remote Streamable HTTP Worker (`https://mcp.example.com/mcp`) with header `Authorization: Bearer <POROS_GATEWAY_TOKEN>` (deploy `apps/mcp-worker` `v0.3.2` with Service Binding or `global_fetch_strictly_public`; see [`remote-mcp.md`](remote-mcp.md)).
+Or connect to the remote Streamable HTTP Worker (`https://mcp.example.com/mcp`) with header `Authorization: Bearer <POROS_GATEWAY_TOKEN>` (deploy `apps/mcp-worker` `v0.3.3` with Service Binding or `global_fetch_strictly_public`; see [`remote-mcp.md`](remote-mcp.md)).
 
 ### Cursor Cloud Agents — CLI Fallback (Recommended Until Cloud MCP Is Verified)
 
@@ -59,7 +59,7 @@ pnpm poros search --execution-mode gateway --config search.json --format json
 
 ## Example Search Invocation & Result Interpretation
 
-Use `poros_list_providers` → `poros_validate_request` → `poros_search` (or CLI `--format json`), inspecting `schemaVersion`, `metadata.status`, `metadata.providers[].scopes`, `matchStatus`, `fieldStates`, and `errors`.
+Use `poros_list_providers` → `poros_validate_request` → `poros_search` (with `response: { projection: "compact", maxResponseBytes: 16384 }` recommended for constrained context budgets) or CLI `--format json`, inspecting `schemaVersion`, `metadata.status`, `metadata.projection`, `metadata.resultLimit` vs `metadata.responseLimit`, `metadata.providers[].scopes`, `temporalStatus`, `listingAvailability`, `matchStatus`, `fieldStates`, and `errors`. Partition broad searches by geography, role, or employment type and deduplicate across batches by `job.id` or canonical URL.
 
 ## Known Platform Limitations
 

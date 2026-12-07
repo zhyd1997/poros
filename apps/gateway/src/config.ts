@@ -32,6 +32,11 @@ const providerQuotasSchema = z.record(
   z.int().positive().max(10_000_000),
 );
 
+const providerTimeoutsSchema = z.record(
+  gatewayProviderIdSchema,
+  z.int().min(500).max(GATEWAY_LIMITS.maxProviderTimeoutMs),
+);
+
 const operationQuotaUnitsSchema = z.partialRecord(
   gatewayOperationSchema,
   z.int().positive().max(100),
@@ -41,6 +46,7 @@ export interface GatewayRuntimeConfig {
   readonly envName: "local" | "staging" | "production" | "test";
   readonly enableMockProvider: boolean;
   readonly maxTimeoutMs: number;
+  readonly providerTimeouts?: Readonly<Record<string, number>>;
   readonly defaultProviderDailyQuota: number;
   readonly providerDailyQuotas: Readonly<Record<string, number>>;
   readonly operationQuotaUnits: Readonly<
@@ -89,6 +95,7 @@ export interface GatewayConfigVars {
   GATEWAY_ENV?: string;
   GATEWAY_ENABLE_MOCK_PROVIDER?: string;
   GATEWAY_MAX_TIMEOUT_MS?: string;
+  GATEWAY_PROVIDER_TIMEOUTS_JSON?: string;
   GATEWAY_DEFAULT_PROVIDER_DAILY_QUOTA?: string;
   GATEWAY_PROVIDER_DAILY_QUOTAS_JSON?: string;
   GATEWAY_OPERATION_QUOTA_UNITS_JSON?: string;
@@ -119,6 +126,12 @@ export function loadGatewayRuntimeConfig(
     GATEWAY_LIMITS.maxTimeoutMs,
   );
 
+  const providerTimeouts = parseJsonVar(
+    vars.GATEWAY_PROVIDER_TIMEOUTS_JSON,
+    providerTimeoutsSchema,
+    {},
+  );
+
   const defaultProviderDailyQuota = parsePositiveIntVar(
     vars.GATEWAY_DEFAULT_PROVIDER_DAILY_QUOTA,
     5000,
@@ -146,11 +159,25 @@ export function loadGatewayRuntimeConfig(
     envName,
     enableMockProvider,
     maxTimeoutMs,
+    providerTimeouts,
     defaultProviderDailyQuota,
     providerDailyQuotas,
     operationQuotaUnits,
     llmPolicy: llmPolicy?.enabled ? llmPolicy : null,
   };
+}
+
+export function providerMaxTimeoutFor(
+  config: GatewayRuntimeConfig,
+  providerId: string,
+): number {
+  if (
+    config.providerTimeouts &&
+    Object.hasOwn(config.providerTimeouts, providerId)
+  ) {
+    return config.providerTimeouts[providerId]!;
+  }
+  return config.maxTimeoutMs;
 }
 
 export function quotaUnitsForOperation(

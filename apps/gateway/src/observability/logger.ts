@@ -1,6 +1,7 @@
 import type {
   GatewayErrorCode,
   GatewayOperation,
+  GatewayTimeoutStage,
 } from "@workspace/gateway-contracts";
 
 export interface GatewayLogRecord {
@@ -12,6 +13,9 @@ export interface GatewayLogRecord {
   readonly status: number;
   readonly errorCode?: GatewayErrorCode;
   readonly durationMs: number;
+  readonly upstreamDurationMs?: number;
+  readonly timeoutMs?: number;
+  readonly timeoutStage?: GatewayTimeoutStage;
   readonly quotaUnits?: number;
   readonly upstreamRequests?: number;
   readonly retryCount?: number;
@@ -54,6 +58,18 @@ export function emitGatewayLog(
   }
   if (record.errorCode !== undefined) {
     safePayload.errorCode = record.errorCode;
+  }
+  if (record.upstreamDurationMs !== undefined) {
+    safePayload.upstreamDurationMs = Math.max(
+      0,
+      Math.round(record.upstreamDurationMs),
+    );
+  }
+  if (record.timeoutMs !== undefined) {
+    safePayload.timeoutMs = record.timeoutMs;
+  }
+  if (record.timeoutStage !== undefined) {
+    safePayload.timeoutStage = record.timeoutStage;
   }
   if (record.quotaUnits !== undefined) {
     safePayload.quotaUnits = record.quotaUnits;

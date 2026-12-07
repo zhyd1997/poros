@@ -35,7 +35,42 @@ Consult your installed Grok Build / Grok Bot version's official MCP configuratio
 
 Where your Grok client supports remote Streamable HTTP MCP servers with custom `Authorization: Bearer <POROS_GATEWAY_TOKEN>` headers, point it at `https://mcp.example.com/mcp`.
 
-For reliable Cloudflare Worker-to-Worker connectivity between `apps/mcp-worker` and `apps/gateway`, deploy `v0.3.2` with the recommended Cloudflare Service Binding (`MCP_GATEWAY_TRANSPORT=service-binding` + `GATEWAY -> poros-gateway-production`) or keep `"compatibility_flags": ["global_fetch_strictly_public"]` when using `MCP_GATEWAY_TRANSPORT=http`. Verify the remote endpoint with `pnpm smoke:mcp-production` before connecting Grok Bot (see [`remote-mcp.md`](remote-mcp.md)).
+For reliable Cloudflare Worker-to-Worker connectivity between `apps/mcp-worker` and `apps/gateway`, deploy `v0.3.3` with the recommended Cloudflare Service Binding (`MCP_GATEWAY_TRANSPORT=service-binding` + `GATEWAY -> poros-gateway-production`) or keep `"compatibility_flags": ["global_fetch_strictly_public"]` when using `MCP_GATEWAY_TRANSPORT=http`. Verify the remote endpoint with `pnpm smoke:mcp-production` before connecting Grok Bot (see [`remote-mcp.md`](remote-mcp.md)).
+
+### Recommended v0.3.3 Compact, Bounded Search Request (Strict 48h Example)
+
+External agents with constrained tool-output buffers or file-persistence limits should request `response: { projection: "compact", maxResponseBytes: 16384 }` (or `8192` / `32768`), keep batches small, and select only providers listed in `poros_list_providers` → `summary.selectableSearchProviders` (never `mock` in production):
+
+```json
+{
+  "query": "Senior TypeScript Engineer",
+  "providers": ["jobo", "jobspipe", "serpapi", "exa"],
+  "filters": {
+    "remote": true,
+    "publishedFrom": "2026-12-05T12:00:00Z",
+    "unknownPolicy": "strict"
+  },
+  "execution": {
+    "maxResults": 12,
+    "requestBudget": 1,
+    "totalRequestBudget": 4,
+    "retries": 1
+  },
+  "response": {
+    "projection": "compact",
+    "maxResponseBytes": 16384
+  },
+  "verification": {
+    "enabled": true,
+    "maxRequests": 3,
+    "timeoutMs": 3000
+  }
+}
+```
+
+- **Why `compact` + `maxResponseBytes`**: strips bulky `excerpt`, `sources[].evidence`, and `contributions` while preserving stable `job.id`, hard eligibility fields, `publishedAt`, `publishedWindow`, `temporalStatus`, `listingAvailability`, `applicationUrl`, concise `sources`, `uncertainFields`, and `conflicts`. Guarantees valid UTF-8 JSON within the requested byte budget (never truncates raw JSON).
+- **Partitioning over oversized calls**: split broad multi-region or multi-role searches into separate bounded batches (by geography, role family, or employment type) and deduplicate across batches by `job.id` or canonical URL instead of copying large raw JSON tool responses into files.
+- **Provider timeouts & partial results**: Gateway `v0.3.3` grants `serpapi` a bounded per-provider ceiling (`20000` ms, default `18000` ms) while keeping fast providers at `8000`–`10000` ms. If `serpapi` still times out, `jobo`/`jobspipe`/`exa` results are preserved with `metadata.status: "partial"` and `stopReason: "timeout"`.
 
 ### Option C — Gateway CLI Fallback
 
@@ -49,11 +84,11 @@ POROS_EXECUTION_MODE=gateway pnpm poros search "Rust Systems Engineer" \
 
 ## Result Interpretation & Security
 
-- Inspect `schemaVersion`, `metadata.status`, `metadata.providers[].scopes`, `matchStatus`, `fieldStates`, and `errors[]`.
+- Inspect `schemaVersion`, `metadata.status`, `metadata.projection`, `metadata.resultLimit` vs `metadata.responseLimit`, `metadata.verification`, `metadata.providers[]`, `temporalStatus`, `listingAvailability`, `matchStatus`, `fieldStates`, and `errors[]`.
 - Never expose `POROS_GATEWAY_TOKEN` in prompts, logs, or committed config files, and never fall back to Direct mode with raw upstream API keys.
 
 ## Known Platform Limitations
 
 - Grok Bot and Grok Build are distinct products with different execution sandboxes and MCP auth surfaces; confirm whether your environment supports static Bearer headers on remote Streamable HTTP MCP before relying on Option B.
-- Only remote MCP `initialize` (HTTP 200 SSE) was verified in production on `v0.3.1`; full Grok Bot tool execution and real upstream searches remain unverified until explicitly tested by an operator.
+- Server-side response byte budgeting guarantees valid, bounded MCP tool responses on the wire, but cannot override client-side agent truncation limits in Grok Bot's own `write_to_file` or conversation buffer if an agent chooses a budget larger than its host limit; live end-to-end verification inside Grok Bot remains an operator-controlled check after deploying `v0.3.3`.
 - OAuth 2.1 remote MCP is deferred past v0.3.

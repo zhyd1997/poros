@@ -9,21 +9,32 @@ import {
 import { GATEWAY_LIMITS } from "@workspace/gateway-contracts";
 import type { ValidationIssue } from "./schemas.js";
 
-export interface AgentHostBounds extends Required<ExecutionPolicyBounds> {
+export interface AgentHostBounds extends Required<
+  Omit<ExecutionPolicyBounds, "providerMaxTimeouts">
+> {
+  readonly providerMaxTimeouts: Readonly<Record<string, number>>;
   readonly maxProviders: number;
   readonly maxRequestBytes: number;
   readonly maxResponseBytes: number;
   readonly maxTextSummaryChars: number;
   readonly allowLlmExpansion: boolean;
+  readonly allowPublicationVerification: boolean;
+  readonly maxVerificationRequests: number;
 }
 
 export const DEFAULT_AGENT_HOST_BOUNDS: Readonly<AgentHostBounds> = {
   ...HOSTED_EXECUTION_BOUNDS,
+  maxProviderTimeoutMs:
+    HOSTED_EXECUTION_BOUNDS.maxProviderTimeoutMs ??
+    GATEWAY_LIMITS.maxProviderTimeoutMs,
+  providerMaxTimeouts: { ...HOSTED_EXECUTION_BOUNDS.providerMaxTimeouts },
   maxProviders: 8,
   maxRequestBytes: GATEWAY_LIMITS.maxRequestBodyBytes,
   maxResponseBytes: GATEWAY_LIMITS.maxResponseBodyBytes,
   maxTextSummaryChars: 12_288,
   allowLlmExpansion: true,
+  allowPublicationVerification: true,
+  maxVerificationRequests: 5,
 };
 
 const MAX_PROVIDER_SOURCES_OPTION = 20;
@@ -32,13 +43,43 @@ const MAX_THEIRSTACK_COUNTRY_CODES = 50;
 export function resolveHostBounds(
   overrides?: Partial<AgentHostBounds>,
 ): AgentHostBounds {
-  if (!overrides) return { ...DEFAULT_AGENT_HOST_BOUNDS };
+  if (!overrides) {
+    return {
+      ...DEFAULT_AGENT_HOST_BOUNDS,
+      providerMaxTimeouts: { ...DEFAULT_AGENT_HOST_BOUNDS.providerMaxTimeouts },
+    };
+  }
   const clamp = (value: number | undefined, fallback: number, max: number) => {
     if (value === undefined || !Number.isSafeInteger(value) || value < 0) {
       return fallback;
     }
     return Math.min(value, max);
   };
+  const maxTimeoutMs = Math.max(
+    100,
+    clamp(
+      overrides.maxTimeoutMs,
+      DEFAULT_AGENT_HOST_BOUNDS.maxTimeoutMs,
+      EXECUTION_LIMITS.maxTimeoutMs,
+    ),
+  );
+  const maxProviderTimeoutMs = Math.max(
+    maxTimeoutMs,
+    clamp(
+      overrides.maxProviderTimeoutMs,
+      DEFAULT_AGENT_HOST_BOUNDS.maxProviderTimeoutMs,
+      EXECUTION_LIMITS.maxTimeoutMs,
+    ),
+  );
+  const rawProviderMaxTimeouts =
+    overrides.providerMaxTimeouts ??
+    DEFAULT_AGENT_HOST_BOUNDS.providerMaxTimeouts;
+  const providerMaxTimeouts: Record<string, number> = {};
+  for (const [id, value] of Object.entries(rawProviderMaxTimeouts)) {
+    if (Number.isSafeInteger(value) && value >= 100) {
+      providerMaxTimeouts[id] = Math.min(value, maxProviderTimeoutMs);
+    }
+  }
   return {
     maxConcurrency: Math.max(
       1,
@@ -93,14 +134,9 @@ export function resolveHostBounds(
       DEFAULT_AGENT_HOST_BOUNDS.maxRetries,
       EXECUTION_LIMITS.maxRetries,
     ),
-    maxTimeoutMs: Math.max(
-      100,
-      clamp(
-        overrides.maxTimeoutMs,
-        DEFAULT_AGENT_HOST_BOUNDS.maxTimeoutMs,
-        EXECUTION_LIMITS.maxTimeoutMs,
-      ),
-    ),
+    maxTimeoutMs,
+    maxProviderTimeoutMs,
+    providerMaxTimeouts,
     maxDeadlineMs: Math.max(
       100,
       clamp(
@@ -144,7 +180,32 @@ export function resolveHostBounds(
     allowLlmExpansion:
       overrides.allowLlmExpansion ??
       DEFAULT_AGENT_HOST_BOUNDS.allowLlmExpansion,
+    allowPublicationVerification:
+      overrides.allowPublicationVerification ??
+      DEFAULT_AGENT_HOST_BOUNDS.allowPublicationVerification,
+    maxVerificationRequests: Math.max(
+      1,
+      clamp(
+        overrides.maxVerificationRequests,
+        DEFAULT_AGENT_HOST_BOUNDS.maxVerificationRequests,
+        10,
+      ),
+    ),
   };
+}
+
+export function providerTimeoutCeilingFor(
+  bounds: Pick<
+    AgentHostBounds,
+    "maxTimeoutMs" | "maxProviderTimeoutMs" | "providerMaxTimeouts"
+  >,
+  providerId: string,
+): number {
+  const override = bounds.providerMaxTimeouts[providerId];
+  if (override !== undefined && Number.isFinite(override)) {
+    return Math.min(bounds.maxProviderTimeoutMs, override);
+  }
+  return bounds.maxTimeoutMs;
 }
 
 export function validatePolicyAgainstBounds(
@@ -208,6 +269,24 @@ export function validatePolicyAgainstBounds(
     }
   }
 
+  if (input.providerTimeouts) {
+    for (const [providerId, timeoutMs] of Object.entries(
+      input.providerTimeouts,
+    )) {
+      const ceiling = providerTimeoutCeilingFor(bounds, providerId);
+      if (timeoutMs > ceiling) {
+        issues.push({
+          severity: "error",
+          scope: "local",
+          code: "limit-exceeded",
+          path: `execution.providerTimeouts.${providerId}`,
+          provider: providerId,
+          message: `Provider timeout for '${providerId}' (${timeoutMs} ms) exceeds host limit (${ceiling} ms).`,
+        });
+      }
+    }
+  }
+
   const parsed = executionPolicySchema.parse(input);
   const boundedPolicy = enforceExecutionPolicyBounds(parsed, bounds);
 
@@ -232,6 +311,23 @@ export function validatePolicyAgainstBounds(
       path: "execution.timeoutMs",
       message: `timeoutMs (${boundedPolicy.timeoutMs}) exceeds deadlineMs (${boundedPolicy.deadlineMs}); requests will be cut off by deadlineMs.`,
     });
+  }
+
+  if (boundedPolicy.providerTimeouts) {
+    for (const [providerId, timeoutMs] of Object.entries(
+      boundedPolicy.providerTimeouts,
+    )) {
+      if (timeoutMs > boundedPolicy.deadlineMs) {
+        issues.push({
+          severity: "warning",
+          scope: "local",
+          code: "budget-conflict",
+          path: `execution.providerTimeouts.${providerId}`,
+          provider: providerId,
+          message: `providerTimeouts.${providerId} (${timeoutMs}) exceeds deadlineMs (${boundedPolicy.deadlineMs}); requests will be cut off by deadlineMs.`,
+        });
+      }
+    }
   }
 
   return { issues, boundedPolicy };

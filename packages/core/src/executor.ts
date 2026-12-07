@@ -28,6 +28,7 @@ export interface ProviderExecutionRequest {
 export interface ProviderExecutionContext {
   signal: AbortSignal;
   requestId?: string;
+  timeoutMs?: number;
 }
 
 export interface ProviderExecutionMetadata {
@@ -72,6 +73,9 @@ export function createDirectProviderExecutor(
         cursor: request.input.cursor,
         limit: request.input.limit,
         signal: context.signal,
+        ...(context.timeoutMs !== undefined
+          ? { timeoutMs: context.timeoutMs }
+          : {}),
         ...(request.input.unit !== undefined
           ? { unit: request.input.unit }
           : {}),
@@ -125,7 +129,12 @@ export function createExecutorBackedProvider(
               : {}),
           },
         },
-        { signal: context.signal },
+        {
+          signal: context.signal,
+          ...(context.timeoutMs !== undefined
+            ? { timeoutMs: context.timeoutMs }
+            : {}),
+        },
       );
       return result.data;
     },

@@ -16,7 +16,7 @@ import {
 import { LlmUpstreamError } from "@workspace/llm";
 import { Hono } from "hono";
 import { authorizeProviderOperation } from "../auth/authorize.js";
-import { providerDailyQuotaFor } from "../config.js";
+import { providerDailyQuotaFor, providerMaxTimeoutFor } from "../config.js";
 import {
   CredentialResolutionError,
   createSecretsStoreCredentialResolver,
@@ -625,11 +625,26 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       });
     }
 
-    // Step 12: Execute provider operation under bounded server-enforced timeout.
+    // Step 12: Execute provider operation under bounded server-enforced per-provider timeout.
+    const providerTimeoutCeilingMs = providerMaxTimeoutFor(
+      runtimeConfig,
+      providerId,
+    );
+    const requestedTimeoutMs =
+      execRequest.operation === "search"
+        ? execRequest.input.timeoutMs
+        : undefined;
+    const effectiveTimeoutMs = Math.max(
+      100,
+      Math.min(
+        providerTimeoutCeilingMs,
+        requestedTimeoutMs ?? providerTimeoutCeilingMs,
+      ),
+    );
     const timeoutController = new AbortController();
     const timer = setTimeout(
       () => timeoutController.abort(),
-      runtimeConfig.maxTimeoutMs,
+      effectiveTimeoutMs,
     );
     const executionSignal = AbortSignal.any([
       c.req.raw.signal,
@@ -641,6 +656,7 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       c.get("rawToken"),
     ]);
 
+    const upstreamStartedAtMs = now().getTime();
     try {
       if (execRequest.operation === "search") {
         const adapter = instantiateGatewaySearchProvider({
@@ -655,10 +671,15 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           cursor: execRequest.input.cursor,
           limit: Math.min(execRequest.input.limit, GATEWAY_LIMITS.maxPageSize),
           signal: executionSignal,
+          timeoutMs: effectiveTimeoutMs,
           ...(execRequest.input.unit !== undefined
             ? { unit: execRequest.input.unit }
             : {}),
         });
+        const upstreamDurationMs = Math.max(
+          0,
+          now().getTime() - upstreamStartedAtMs,
+        );
 
         // Step 13: Sanitize and check for secret leakage across opportunities, searchableContent, and cursor.
         const sanitized = sanitizeOpportunitiesForGateway(
@@ -721,6 +742,11 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
             retryAfterMs: mapped.retryAfterMs,
             source: mapped.source,
             scope: primary.scope ?? requestScope,
+            ...(mapped.gatewayCode === "PROVIDER_TIMEOUT"
+              ? { timeoutStage: "upstream_provider" as const }
+              : {}),
+            timeoutMs: effectiveTimeoutMs,
+            upstreamDurationMs,
             usage: mapped.usage,
             provider: providerId,
             operation,
@@ -748,6 +774,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           },
           metadata: {
             durationMs,
+            upstreamDurationMs,
+            timeoutMs: effectiveTimeoutMs,
             quotaUnits,
           },
         };
@@ -766,6 +794,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
             retryable: false,
             source: "upstream",
             scope: requestScope,
+            timeoutMs: effectiveTimeoutMs,
+            upstreamDurationMs,
             usage: {
               upstreamDispatched: page.usage.requests > 0,
               requests: page.usage.requests,
@@ -791,6 +821,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
             retryable: false,
             source: "upstream",
             scope: requestScope,
+            timeoutMs: effectiveTimeoutMs,
+            upstreamDurationMs,
             usage: {
               upstreamDispatched: page.usage.requests > 0,
               requests: page.usage.requests,
@@ -817,6 +849,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
             operation,
             status: 200,
             durationMs,
+            upstreamDurationMs,
+            timeoutMs: effectiveTimeoutMs,
             quotaUnits,
             upstreamRequests: page.usage.requests,
             retryCount: page.usage.retries,
@@ -847,6 +881,10 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         model: execRequest.input.model,
         signal: executionSignal,
       });
+      const upstreamDurationMs = Math.max(
+        0,
+        now().getTime() - upstreamStartedAtMs,
+      );
 
       const safeQueries = expanded.queries.filter(
         (q) => !containsAnySecret(q, secretMaterial),
@@ -867,6 +905,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         },
         metadata: {
           durationMs,
+          upstreamDurationMs,
+          timeoutMs: effectiveTimeoutMs,
           quotaUnits,
         },
       };
@@ -884,6 +924,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           message: "LLM expansion response failed Gateway output validation.",
           retryable: false,
           source: "upstream",
+          timeoutMs: effectiveTimeoutMs,
+          upstreamDurationMs,
           usage: { upstreamDispatched: true, requests: 1, retries: 0 },
           provider: providerId,
           operation,
@@ -906,6 +948,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           message: "LLM response exceeded Gateway response size limit.",
           retryable: false,
           source: "upstream",
+          timeoutMs: effectiveTimeoutMs,
+          upstreamDurationMs,
           usage: { upstreamDispatched: true, requests: 1, retries: 0 },
           provider: providerId,
           operation,
@@ -927,6 +971,8 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           operation,
           status: 200,
           durationMs,
+          upstreamDurationMs,
+          timeoutMs: effectiveTimeoutMs,
           quotaUnits,
           upstreamRequests: 1,
         },
@@ -944,6 +990,10 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       });
     } catch (error) {
       await quotaService.markOutcome(requestId, "failed_upstream");
+      const upstreamDurationMs = Math.max(
+        0,
+        now().getTime() - upstreamStartedAtMs,
+      );
       const mapped = mapLlmError(
         error,
         timeoutController.signal.aborted,
@@ -956,6 +1006,11 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         retryAfterMs: mapped.retryAfterMs,
         source: mapped.source,
         scope: requestScope,
+        ...(mapped.gatewayCode === "PROVIDER_TIMEOUT"
+          ? { timeoutStage: "upstream_provider" as const }
+          : {}),
+        timeoutMs: effectiveTimeoutMs,
+        upstreamDurationMs,
         usage: mapped.usage,
         provider: providerId,
         operation,

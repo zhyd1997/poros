@@ -36,10 +36,18 @@ export {
 export {
   DEFAULT_SKILL_DICTIONARY,
   enrichOpportunityFromText,
+  extractVisiblePublicationSignal,
   type ExtractionInput,
   type ExtractionOptions,
   type SkillDictionaryEntry,
-} from "./extract.js";
+  type VisiblePublicationSignal,
+} from "./extraction/index.js";
+export {
+  createPublicPagePublicationVerifier,
+  extractPublicationMetadataFromHtml,
+  isSafePublicVerificationUrl,
+  type PublicPageVerifierOptions,
+} from "./verification.js";
 export {
   classifyCandidate,
   DEFAULT_WEB_SEARCH_SCOPES,

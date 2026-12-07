@@ -6,12 +6,14 @@ export {
   gatewayErrorHttpStatus,
   gatewayErrorSourceSchema,
   gatewayErrorUsageSchema,
+  gatewayTimeoutStageSchema,
   mapGatewayErrorToSearchError,
   type GatewayErrorCode,
   type GatewayErrorDetail,
   type GatewayErrorEnvelope,
   type GatewayErrorSource,
   type GatewayErrorUsage,
+  type GatewayTimeoutStage,
 } from "./errors.js";
 
 export {

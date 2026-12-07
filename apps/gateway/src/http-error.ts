@@ -5,6 +5,7 @@ import {
   type GatewayErrorSource,
   type GatewayErrorUsage,
   type GatewayOperation,
+  type GatewayTimeoutStage,
 } from "@workspace/gateway-contracts";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -18,6 +19,9 @@ export interface ErrorResponseOptions {
   readonly retryAfterMs?: number;
   readonly source?: GatewayErrorSource;
   readonly scope?: string;
+  readonly timeoutStage?: GatewayTimeoutStage;
+  readonly timeoutMs?: number;
+  readonly upstreamDurationMs?: number;
   readonly usage?: GatewayErrorUsage;
   readonly statusOverride?: ContentfulStatusCode;
   readonly event?: string;
@@ -50,6 +54,9 @@ export function jsonGatewayError(
       ...(options.source !== undefined ? { source: options.source } : {}),
       ...(options.provider !== undefined ? { provider: options.provider } : {}),
       ...(options.scope !== undefined ? { scope: options.scope } : {}),
+      ...(options.timeoutStage !== undefined
+        ? { timeoutStage: options.timeoutStage }
+        : {}),
       ...(options.usage !== undefined ? { usage: options.usage } : {}),
     },
   };
@@ -78,6 +85,9 @@ export function jsonGatewayError(
       status,
       errorCode: options.code,
       durationMs,
+      upstreamDurationMs: options.upstreamDurationMs,
+      timeoutMs: options.timeoutMs,
+      timeoutStage: options.timeoutStage,
       quotaUnits: options.quotaUnits,
       upstreamRequests: options.upstreamRequests,
     },

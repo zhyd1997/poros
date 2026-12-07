@@ -158,6 +158,17 @@ function calendarDayBounds(
   return { earliestMs, latestMs };
 }
 
+export const temporalStatusSchema = z.enum([
+  "verified-in-window",
+  "inferred-in-window",
+  "possibly-in-window",
+  "verified-outside-window",
+  "inferred-outside-window",
+  "unknown",
+  "conflicting",
+]);
+export type TemporalStatus = z.infer<typeof temporalStatusSchema>;
+
 /**
  * Parse well-understood relative publication phrases against the search
  * execution's fixed reference timestamp.
@@ -173,9 +184,13 @@ export function deriveRelativeTemporalWindow(
   referenceMs: number,
   options?: RelativeTemporalOptions,
 ): PublicationWindow {
-  const cleaned = phrase.normalize("NFKC").trim().replace(/\s+/g, " ");
+  const cleanedRaw = phrase.normalize("NFKC").trim().replace(/\s+/g, " ");
+  const originalText = cleanedRaw ? cleanedRaw.slice(0, 128) : undefined;
+  const cleaned = cleanedRaw
+    .replace(/^(?:posted|published|listed)\s+(?:about\s+|approx\.?\s+)?/i, "")
+    .replace(/^(?:发布于|发布时间[:：]?)\s*/, "")
+    .trim();
   const lower = cleaned.toLowerCase();
-  const originalText = cleaned ? cleaned.slice(0, 128) : undefined;
   const unknown: PublicationWindow = {
     precision: "unknown",
     earliest: null,
@@ -185,7 +200,11 @@ export function deriveRelativeTemporalWindow(
   if (!cleaned || !Number.isFinite(referenceMs)) return unknown;
 
   // Rolling near-instant expressions.
-  if (/^(?:just\s+posted|just\s+now|moments?\s+ago|刚刚|刚才)$/i.test(lower)) {
+  if (
+    /^(?:just\s+posted|just\s+now|moments?\s+ago|<\s*1\s*(?:hour|hr)\s+ago|(?:less\s+than|under)\s+(?:an?|1)\s*(?:hour|hr)\s+ago|刚刚|刚才|1小时内)$/i.test(
+      lower,
+    )
+  ) {
     return {
       precision: "relative",
       earliest: new Date(referenceMs - HOUR_MS).toISOString(),
@@ -524,6 +543,7 @@ function isDateOnlyRecordTimestamp(
 function extractRecordTemporalObservation(
   record: JobOpportunity,
   recordIndex: number,
+  referenceMs?: number,
 ): { obs?: TemporalRecordObservation; conflicting: boolean } {
   const explicit = record.fieldStates?.publishedAt;
   if (explicit === "conflicting") return { conflicting: true };
@@ -572,6 +592,53 @@ function extractRecordTemporalObservation(
         hadExplicitWindow: true,
       },
     };
+  }
+  if (referenceMs !== undefined && Number.isFinite(referenceMs)) {
+    const derivedWindows: PublicationWindow[] = [];
+    for (const source of record.sources) {
+      const tzEvidence = source.evidence.find(
+        (e) => e.field === "source_timezone",
+      )?.excerpt;
+      const tzOffset = parseTimeZoneOffsetMinutes(tzEvidence);
+      for (const ev of source.evidence) {
+        if (ev.field === "relative_posted_at") {
+          const derived = deriveRelativeTemporalWindow(
+            ev.excerpt,
+            referenceMs,
+            tzOffset !== null ? { timeZoneOffset: tzOffset } : undefined,
+          );
+          if (derived.precision !== "unknown") {
+            derivedWindows.push(derived);
+          }
+        }
+      }
+    }
+    if (derivedWindows.length === 1) {
+      return {
+        conflicting: false,
+        obs: {
+          recordIndex,
+          state: "inferred",
+          publishedAt: null,
+          window: derivedWindows[0]!,
+          hadExplicitWindow: true,
+        },
+      };
+    }
+    if (derivedWindows.length > 1) {
+      const intersected = intersectPublicationWindows(derivedWindows);
+      if (!intersected) return { conflicting: true };
+      return {
+        conflicting: false,
+        obs: {
+          recordIndex,
+          state: "inferred",
+          publishedAt: null,
+          window: intersected,
+          hadExplicitWindow: true,
+        },
+      };
+    }
   }
   return { conflicting: false };
 }
@@ -641,6 +708,7 @@ function reconcileTemporalSet(observations: TemporalRecordObservation[]): {
  */
 export function reconcilePublicationTemporal(
   records: JobOpportunity[],
+  referenceMs?: number,
 ): ReconciledTemporalResult {
   const observations: TemporalRecordObservation[] = [];
   let anyConflicting = false;
@@ -649,6 +717,7 @@ export function reconcilePublicationTemporal(
     const { obs, conflicting } = extractRecordTemporalObservation(
       records[i]!,
       i,
+      referenceMs,
     );
     if (conflicting) anyConflicting = true;
     if (obs) observations.push(obs);
@@ -795,6 +864,53 @@ export function evaluatePublicationWindow(
 
   // Partial overlap across boundary: cannot prove match or mismatch.
   return "unknown";
+}
+
+/**
+ * Classify a job's publication temporal status relative to an optional
+ * requested `[fromMs, untilMs]` publication window. Explicitly separates
+ * boundary-overlapping intervals (`possibly-in-window`) from genuinely unknown
+ * publication dates (`unknown`) and verified vs inferred recency.
+ */
+export function classifyTemporalStatus(
+  window: PublicationWindow,
+  state: FieldState,
+  fromMs: number | null,
+  untilMs: number | null,
+): TemporalStatus {
+  if (state === "conflicting") return "conflicting";
+  if (state === "unknown" || window.precision === "unknown") return "unknown";
+  if (window.earliest === null && window.latest === null) return "unknown";
+
+  const earliest =
+    window.earliest !== null ? Date.parse(window.earliest) : -Infinity;
+  const latest = window.latest !== null ? Date.parse(window.latest) : Infinity;
+  if (Number.isNaN(earliest) || Number.isNaN(latest)) return "unknown";
+
+  const isExactOrDateConfirmed =
+    state === "confirmed" &&
+    (window.precision === "exact" || window.precision === "date-only");
+
+  if (fromMs === null && untilMs === null) {
+    return isExactOrDateConfirmed ? "verified-in-window" : "inferred-in-window";
+  }
+
+  if (
+    (fromMs !== null && latest < fromMs) ||
+    (untilMs !== null && earliest > untilMs)
+  ) {
+    return isExactOrDateConfirmed
+      ? "verified-outside-window"
+      : "inferred-outside-window";
+  }
+
+  const satisfiesFrom = fromMs === null || earliest >= fromMs;
+  const satisfiesUntil = untilMs === null || latest <= untilMs;
+  if (satisfiesFrom && satisfiesUntil) {
+    return isExactOrDateConfirmed ? "verified-in-window" : "inferred-in-window";
+  }
+
+  return "possibly-in-window";
 }
 
 export function publicationRecencyScore(

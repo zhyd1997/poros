@@ -1,6 +1,9 @@
-import type { SearchResult } from "@workspace/core";
 import { redactSecretText } from "@workspace/gateway-contracts";
 import { AgentRuntimeError } from "./config.js";
+import type {
+  ProjectedSearchResult,
+  ResponseProjection,
+} from "./projection.js";
 
 const utf8Encoder = new TextEncoder();
 
@@ -8,23 +11,35 @@ export function utf8ByteLength(text: string): number {
   return utf8Encoder.encode(text).byteLength;
 }
 
-export interface FitSearchResultOptions {
+export interface FitSearchResultOptions<
+  T extends ProjectedSearchResult = ProjectedSearchResult,
+> {
   readonly maxResponseBytes: number;
+  readonly requestedMaxResponseBytes?: number;
+  readonly projection?: ResponseProjection;
   /**
    * Optional custom wire-size measurer (e.g., to include MCP `content[].text`,
    * `structuredContent`, JSON-RPC envelope, and SSE framing overhead).
    * Defaults to UTF-8 byte length of `JSON.stringify(candidate)`.
    */
-  readonly measureBytes?: (candidate: SearchResult) => number;
+  readonly measureBytes?: (candidate: T) => number;
   readonly secrets?: readonly string[];
 }
 
-function buildLimitedCandidate(
-  result: SearchResult,
+function buildLimitedCandidate<T extends ProjectedSearchResult>(
+  result: T,
   keepCount: number,
-  maxResponseBytes: number,
-): SearchResult {
+  options: {
+    readonly maxResponseBytes: number;
+    readonly requestedMaxResponseBytes?: number;
+    readonly projection?: ResponseProjection;
+    readonly serializedBytes?: number;
+  },
+): T {
   const originalCount = result.opportunities.length;
+  const includeExtended =
+    options.requestedMaxResponseBytes !== undefined ||
+    options.projection !== undefined;
   return {
     ...result,
     opportunities: result.opportunities.slice(0, keepCount),
@@ -35,9 +50,18 @@ function buildLimitedCandidate(
         returned: keepCount,
       },
       responseLimit: {
-        limited: true,
-        reason: "response-byte-limit",
-        maxResponseBytes,
+        limited: true as const,
+        reason: "response-byte-limit" as const,
+        maxResponseBytes: options.maxResponseBytes,
+        ...(includeExtended && options.requestedMaxResponseBytes !== undefined
+          ? { requestedMaxResponseBytes: options.requestedMaxResponseBytes }
+          : {}),
+        ...(includeExtended && options.serializedBytes !== undefined
+          ? { serializedBytes: options.serializedBytes }
+          : {}),
+        ...(includeExtended && options.projection !== undefined
+          ? { projection: options.projection }
+          : {}),
         originalCount,
         returnedCount: keepCount,
         omittedCount: originalCount - keepCount,
@@ -47,14 +71,16 @@ function buildLimitedCandidate(
 }
 
 function buildOversizedErrorDetails(
-  result: SearchResult,
+  result: ProjectedSearchResult,
   maxResponseBytes: number,
   minimumResponseBytes: number,
+  projection?: ResponseProjection,
 ): Record<string, unknown> {
   const originalCount = result.opportunities.length;
   return {
     executionId: result.metadata.executionId,
     status: result.metadata.status,
+    ...(projection ? { projection } : {}),
     maxResponseBytes,
     minimumResponseBytes,
     counts: {
@@ -81,9 +107,9 @@ function buildOversizedErrorDetails(
 }
 
 /**
- * Deterministically fit a Core `SearchResult` within `maxResponseBytes` without
- * re-ranking, stripping fields from retained opportunities, or issuing any
- * additional upstream requests.
+ * Deterministically fit a Core or projected search result within
+ * `maxResponseBytes` without re-ranking, truncating raw serialized JSON, or
+ * issuing additional upstream requests.
  *
  * - If the complete result fits, returns it unchanged (zero additive fields).
  * - Otherwise selects the longest top-ranked prefix of complete opportunities
@@ -94,21 +120,56 @@ function buildOversizedErrorDetails(
  *   bounded structured `AgentRuntimeError` (`RESPONSE_TOO_LARGE`) preserving
  *   available execution and usage accounting in `error.details`.
  */
-export function fitSearchResultToByteLimit(
-  result: SearchResult,
-  options: FitSearchResultOptions,
-): SearchResult {
-  const { maxResponseBytes, secrets = [] } = options;
+export function fitSearchResultToByteLimit<T extends ProjectedSearchResult>(
+  result: T,
+  options: FitSearchResultOptions<T>,
+): T {
+  const {
+    maxResponseBytes,
+    requestedMaxResponseBytes,
+    projection,
+    secrets = [],
+  } = options;
   const measure =
     options.measureBytes ??
-    ((candidate: SearchResult) => utf8ByteLength(JSON.stringify(candidate)));
+    ((candidate: T) => utf8ByteLength(JSON.stringify(candidate)));
 
   if (measure(result) <= maxResponseBytes) {
     return result;
   }
 
+  const includeExtended =
+    requestedMaxResponseBytes !== undefined || projection !== undefined;
+
+  const makeCandidate = (keepCount: number): T => {
+    const base = buildLimitedCandidate(result, keepCount, {
+      maxResponseBytes,
+      requestedMaxResponseBytes,
+      projection,
+      ...(includeExtended ? { serializedBytes: maxResponseBytes } : {}),
+    });
+    if (!includeExtended) return base;
+    // Two-pass exact measurement when serializedBytes is included so the
+    // reported byte length never causes the candidate to exceed the budget.
+    const measured = measure(base);
+    const refined = buildLimitedCandidate(result, keepCount, {
+      maxResponseBytes,
+      requestedMaxResponseBytes,
+      projection,
+      serializedBytes: measured,
+    });
+    const finalBytes = measure(refined);
+    if (finalBytes === measured) return refined;
+    return buildLimitedCandidate(result, keepCount, {
+      maxResponseBytes,
+      requestedMaxResponseBytes,
+      projection,
+      serializedBytes: finalBytes,
+    });
+  };
+
   const originalCount = result.opportunities.length;
-  const zeroCandidate = buildLimitedCandidate(result, 0, maxResponseBytes);
+  const zeroCandidate = makeCandidate(0);
   const zeroBytes = measure(zeroCandidate);
 
   if (zeroBytes > maxResponseBytes) {
@@ -119,7 +180,12 @@ export function fitSearchResultToByteLimit(
         secrets,
       ),
       status: 500,
-      details: buildOversizedErrorDetails(result, maxResponseBytes, zeroBytes),
+      details: buildOversizedErrorDetails(
+        result,
+        maxResponseBytes,
+        zeroBytes,
+        projection,
+      ),
     });
   }
 
@@ -133,7 +199,7 @@ export function fitSearchResultToByteLimit(
 
   while (lo <= hi) {
     const mid = (lo + hi) >>> 1;
-    const candidate = buildLimitedCandidate(result, mid, maxResponseBytes);
+    const candidate = makeCandidate(mid);
     if (measure(candidate) <= maxResponseBytes) {
       bestCandidate = candidate;
       lo = mid + 1;
