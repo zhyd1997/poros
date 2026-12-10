@@ -18,11 +18,12 @@
     "@workspace/gateway-contracts": "workspace:*",
     "@workspace/llm": "workspace:*",
     "@workspace/providers": "workspace:*",
-    "hono": "^4.13.23",
+    "hono": "^5.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",
+    "@hono/cli": "^1.0.0",
     "@workspace/gateway-client": "workspace:*",
     "@workspace/typescript-config": "workspace:*",
     "typescript": "^7.0.2",
