@@ -8,7 +8,7 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 
 本地搜索不依赖数据库、Web 服务或 LLM Key。Cloudflare Workers 仅用于可选的远程 MCP 与凭证隔离；CLI 与离线使用并不需要它们。
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros?variant=verified)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.3.3-informational.svg)](package.json)

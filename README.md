@@ -8,7 +8,7 @@ Poros (πόρος — Ancient Greek for a *passage*, *resource*, or *way forward
 
 Local searches need no database, web server, or LLM key. Cloudflare Workers power optional remote MCP and credential isolation; they are not required for CLI or offline use.
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros?variant=verified)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.3.3-informational.svg)](package.json)
