@@ -61,7 +61,7 @@ Upstream Search Providers
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/health` | Public | Liveness probe (`{ status: "ok", service: "poros-mcp", version: "0.3.2" }`). |
+| `GET` | `/health` | Public | Liveness probe (`{ status: "ok", service: "poros-mcp", version: "0.3.4", contractVersion?, appVersion?, gitSha?, buildId?, workerVersionId? }`). |
 | `POST` | `/mcp` | Bearer | Stateless Streamable HTTP MCP endpoint serving `2026-07-28` and `2025`-era clients. |
 | `GET` / `DELETE` | `/mcp` | Bearer | Returns `405 Method Not Allowed` (`Allow: POST`). |
 
@@ -121,6 +121,8 @@ const result = await client.callTool({
 > Never commit real production URLs, account IDs, Secrets Store IDs, or Bearer tokens into `wrangler.jsonc` or `wrangler.example.jsonc`. If you manage environment-specific values (custom routes, real `MCP_GATEWAY_URL`, or custom `MCP_ALLOWED_ORIGINS`), maintain them in an untracked local config override (e.g. `wrangler.production.local.jsonc` passed via `--config`) or reconcile Cloudflare dashboard overrides before running `wrangler deploy`, because Wrangler overwrites dashboard-only variables and compatibility flags on deploy.
 
 ### Deployment Order
+
+Deploy both Workers from the **same git revision**. Deployment is ordered but not atomic; a partial failure requires operator recovery (finish the pair or roll both back).
 
 1. **Deploy `apps/gateway` first** (`poros-gateway-production`) so the target service exists for the Service Binding and external HTTP clients (CLI, Cursor Cloud) stay online:
    ```sh
@@ -193,6 +195,9 @@ pnpm smoke:mcp-production
 
 | `failureKind` | Meaning & Remediation |
 | --- | --- |
+| `protocol_incompatible` | MCP Worker minimum Gateway contract is newer than the deployed Gateway. Deploy matching Worker revisions from the same SHA, or roll back to a compatible pair. |
+| `quota_exhausted` | Gateway daily quota exceeded (distinct from burst rate limiting). |
+| `authorization_rejected` | Authenticated principal is not authorized for the requested operation. |
 | `service_binding_missing` | `MCP_GATEWAY_TRANSPORT="service-binding"` is set but `env.GATEWAY` is not bound. Verify `env.production.services` in `wrangler.jsonc` and redeploy with `--env production`. |
 | `service_binding_invalid` | `env.GATEWAY` binding does not expose `.fetch()`. Check Worker binding configuration. |
 | `cloudflare_infra_error` | Non-Gateway Cloudflare infrastructure error (`520`–`530` or Cloudflare edge error response without Poros `X-Request-Id`). Verify `global_fetch_strictly_public` in HTTP mode or switch to Service Binding. |

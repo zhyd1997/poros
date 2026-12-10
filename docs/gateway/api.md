@@ -6,7 +6,7 @@ All request, response, and error contracts are defined once in `@workspace/gatew
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/health` | Public | Minimal service liveness (`{ status: "ok", apiVersion: "v1" }`). |
+| `GET` | `/health` | Public | Minimal service liveness plus additive safe identity fields (`apiVersion`, optional `appVersion` / `contractVersion` / `gitSha` / `buildId` / `workerVersionId`). |
 | `GET` | `/v1/openapi.json` | Public | Machine-readable OpenAPI 3.1.0 specification generated from shared schemas. |
 | `GET` | `/v1/capabilities` | Bearer | Caller-scoped provider list, operations, quota units, and public execution limits. |
 | `POST` | `/v1/providers/:providerId/execute` | Bearer | Execute one validated, authorized provider operation (`search` or opt-in `expand`). |
@@ -26,9 +26,14 @@ Returns minimal liveness metadata with zero secrets, configuration, stack traces
 ```json
 {
   "status": "ok",
-  "apiVersion": "v1"
+  "apiVersion": "v1",
+  "service": "poros-gateway",
+  "appVersion": "0.3.4",
+  "contractVersion": "1.1.0"
 }
 ```
+
+Optional identity fields are omitted when unavailable (for example local runs without Cloudflare `version_metadata`). They never include account IDs, Secrets Store IDs, credentials, or authorization policies. `contractVersion` is independent of `apiVersion` (`v1`) and of the application release version.
 
 ## `GET /v1/capabilities`
 
@@ -55,9 +60,14 @@ Returns only providers and operations authorized for the authenticated principal
     "maxResponseBodyBytes": 2097152,
     "maxPageSize": 50,
     "maxTimeoutMs": 10000
-  }
+  },
+  "contractVersion": "1.1.0",
+  "appVersion": "0.3.4",
+  "service": "poros-gateway"
 }
 ```
+
+Older Gateways may omit `contractVersion`; clients treat a missing value as baseline `1.0.0` for rolling-upgrade compatibility.
 
 ## `POST /v1/providers/:providerId/execute`
 
@@ -149,6 +159,7 @@ When an opportunity carries internal cleaned description text beyond the 2,000-c
 | `INVALID_REQUEST` | `400` / `413` / `404` | Pre-dispatch schema validation failure, forbidden/nested option key, invalid cursor/unit, non-JSON `Content-Type`, query-param token, or body > 64 KiB. |
 | `AUTHENTICATION_FAILED` | `401` | Missing, oversized, malformed, unknown, disabled, expired, or revoked Bearer token. |
 | `AUTHORIZATION_FAILED` | `403` | Authenticated principal is not allowed to call the requested provider or operation. |
+| `PROTOCOL_INCOMPATIBLE` | `409` | Client/Gateway wire-contract versions are incompatible (non-retryable; upgrade or roll back to a compatible pair). |
 | `UNSUPPORTED_OPERATION` | `400` | Unknown provider or operation unsupported by the selected provider. |
 | `REQUEST_CANCELLED` | `408` | Request was cancelled by the caller. |
 | `RATE_LIMIT_EXCEEDED` | `429` | Location-local edge burst limit exceeded (`RL_PREAUTH`, `RL_UNAUTHENTICATED`, `RL_PRINCIPAL_STANDARD`, `RL_PRINCIPAL_RESTRICTED`, or `RL_PRINCIPAL_EXPENSIVE`; `Retry-After` included). |

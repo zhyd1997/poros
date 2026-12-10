@@ -23,6 +23,7 @@ export interface GatewayRuntimeDeps {
 
 export interface GatewayVariables {
   requestId: string;
+  correlationId?: string;
   startedAtMs: number;
   runtimeConfig: GatewayRuntimeConfig;
   principal?: AuthenticatedPrincipal;
@@ -34,6 +35,15 @@ export interface GatewayAppEnv {
     GATEWAY_PRINCIPALS_JSON?: string;
     GATEWAY_LLM_POLICY_JSON?: string;
     GATEWAY_PROVIDER_TIMEOUTS_JSON?: string;
+    POROS_VERSION?: string;
+    POROS_GIT_SHA?: string;
+    POROS_BUILD_ID?: string;
+    POROS_SERVICE?: string;
+    CF_VERSION_METADATA?: {
+      id: string;
+      tag?: string;
+      timestamp?: string;
+    };
   };
   Variables: GatewayVariables;
 }

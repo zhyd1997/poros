@@ -5,7 +5,11 @@ import {
   type RequestLifecycle,
 } from "@workspace/agent-runtime";
 import { GatewayClient, GatewayClientError } from "@workspace/gateway-client";
-import { GATEWAY_LIMITS } from "@workspace/gateway-contracts";
+import {
+  GATEWAY_CONTRACT_MIN_REQUIRED,
+  GATEWAY_LIMITS,
+  isGatewayContractCompatible,
+} from "@workspace/gateway-contracts";
 import {
   GatewayTransportResolutionError,
   resolveGatewayTransport,
@@ -29,12 +33,15 @@ export type McpAuthResult =
     }
   | {
       readonly ok: false;
-      readonly status: 401 | 408 | 429 | 503 | 504;
+      readonly status: 401 | 403 | 408 | 409 | 429 | 503 | 504;
       readonly code:
         | "AUTHENTICATION_FAILED"
+        | "AUTHORIZATION_FAILED"
+        | "PROTOCOL_INCOMPATIBLE"
         | "REQUEST_CANCELLED"
         | "REQUEST_TIMEOUT"
         | "RATE_LIMIT_EXCEEDED"
+        | "QUOTA_EXCEEDED"
         | "GATEWAY_UNAVAILABLE";
       readonly message: string;
       readonly retryAfterMs?: number;
@@ -48,6 +55,7 @@ export type McpAuthResult =
 export interface McpAuthTransportContext {
   readonly env?: McpWorkerBindings;
   readonly resolveTransport?: () => ResolvedGatewayTransport;
+  readonly correlationId?: string;
 }
 
 /**
@@ -173,6 +181,7 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
           : GATEWAY_LIMITS.maxTimeoutMs;
 
       let observedGatewayRequestId: string | undefined;
+      const correlationId = transportContext?.correlationId;
       const client = new GatewayClient(
         {
           baseUrl: transport.baseUrl,
@@ -188,6 +197,7 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
               observedGatewayRequestId = meta.requestId;
             }
           },
+          ...(correlationId ? { correlationId } : {}),
           ...(deps.now ? { now: () => deps.now!().getTime() } : {}),
         },
       );
@@ -198,6 +208,25 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
           client.capabilities(signal),
           signal,
         );
+        const compatibility = isGatewayContractCompatible({
+          clientMinContractVersion: GATEWAY_CONTRACT_MIN_REQUIRED,
+          serverContractVersion: capabilities.contractVersion,
+        });
+        if (!compatibility.compatible) {
+          return {
+            ok: false,
+            status: 409,
+            code: "PROTOCOL_INCOMPATIBLE",
+            message:
+              compatibility.reason ??
+              "Poros MCP Worker is incompatible with the Gateway contract version.",
+            reasonEvent: "mcp.auth.protocol_incompatible",
+            failureKind: "protocol_incompatible",
+            ...(observedGatewayRequestId !== undefined
+              ? { gatewayRequestId: observedGatewayRequestId }
+              : {}),
+          };
+        }
         return {
           ok: true,
           caller: {
@@ -275,8 +304,53 @@ export function createGatewayBearerAuthenticator(): McpRequestAuthenticator {
             };
           }
           if (
-            (error.code === "RATE_LIMIT_EXCEEDED" ||
-              error.code === "QUOTA_EXCEEDED") &&
+            error.code === "AUTHORIZATION_FAILED" &&
+            error.failureKind !== "cloudflare_infra_error"
+          ) {
+            return {
+              ok: false,
+              status: 403,
+              code: "AUTHORIZATION_FAILED",
+              message:
+                "Gateway principal is not authorized for this operation.",
+              reasonEvent: "mcp.auth.forbidden",
+              failureKind: "authorization_rejected",
+              ...diag,
+            };
+          }
+          if (
+            error.code === "PROTOCOL_INCOMPATIBLE" &&
+            error.failureKind !== "cloudflare_infra_error"
+          ) {
+            return {
+              ok: false,
+              status: 409,
+              code: "PROTOCOL_INCOMPATIBLE",
+              message:
+                error.message ||
+                "Poros MCP Worker is incompatible with the Gateway contract version.",
+              reasonEvent: "mcp.auth.protocol_incompatible",
+              failureKind: "protocol_incompatible",
+              ...diag,
+            };
+          }
+          if (
+            error.code === "QUOTA_EXCEEDED" &&
+            error.failureKind !== "cloudflare_infra_error"
+          ) {
+            return {
+              ok: false,
+              status: 429,
+              code: "QUOTA_EXCEEDED",
+              message: "Gateway daily quota exceeded.",
+              retryAfterMs: error.retryAfterMs,
+              reasonEvent: "mcp.auth.gateway_quota_exceeded",
+              failureKind: "quota_exhausted",
+              ...diag,
+            };
+          }
+          if (
+            error.code === "RATE_LIMIT_EXCEEDED" &&
             error.failureKind !== "cloudflare_infra_error"
           ) {
             return {

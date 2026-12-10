@@ -1,4 +1,7 @@
-import { GATEWAY_LIMITS } from "@workspace/gateway-contracts";
+import {
+  GATEWAY_LIMITS,
+  sanitizeCorrelationId,
+} from "@workspace/gateway-contracts";
 import { createMiddleware } from "hono/factory";
 import { loadGatewayRuntimeConfig } from "../config.js";
 import { jsonGatewayError } from "../http-error.js";
@@ -18,10 +21,20 @@ const FORBIDDEN_QUERY_CREDENTIAL_PARAMS = new Set([
 export function createRequestContextMiddleware(deps: GatewayRuntimeDeps) {
   return createMiddleware<GatewayAppEnv>(async (c, next) => {
     const requestId = crypto.randomUUID();
+    const correlationId =
+      sanitizeCorrelationId(c.req.header("x-correlation-id")) ??
+      sanitizeCorrelationId(c.req.header("x-request-id"));
     const now = deps.now?.() ?? new Date();
     c.set("requestId", requestId);
+    if (correlationId) {
+      c.set("correlationId", correlationId);
+    }
     c.set("startedAtMs", now.getTime());
+    // Always advertise the Gateway-minted request id; echo correlation separately.
     c.header("X-Request-Id", requestId);
+    if (correlationId) {
+      c.header("X-Correlation-Id", correlationId);
+    }
     c.header("Cache-Control", "no-store");
     c.header("X-Content-Type-Options", "nosniff");
     c.header("X-Frame-Options", "DENY");

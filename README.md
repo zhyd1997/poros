@@ -11,7 +11,7 @@ Local searches need no database, web server, or LLM key. Cloudflare Workers powe
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros?variant=verified)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.3-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.3.4-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -54,7 +54,7 @@ Poros complements agent reasoning — it does not replace it. Agents keep host m
 - **Search scope orchestration** — combined or per-scope web discovery plans (`exa`, `firecrawl`)
 - **Failure isolation** — one timed-out or unauthorized provider yields partial results, not a total blackout
 - **Timeouts, retries, cancellation** — deadline-aware retries; distinct timeout vs cancellation stop reasons
-- **MCP projections & byte budgets** — `compact` / `standard` / `full` plus recommended 8–64 KiB budgets (`v0.3.3`)
+- **MCP projections & byte budgets** — `compact` / `standard` / `full` plus recommended 8–64 KiB budgets (`v0.3.3+`)
 - **Credential isolation** — Gateway mode keeps upstream API keys out of agent environments
 - **Optional LLM expansion** — deterministic mock expander or OpenAI-compatible HTTPS expansion
 - **Portable Agent Skill** — vendor-neutral workflow at [`skills/poros/SKILL.md`](skills/poros/SKILL.md)
@@ -243,7 +243,7 @@ Poros supports two transports:
 | `poros_validate_request` | Validate a search request before spending credits |
 | `poros_get_capabilities` | Inspect filters, bounds, projections, and auth requirements |
 
-### Response projections (`v0.3.3`)
+### Response projections (`v0.3.3+`)
 
 | Projection | Use when |
 | --- | --- |
@@ -332,7 +332,7 @@ Poros is MIT-licensed and self-hostable end to end:
 5. **Scoped tokens** — `pnpm --filter @workspace/gateway token:generate`
 6. **Production smoke** — `pnpm smoke:mcp-production` (zero paid upstream calls by default)
 
-Operations guides: [`docs/gateway/operations.md`](docs/gateway/operations.md), [`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md), [`docs/gateway/api.md`](docs/gateway/api.md).
+Operations guides: [`docs/gateway/operations.md`](docs/gateway/operations.md), [`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md), [`docs/gateway/api.md`](docs/gateway/api.md). Offline benchmarks: [`docs/benchmarks.md`](docs/benchmarks.md) (`pnpm bench:offline`).
 
 This repository does **not** advertise a managed commercial Poros hosting product. Deploy your own Workers (or run locally) with your own upstream provider accounts.
 
@@ -369,13 +369,13 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 
 ## Roadmap
 
-**Current status (`v0.3.3`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, Agent Skill, response projections/byte budgets, temporal verification improvements, and Hono v5 Workers apps.
+**Current status (`v0.3.4`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, Agent Skill, response projections/byte budgets, temporal verification, deployment identity/contract compatibility, correlation diagnostics, and offline benchmarks. Automated production deploy CI remains deferred/operator-controlled.
 
 **Completed milestones** (see [`docs/roadmap.md`](docs/roadmap.md)):
 
 - Phase 1.x — Core engine, providers, CLI
 - Phase 2.x — Trusted Provider Gateway, security hardening
-- Phase 3.x — Agent runtime, MCP transports, production reliability, agent-friendly responses
+- Phase 3.x — Agent runtime, MCP transports, production reliability, agent-friendly responses, engineering hardening (`v0.3.4`)
 
 **Planned / deferred** (no dates or commitments):
 

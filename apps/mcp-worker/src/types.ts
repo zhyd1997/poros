@@ -26,6 +26,15 @@ export interface McpWorkerBindings {
   MCP_MAX_REQUEST_BODY_BYTES?: string;
   MCP_MAX_RESPONSE_BODY_BYTES?: string;
   MCP_REQUEST_DEADLINE_MS?: string;
+  POROS_VERSION?: string;
+  POROS_GIT_SHA?: string;
+  POROS_BUILD_ID?: string;
+  POROS_SERVICE?: string;
+  CF_VERSION_METADATA?: {
+    id: string;
+    tag?: string;
+    timestamp?: string;
+  };
   GATEWAY?: GatewayServiceBinding;
   RL_MCP_PREAUTH?: RateLimiterBinding;
   RL_MCP_UNAUTHENTICATED?: RateLimiterBinding;

@@ -345,11 +345,17 @@ describe("apps/mcp-worker Streamable HTTP MCP server", () => {
       bindings,
     );
     expect(health.status).toBe(200);
-    expect(await health.json()).toEqual({
+    const healthBody = (await health.json()) as Record<string, unknown>;
+    expect(healthBody).toMatchObject({
       status: "ok",
       service: "poros-mcp",
-      version: "0.3.3",
+      version: "0.3.4",
+      appVersion: "0.3.4",
+      contractVersion: "1.1.0",
     });
+    if (healthBody.workerVersionId !== undefined) {
+      expect(typeof healthBody.workerVersionId).toBe("string");
+    }
 
     for (const mode of ["legacy", "auto"] as const) {
       const { client, transport } = createWorkerClient({

@@ -137,7 +137,7 @@ When `apps/mcp-worker` connects to `apps/gateway` via Cloudflare Service Binding
 - **Public HTTP remains active**: `apps/gateway` continues serving external HTTPS callers (CLI, Cursor Cloud Agents, and HTTP-mode MCP Workers) unchanged.
 - **No auth bypass**: `apps/mcp-worker` still forwards `Authorization: Bearer <token>` on every `/v1/capabilities` and `/v1/providers/:id/execute` call; `apps/gateway` enforces SHA-256 verification, principal authorization, provider/operation policies, Secrets Store isolation, and SQLite DO daily quotas identically.
 - **IP-based buckets under Service Binding**: Internal Service Binding subrequests do not carry end-user `cf-connecting-ip`, and `apps/gateway` intentionally ignores spoofable forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`). Consequently, `RL_PREAUTH` (`300/60s` per PoP) and `RL_UNAUTHENTICATED` (`30/60s` per PoP) count Service Binding calls in the shared `unknown-caller` bucket per PoP, while per-end-user IP protection runs on `apps/mcp-worker` (`RL_MCP_PREAUTH`, `RL_MCP_UNAUTHENTICATED`) and per-principal limits (`RL_PRINCIPAL_*`) remain keyed by verified `principalId`.
-- **Post-deploy smoke verification**: After deploying both Workers, run `pnpm smoke:mcp-production` (zero paid upstream calls by default; see [`docs/agents/remote-mcp.md`](../agents/remote-mcp.md)).
+- **Post-deploy smoke & identity verification**: After deploying both Workers from the same git revision, confirm Gateway and MCP `/health` identity fields (`appVersion`, `contractVersion`, optional `gitSha` / `buildId` / `workerVersionId`) and run `pnpm smoke:mcp-production` (zero paid upstream calls by default; see [`docs/agents/remote-mcp.md`](../agents/remote-mcp.md)). Automated GitHub Actions production deploy remains deferred.
 
 ## 6. Configure Poros CLI for the Deployed Gateway
 
@@ -160,14 +160,32 @@ poros search "Frontend Engineer" --providers exa,jobspipe --format json
 
 ## 8. Roll Back a Failed Deployment
 
-List recent Worker deployments and roll back to a known-good version:
+Rollback is **not atomic across the two Workers**. Capture previous deployment identifiers before changing production:
 
 ```sh
 pnpm --filter @workspace/gateway exec wrangler deployments list --env production
-pnpm --filter @workspace/gateway exec wrangler rollback --env production
+pnpm --filter @workspace/mcp-worker exec wrangler deployments list --env production
 ```
 
-> Note: Rolling back Worker code does not roll back Durable Object SQLite quota rows or Secrets Store values.
+When reverting a coordinated release pair, restore a **compatible** combination (prefer the prior same-commit pair):
+
+1. Roll back the MCP Worker first so agents stop calling a partially upgraded path:
+   ```sh
+   pnpm --filter @workspace/mcp-worker exec wrangler rollback --env production
+   ```
+2. Roll back the Gateway to the matching prior deployment:
+   ```sh
+   pnpm --filter @workspace/gateway exec wrangler rollback --env production
+   ```
+3. Re-run zero-credit smoke: `pnpm smoke:mcp-production`.
+4. Confirm `/health` identity fields and Gateway `contractVersion` compatibility.
+
+**Unsafe / ambiguous states:**
+- Durable Object SQLite quota rows and Secrets Store values are **not** rolled back with Worker code.
+- Do not introduce irreversible DO migrations in routine releases; if a migration already ran, code rollback may be unsafe — recover manually with operator review.
+- Partial deploy (Gateway upgraded, MCP not) should either finish MCP deploy from the same SHA or roll both Workers back to the previous compatible pair.
+
+> Never claim multi-Worker rollback is atomic.
 
 ## 9. Cloudflare Resources & Potential Cost Implications
 

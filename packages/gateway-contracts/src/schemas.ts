@@ -5,6 +5,10 @@ import {
   upstreamFilterKeySchema,
 } from "@workspace/core";
 import { z } from "zod";
+import {
+  GATEWAY_CONTRACT_VERSION,
+  gatewayContractVersionSchema,
+} from "./compatibility.js";
 
 export const GATEWAY_API_VERSION = "v1" as const;
 
@@ -66,11 +70,51 @@ export type GatewayProviderCategory = z.infer<
   typeof gatewayProviderCategorySchema
 >;
 
+/**
+ * Safe, bounded deployment identity fields shared by health/capabilities.
+ * Never include account IDs, Secrets Store IDs, credentials, or policies.
+ */
+export const serviceIdentityFieldsSchema = z.strictObject({
+  service: z.string().trim().min(1).max(64).optional(),
+  appVersion: z.string().trim().min(1).max(32).optional(),
+  contractVersion: gatewayContractVersionSchema.optional(),
+  gitSha: z
+    .string()
+    .trim()
+    .regex(/^[0-9a-f]{7,64}$/i)
+    .optional(),
+  buildId: z.string().trim().min(1).max(128).optional(),
+  workerVersionId: z.string().trim().min(1).max(128).optional(),
+});
+export type ServiceIdentityFields = z.infer<typeof serviceIdentityFieldsSchema>;
+
 export const healthResponseSchema = z.strictObject({
   status: z.literal("ok"),
   apiVersion: z.literal(GATEWAY_API_VERSION),
+  service: serviceIdentityFieldsSchema.shape.service,
+  appVersion: serviceIdentityFieldsSchema.shape.appVersion,
+  contractVersion: serviceIdentityFieldsSchema.shape.contractVersion,
+  gitSha: serviceIdentityFieldsSchema.shape.gitSha,
+  buildId: serviceIdentityFieldsSchema.shape.buildId,
+  workerVersionId: serviceIdentityFieldsSchema.shape.workerVersionId,
 });
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
+/**
+ * MCP Worker public health payload. Keeps legacy `version` for backward
+ * compatibility while exposing the shared identity fields.
+ */
+export const mcpHealthResponseSchema = z.strictObject({
+  status: z.literal("ok"),
+  service: z.string().trim().min(1).max(64),
+  version: z.string().trim().min(1).max(32),
+  appVersion: serviceIdentityFieldsSchema.shape.appVersion,
+  contractVersion: serviceIdentityFieldsSchema.shape.contractVersion,
+  gitSha: serviceIdentityFieldsSchema.shape.gitSha,
+  buildId: serviceIdentityFieldsSchema.shape.buildId,
+  workerVersionId: serviceIdentityFieldsSchema.shape.workerVersionId,
+});
+export type McpHealthResponse = z.infer<typeof mcpHealthResponseSchema>;
 
 export const providerCapabilitiesSummarySchema = z.strictObject({
   pagination: z.boolean(),
@@ -114,8 +158,16 @@ export const capabilitiesResponseSchema = z.strictObject({
       )
       .optional(),
   }),
+  contractVersion: serviceIdentityFieldsSchema.shape.contractVersion,
+  appVersion: serviceIdentityFieldsSchema.shape.appVersion,
+  gitSha: serviceIdentityFieldsSchema.shape.gitSha,
+  buildId: serviceIdentityFieldsSchema.shape.buildId,
+  service: serviceIdentityFieldsSchema.shape.service,
 });
 export type CapabilitiesResponse = z.infer<typeof capabilitiesResponseSchema>;
+
+/** Default contract version advertised by current Gateway builds. */
+export const CURRENT_GATEWAY_CONTRACT_VERSION = GATEWAY_CONTRACT_VERSION;
 
 const searchQueryPayloadSchema = z.strictObject({
   text: z.string().trim().min(1).max(512),

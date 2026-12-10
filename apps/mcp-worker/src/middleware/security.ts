@@ -87,6 +87,7 @@ export function jsonMcpError(
       | 404
       | 405
       | 408
+      | 409
       | 413
       | 415
       | 429

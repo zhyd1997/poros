@@ -1,6 +1,6 @@
 {
   "name": "@workspace/agent-runtime",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
   "exports": {
@@ -13,7 +13,8 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src test --max-warnings 0",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "bench:offline": "node scripts/offline-bench.mjs"
   },
   "dependencies": {
     "@workspace/core": "workspace:*",

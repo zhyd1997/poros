@@ -19,6 +19,8 @@ import {
   type GatewayClientDependencies,
 } from "@workspace/gateway-client";
 import {
+  GATEWAY_CONTRACT_MIN_REQUIRED,
+  isGatewayContractCompatible,
   redactSecretText,
   type CapabilitiesResponse,
 } from "@workspace/gateway-contracts";
@@ -156,6 +158,14 @@ function mapGatewayClientError(
         message: "Gateway principal is not authorized for this operation.",
         status: 403,
       });
+    case "PROTOCOL_INCOMPATIBLE":
+      return new AgentRuntimeError({
+        code: "PROTOCOL_INCOMPATIBLE",
+        message:
+          message ||
+          "Poros client is incompatible with the Gateway contract version.",
+        status: 409,
+      });
     case "RATE_LIMIT_EXCEEDED":
       return new AgentRuntimeError({
         code: "RATE_LIMIT_EXCEEDED",
@@ -178,23 +188,58 @@ function mapGatewayClientError(
         message: "Request was cancelled.",
         status: 408,
       });
-    case "PROVIDER_TIMEOUT":
+    case "PROVIDER_TIMEOUT": {
+      const details: Record<string, unknown> = {};
+      if (error.timeoutStage !== undefined) {
+        details.timeoutStage = error.timeoutStage;
+      }
+      if (error.failureKind !== undefined) {
+        details.failureKind = error.failureKind;
+      }
+      return new AgentRuntimeError({
+        code: "REQUEST_TIMEOUT",
+        message: message || "Gateway provider request timed out.",
+        retryable: error.retryable,
+        status: 504,
+        ...(Object.keys(details).length > 0 ? { details } : {}),
+      });
+    }
     case "PROVIDER_UNAVAILABLE":
     case "UPSTREAM_UNAVAILABLE":
-    case "UPSTREAM_INVALID_RESPONSE":
       return new AgentRuntimeError({
         code: "GATEWAY_UNAVAILABLE",
         message: message || "Poros Gateway is unavailable.",
         retryable: error.retryable,
         status: error.status,
+        ...(error.failureKind !== undefined
+          ? { details: { failureKind: error.failureKind } }
+          : {}),
       });
-    default:
+    case "UPSTREAM_INVALID_RESPONSE":
+      return new AgentRuntimeError({
+        code: "EXECUTION_FAILED",
+        message: message || "Upstream provider returned an invalid response.",
+        retryable: false,
+        status: 502,
+        ...(error.failureKind !== undefined
+          ? { details: { failureKind: error.failureKind } }
+          : {}),
+      });
+    default: {
+      const details: Record<string, unknown> = {
+        gatewayErrorCode: error.code,
+      };
+      if (error.failureKind !== undefined) {
+        details.failureKind = error.failureKind;
+      }
       return new AgentRuntimeError({
         code: "EXECUTION_FAILED",
         message: message || "Gateway execution failed.",
         retryable: error.retryable,
         status: error.status,
+        details,
       });
+    }
   }
 }
 
@@ -1484,6 +1529,14 @@ export class AgentRuntime {
     let effectiveProviderPageSize = boundedPolicy.providerPageSize;
     let effectiveTimeoutMs = boundedPolicy.timeoutMs;
     let validatedGatewayCaps: CapabilitiesResponse | undefined;
+    let gatewayCompatibility:
+      | {
+          compatible: boolean;
+          clientMinContractVersion: string;
+          serverContractVersion: string;
+          reason?: string;
+        }
+      | undefined;
 
     if (this.executionMode !== "gateway") {
       gatewaySkippedReason = `Running in ${this.executionMode} mode; Gateway capability validation does not apply.`;
@@ -1534,6 +1587,26 @@ export class AgentRuntime {
         }
         gatewayValidated = true;
         validatedGatewayCaps = capabilities;
+        const compatibility = isGatewayContractCompatible({
+          clientMinContractVersion: GATEWAY_CONTRACT_MIN_REQUIRED,
+          serverContractVersion: capabilities.contractVersion,
+        });
+        gatewayCompatibility = {
+          compatible: compatibility.compatible,
+          clientMinContractVersion: compatibility.clientMinContractVersion,
+          serverContractVersion: compatibility.serverContractVersion,
+          ...(compatibility.reason ? { reason: compatibility.reason } : {}),
+        };
+        if (!compatibility.compatible) {
+          issues.push({
+            severity: "error",
+            scope: "gateway",
+            code: "protocol-incompatible",
+            message:
+              compatibility.reason ??
+              "Poros client is incompatible with the Gateway contract version.",
+          });
+        }
         const capMap = new Map(capabilities.providers.map((p) => [p.id, p]));
 
         for (const providerId of uniqueProviders) {
@@ -1788,6 +1861,7 @@ export class AgentRuntime {
           ? { projection: input.response.projection }
           : {}),
       },
+      ...(gatewayCompatibility ? { gatewayCompatibility } : {}),
     });
   }
 

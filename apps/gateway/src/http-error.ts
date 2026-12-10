@@ -79,6 +79,9 @@ export function jsonGatewayError(
     {
       event: options.event ?? "gateway.error",
       requestId,
+      ...(c.get("correlationId")
+        ? { correlationId: c.get("correlationId") }
+        : {}),
       principalId: c.get("principal")?.id,
       provider: options.provider,
       operation: options.operation,

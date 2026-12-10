@@ -11,7 +11,7 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros?variant=verified)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.3-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.3.4-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -54,7 +54,7 @@ Poros 补强 Agent 的推理能力，而不是取代它。宿主内存、偏好�
 - **搜索范围编排** — `exa` / `firecrawl` 支持合并或按 scope 执行
 - **故障隔离** — 单个超时或未授权 Provider 只产生部分结果，不会整体失败
 - **超时、重试与取消** — 截止时间感知重试；区分超时与取消停止原因
-- **MCP 投影与字节预算** — `compact` / `standard` / `full`，以及建议的 8–64 KiB 预算（`v0.3.3`）
+- **MCP 投影与字节预算** — `compact` / `standard` / `full`，以及建议的 8–64 KiB 预算（`v0.3.3+`）
 - **凭证隔离** — Gateway 模式避免上游 API Key 进入 Agent 环境
 - **可选 LLM 扩展** — 确定性 mock 扩展器或 OpenAI 兼容 HTTPS 扩展
 - **可移植 Agent Skill** — 平台无关工作流见 [`skills/poros/SKILL.md`](skills/poros/SKILL.md)
@@ -243,7 +243,7 @@ Poros 支持两种传输：
 | `poros_validate_request` | 在消耗额度前校验搜索请求 |
 | `poros_get_capabilities` | 查看过滤能力、执行边界、投影与认证要求 |
 
-### 响应投影（`v0.3.3`）
+### 响应投影（`v0.3.3+`）
 
 | 投影 | 适用场景 |
 | --- | --- |
@@ -332,7 +332,7 @@ Poros 采用 MIT 许可，可端到端自托管：
 5. **作用域 Token** — `pnpm --filter @workspace/gateway token:generate`
 6. **生产冒烟** — `pnpm smoke:mcp-production`（默认零付费上游请求）
 
-运维指南：[`docs/gateway/operations.md`](docs/gateway/operations.md)、[`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md)、[`docs/gateway/api.md`](docs/gateway/api.md)。
+运维指南：[`docs/gateway/operations.md`](docs/gateway/operations.md)、[`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md)、[`docs/gateway/api.md`](docs/gateway/api.md)。离线基准测试：[`docs/benchmarks.md`](docs/benchmarks.md)（`pnpm bench:offline`）。
 
 本仓库**不**宣传已上线的托管商业 Poros 服务。请使用自有 Workers（或本地运行）与自有上游 Provider 账户进行部署。
 
@@ -369,13 +369,13 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 
 ## 路线图
 
-**当前状态（`v0.3.3`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、Agent Skill、响应投影/字节预算、时间核验增强，以及基于 Hono v5 的 Workers 应用。
+**当前状态（`v0.3.4`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、Agent Skill、响应投影/字节预算、时间核验、部署身份/合同兼容性、关联诊断与离线基准测试。自动化生产部署 CI 仍由运营方控制，尚未默认启用。
 
 **已完成里程碑**（见 [`docs/roadmap.md`](docs/roadmap.md)）：
 
 - Phase 1.x — Core 引擎、Providers、CLI
 - Phase 2.x — Trusted Provider Gateway 与安全加固
-- Phase 3.x — Agent Runtime、MCP 传输、生产可靠性、面向 Agent 的响应
+- Phase 3.x — Agent Runtime、MCP 传输、生产可靠性、面向 Agent 的响应、工程加固（`v0.3.4`）
 
 **计划 / 延后**（无发布日期或承诺）：
 

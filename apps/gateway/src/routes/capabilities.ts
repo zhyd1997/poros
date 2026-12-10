@@ -7,6 +7,7 @@ import {
 } from "@workspace/gateway-contracts";
 import { Hono } from "hono";
 import { jsonGatewayError } from "../http-error.js";
+import { resolveGatewayIdentity } from "../identity.js";
 import { enforcePrincipalTierRateLimit } from "../middleware/rate-limit.js";
 import { emitGatewayLog } from "../observability/logger.js";
 import {
@@ -63,6 +64,7 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
       }
     }
 
+    const identity = resolveGatewayIdentity(c.env);
     const payload: CapabilitiesResponse = {
       apiVersion: GATEWAY_API_VERSION,
       principalId: principal.id,
@@ -76,6 +78,13 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
           ? { providerMaxTimeoutMs }
           : {}),
       },
+      ...(identity.contractVersion
+        ? { contractVersion: identity.contractVersion }
+        : {}),
+      ...(identity.appVersion ? { appVersion: identity.appVersion } : {}),
+      ...(identity.gitSha ? { gitSha: identity.gitSha } : {}),
+      ...(identity.buildId ? { buildId: identity.buildId } : {}),
+      ...(identity.service ? { service: identity.service } : {}),
     };
 
     const validated = capabilitiesResponseSchema.safeParse(payload);
@@ -96,6 +105,9 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
       {
         event: "gateway.capabilities",
         requestId: c.get("requestId"),
+        ...(c.get("correlationId")
+          ? { correlationId: c.get("correlationId") }
+          : {}),
         principalId: principal.id,
         status: 200,
         durationMs: Math.max(0, nowMs - c.get("startedAtMs")),

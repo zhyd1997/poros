@@ -7,6 +7,7 @@ export const GATEWAY_ERROR_CODES = [
   "AUTHENTICATION_FAILED",
   "AUTHORIZATION_FAILED",
   "UNSUPPORTED_OPERATION",
+  "PROTOCOL_INCOMPATIBLE",
   "RATE_LIMIT_EXCEEDED",
   "QUOTA_EXCEEDED",
   "PROVIDER_UNAVAILABLE",
@@ -76,6 +77,8 @@ export function gatewayErrorHttpStatus(code: GatewayErrorCode): number {
       return 401;
     case "AUTHORIZATION_FAILED":
       return 403;
+    case "PROTOCOL_INCOMPATIBLE":
+      return 409;
     case "REQUEST_CANCELLED":
       return 408;
     case "RATE_LIMIT_EXCEEDED":
@@ -109,6 +112,7 @@ export function mapGatewayErrorToSearchError(
     case "INVALID_REQUEST":
     case "UNSUPPORTED_OPERATION":
     case "UPSTREAM_INVALID_REQUEST":
+    case "PROTOCOL_INCOMPATIBLE":
       code = "invalid-request";
       retryable = false;
       break;

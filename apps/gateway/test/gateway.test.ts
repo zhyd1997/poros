@@ -90,7 +90,17 @@ describe("Poros Trusted Provider Gateway Worker", () => {
     expect(health.status).toBe(200);
     expect(health.headers.get("x-request-id")).toBeTruthy();
     expect(health.headers.get("cache-control")).toBe("no-store");
-    expect(await health.json()).toEqual({ status: "ok", apiVersion: "v1" });
+    const healthBody = (await health.json()) as Record<string, unknown>;
+    expect(healthBody).toMatchObject({
+      status: "ok",
+      apiVersion: "v1",
+      service: "poros-gateway",
+      appVersion: "0.3.4",
+      contractVersion: "1.1.0",
+    });
+    if (healthBody.workerVersionId !== undefined) {
+      expect(typeof healthBody.workerVersionId).toBe("string");
+    }
 
     const specRes = await app.fetch(
       new Request("https://gateway.test/v1/openapi.json"),

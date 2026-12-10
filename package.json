@@ -1,6 +1,6 @@
 {
   "name": "poros",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "keywords": [
     "cli",
@@ -25,7 +25,8 @@
     "typecheck": "turbo typecheck",
     "poros": "node apps/cli/bin/poros",
     "poros-mcp": "node apps/mcp/bin/poros-mcp",
-    "smoke:mcp-production": "pnpm --filter @workspace/mcp-worker smoke:production"
+    "smoke:mcp-production": "pnpm --filter @workspace/mcp-worker smoke:production",
+    "bench:offline": "pnpm --filter @workspace/agent-runtime bench:offline"
   },
   "devDependencies": {
     "@workspace/typescript-config": "workspace:*",
