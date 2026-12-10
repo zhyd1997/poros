@@ -53,14 +53,25 @@ const BLOCKED_HOSTNAME_SUFFIXES = [
 const IPV4_LITERAL = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const NUMERIC_OR_HEX_HOST = /^(?:0x[0-9a-f]+|\d+)$/i;
 
-const EXPLICIT_CLOSED_SIGNAL =
-  /(?:\b(?:this\s+(?:job|role|position|opening|posting|opportunity|listing)\s+(?:is\s+(?:now\s+)?(?:closed|filled|archived|cancelled|canceled|inactive)|has\s+(?:been\s+)?(?:closed|filled|cancelled|canceled|removed)|is\s+no\s+longer\s+(?:available|open|active|accepting\s+applications))|(?:position|role|job|opening|vacancy)\s+(?:is\s+|has\s+been\s+)?(?:closed|filled)|no\s+longer\s+accepting\s+(?:applications|candidates|submissions)|applications?\s+(?:are|is)\s+(?:now\s+)?closed)\b|该(?:职位|岗位|招聘)?已(?:关闭|招满|下线|停止招聘)|已停止招聘|停止接收简历|停止投递)/i;
+// Allow compound nouns like "job posting" / "role listing" without the short
+// alternative "job" consuming the first token and failing the following verb.
+const LISTING_NOUN =
+  "(?:job|role|position|opening|posting|opportunity|listing)(?:\\s+(?:posting|listing|opening|opportunity))?";
 
-const EXPLICIT_EXPIRED_SIGNAL =
-  /(?:\b(?:this\s+(?:job|role|position|opening|posting|opportunity|listing)\s+(?:has\s+)?expired|(?:position|role|job|opening|vacancy|posting)\s+(?:is\s+|has\s+)?expired)\b|该(?:职位|岗位|招聘)?已(?:过期|失效))/i;
+const EXPLICIT_CLOSED_SIGNAL = new RegExp(
+  `(?:\\b(?:this\\s+${LISTING_NOUN}\\s+(?:is\\s+(?:now\\s+)?(?:closed|filled|archived|cancelled|canceled|inactive)|has\\s+(?:been\\s+)?(?:closed|filled|cancelled|canceled|removed)|is\\s+no\\s+longer\\s+(?:available|open|active|accepting\\s+applications))|(?:position|role|job|opening|vacancy)\\s+(?:is\\s+|has\\s+been\\s+)?(?:closed|filled)|no\\s+longer\\s+accepting\\s+(?:applications|candidates|submissions)|applications?\\s+(?:are|is)\\s+(?:now\\s+)?closed)\\b|该(?:职位|岗位|招聘)?已(?:关闭|招满|下线|停止招聘)|已停止招聘|停止接收简历|停止投递)`,
+  "i",
+);
 
-const EXPLICIT_REMOVED_SIGNAL =
-  /(?:\b(?:this\s+(?:job|role|position|opening|posting|opportunity|listing)\s+(?:was|has\s+been)\s+(?:removed|deleted)|job\s+not\s+found|posting\s+not\s+found)\b|该(?:职位|岗位)?已(?:删除|下架))/i;
+const EXPLICIT_EXPIRED_SIGNAL = new RegExp(
+  `(?:\\b(?:this\\s+${LISTING_NOUN}\\s+(?:has\\s+)?expired|(?:position|role|job|opening|vacancy|posting)\\s+(?:is\\s+|has\\s+)?expired)\\b|该(?:职位|岗位|招聘)?已(?:过期|失效))`,
+  "i",
+);
+
+const EXPLICIT_REMOVED_SIGNAL = new RegExp(
+  `(?:\\b(?:this\\s+${LISTING_NOUN}\\s+(?:was|has\\s+been)\\s+(?:removed|deleted)|job\\s+not\\s+found|posting\\s+not\\s+found)\\b|该(?:职位|岗位)?已(?:删除|下架))`,
+  "i",
+);
 
 /**
  * Strict SSRF guard for optional public-page publication verification.

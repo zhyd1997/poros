@@ -7,6 +7,7 @@ import type {
 export interface GatewayLogRecord {
   readonly event: string;
   readonly requestId: string;
+  readonly correlationId?: string;
   readonly principalId?: string;
   readonly provider?: string;
   readonly operation?: GatewayOperation;
@@ -47,6 +48,9 @@ export function emitGatewayLog(
     status: record.status,
     durationMs: Math.max(0, Math.round(record.durationMs)),
   };
+  if (record.correlationId !== undefined) {
+    safePayload.correlationId = record.correlationId;
+  }
   if (record.principalId !== undefined) {
     safePayload.principalId = record.principalId;
   }

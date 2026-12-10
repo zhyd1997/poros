@@ -33,7 +33,10 @@ export type GatewayClientFailureKind =
   | "invalid_gateway_response"
   | "schema_validation_failed"
   | "auth_rejected"
+  | "authorization_rejected"
+  | "protocol_incompatible"
   | "rate_limited"
+  | "quota_exhausted"
   | "timeout"
   | "cancelled";
 
@@ -42,10 +45,14 @@ export interface GatewayResponseMeta {
   readonly requestId?: string;
 }
 
+import { sanitizeCorrelationId } from "@workspace/gateway-contracts";
+
 export interface GatewayClientDependencies {
   fetch?: typeof fetch;
   now?: () => number;
   onResponse?: (meta: GatewayResponseMeta) => void;
+  /** Optional caller-owned correlation id forwarded as X-Request-Id / X-Correlation-Id. */
+  correlationId?: string;
 }
 
 export class GatewayClientError extends Error {
@@ -274,9 +281,10 @@ function classifyEnvelopeFailureKind(
   code: GatewayErrorCode,
 ): GatewayClientFailureKind {
   if (code === "AUTHENTICATION_FAILED") return "auth_rejected";
-  if (code === "RATE_LIMIT_EXCEEDED" || code === "QUOTA_EXCEEDED") {
-    return "rate_limited";
-  }
+  if (code === "AUTHORIZATION_FAILED") return "authorization_rejected";
+  if (code === "PROTOCOL_INCOMPATIBLE") return "protocol_incompatible";
+  if (code === "QUOTA_EXCEEDED") return "quota_exhausted";
+  if (code === "RATE_LIMIT_EXCEEDED") return "rate_limited";
   if (code === "PROVIDER_TIMEOUT") return "timeout";
   if (code === "REQUEST_CANCELLED") return "cancelled";
   return "gateway_http_error";
@@ -321,6 +329,7 @@ export class GatewayClient {
   readonly #fetch: typeof fetch;
   readonly #now: () => number;
   readonly #onResponse?: (meta: GatewayResponseMeta) => void;
+  readonly #correlationId?: string;
 
   constructor(
     config: GatewayClientConfig,
@@ -330,6 +339,7 @@ export class GatewayClient {
     this.#fetch = deps.fetch ?? ((input, init) => fetch(input, init));
     this.#now = deps.now ?? (() => Date.now());
     this.#onResponse = deps.onResponse;
+    this.#correlationId = sanitizeCorrelationId(deps.correlationId);
   }
 
   async #request(
@@ -340,6 +350,7 @@ export class GatewayClient {
       body?: string;
       signal?: AbortSignal;
       timeoutMs?: number;
+      correlationId?: string;
     },
   ): Promise<RawGatewayResponse> {
     if (init.signal?.aborted) {
@@ -377,6 +388,13 @@ export class GatewayClient {
     }
     if (init.body !== undefined) {
       headers["Content-Type"] = "application/json";
+    }
+    const correlationId =
+      sanitizeCorrelationId(init.correlationId) ?? this.#correlationId;
+    if (correlationId) {
+      // Forward caller correlation without claiming it as the Gateway request id.
+      headers["X-Correlation-Id"] = correlationId;
+      headers["X-Request-Id"] = correlationId;
     }
 
     try {

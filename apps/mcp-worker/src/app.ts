@@ -14,6 +14,7 @@ import {
   type McpAuthTransportContext,
   type McpRequestAuthenticator,
 } from "./auth.js";
+import { resolveMcpIdentity } from "./identity.js";
 import {
   createRequestHygieneMiddleware,
   emitMcpLog,
@@ -150,16 +151,26 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
 
   app.use("*", createRequestHygieneMiddleware(options));
 
-  app.get("/health", (c) =>
-    c.json(
+  app.get("/health", (c) => {
+    const identity = resolveMcpIdentity(c.env);
+    return c.json(
       {
-        status: "ok",
-        service: "poros-mcp",
-        version: POROS_VERSION,
+        status: "ok" as const,
+        service: identity.service ?? "poros-mcp",
+        version: identity.appVersion ?? POROS_VERSION,
+        ...(identity.appVersion ? { appVersion: identity.appVersion } : {}),
+        ...(identity.contractVersion
+          ? { contractVersion: identity.contractVersion }
+          : {}),
+        ...(identity.gitSha ? { gitSha: identity.gitSha } : {}),
+        ...(identity.buildId ? { buildId: identity.buildId } : {}),
+        ...(identity.workerVersionId
+          ? { workerVersionId: identity.workerVersionId }
+          : {}),
       },
       200,
-    ),
-  );
+    );
+  });
 
   // Stateless Streamable HTTP endpoint: only POST is permitted; GET/DELETE return 405.
   app.on(["GET", "DELETE"], "/mcp", async (c) => {
@@ -179,7 +190,11 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         c,
         lifecycle,
         options,
-        { env: c.env, resolveTransport },
+        {
+          env: c.env,
+          resolveTransport,
+          correlationId: c.get("requestId"),
+        },
       );
       if (!authResult.ok) {
         if (authResult.status === 401) {
@@ -235,7 +250,11 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         c,
         lifecycle,
         options,
-        { env: c.env, resolveTransport },
+        {
+          env: c.env,
+          resolveTransport,
+          correlationId: c.get("requestId"),
+        },
       );
       if (!authResult.ok) {
         if (authResult.status === 401) {
@@ -398,6 +417,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         allowInsecureLocalhost: gatewayTransport.allowInsecureLocalhost,
         gatewayDeps: {
           fetch: gatewayTransport.fetch,
+          correlationId: c.get("requestId"),
           ...(options.now ? { now: () => options.now!().getTime() } : {}),
         },
         authMetadata: {

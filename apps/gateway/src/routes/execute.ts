@@ -844,6 +844,9 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
           {
             event: "gateway.execute",
             requestId,
+            ...(c.get("correlationId")
+              ? { correlationId: c.get("correlationId") }
+              : {}),
             principalId: principal.id,
             provider: providerId,
             operation,
@@ -966,6 +969,9 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
         {
           event: "gateway.execute",
           requestId,
+          ...(c.get("correlationId")
+            ? { correlationId: c.get("correlationId") }
+            : {}),
           principalId: principal.id,
           provider: providerId,
           operation,

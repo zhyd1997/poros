@@ -17,6 +17,21 @@ export {
 } from "./errors.js";
 
 export {
+  GATEWAY_CONTRACT_BASELINE,
+  GATEWAY_CONTRACT_COMPATIBILITY_MATRIX,
+  GATEWAY_CONTRACT_MIN_REQUIRED,
+  GATEWAY_CONTRACT_VERSION,
+  gatewayContractVersionSchema,
+  isGatewayContractCompatible,
+  parseGatewayContractVersion,
+  resolveGatewayContractVersion,
+  type GatewayContractCompatibilityResult,
+  type GatewayContractVersion,
+  type ParsedSemver,
+} from "./compatibility.js";
+
+export {
+  CURRENT_GATEWAY_CONTRACT_VERSION,
   FORBIDDEN_CLIENT_OPTION_KEYS,
   GATEWAY_API_VERSION,
   GATEWAY_LIMITS,
@@ -36,10 +51,12 @@ export {
   gatewaySearchErrorSchema,
   gatewayUsageMetricsSchema,
   healthResponseSchema,
+  mcpHealthResponseSchema,
   providerCapabilitiesSummarySchema,
   searchExecuteInputSchema,
   searchExecuteRequestSchema,
   searchExecuteResponseSchema,
+  serviceIdentityFieldsSchema,
   type CapabilitiesResponse,
   type ExpandExecuteInput,
   type ExpandExecuteRequest,
@@ -53,9 +70,11 @@ export {
   type GatewayProviderCategory,
   type GatewaySearchData,
   type HealthResponse,
+  type McpHealthResponse,
   type SearchExecuteInput,
   type SearchExecuteRequest,
   type SearchExecuteResponse,
+  type ServiceIdentityFields,
 } from "./schemas.js";
 
 export {
@@ -70,3 +89,7 @@ export {
   buildGatewayOpenApiDocument,
   type GatewayOpenApiDocument,
 } from "./openapi.js";
+
+export { resolveServiceIdentity, type BuildIdentityEnv } from "./identity.js";
+
+export { sanitizeCorrelationId } from "./correlation.js";

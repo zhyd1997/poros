@@ -6,7 +6,11 @@ import {
 } from "@modelcontextprotocol/client";
 import { GatewayClient } from "@workspace/gateway-client";
 import {
+  GATEWAY_CONTRACT_MIN_REQUIRED,
+  GATEWAY_CONTRACT_VERSION,
   healthResponseSchema,
+  isGatewayContractCompatible,
+  mcpHealthResponseSchema,
   redactSecretText,
 } from "@workspace/gateway-contracts";
 
@@ -283,7 +287,16 @@ export async function runProductionSmokeTest(options = {}) {
         "Gateway /health payload failed schema validation.",
       );
     }
-    return `status=${parsed.data.status}, apiVersion=${parsed.data.apiVersion}`;
+    const identity = [
+      parsed.data.appVersion ? `appVersion=${parsed.data.appVersion}` : null,
+      parsed.data.contractVersion
+        ? `contractVersion=${parsed.data.contractVersion}`
+        : null,
+      parsed.data.gitSha ? `gitSha=${parsed.data.gitSha}` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    return `status=${parsed.data.status}, apiVersion=${parsed.data.apiVersion}${identity ? `, ${identity}` : ""}`;
   });
 
   // 2. MCP Worker /health
@@ -302,19 +315,14 @@ export async function runProductionSmokeTest(options = {}) {
       );
     }
     const data = await res.json();
-    if (
-      !data ||
-      typeof data !== "object" ||
-      data.status !== "ok" ||
-      data.service !== "poros-mcp" ||
-      typeof data.version !== "string"
-    ) {
+    const parsed = mcpHealthResponseSchema.safeParse(data);
+    if (!parsed.success) {
       throw new SmokeCheckError(
         "mcp.health",
         "MCP Worker /health payload did not match expected schema.",
       );
     }
-    return `status=${data.status}, service=${data.service}, version=${data.version}`;
+    return `status=${parsed.data.status}, service=${parsed.data.service}, version=${parsed.data.version}${parsed.data.contractVersion ? `, contractVersion=${parsed.data.contractVersion}` : ""}`;
   });
 
   // 3. Gateway /v1/capabilities with valid Bearer auth
@@ -332,7 +340,18 @@ export async function runProductionSmokeTest(options = {}) {
       createStepSignal(signal, config.timeoutMs),
     );
     assertNoSecretLeak(gatewayCapabilities, secrets, "gateway.capabilities");
-    return `principalId=${gatewayCapabilities.principalId}, providers=${gatewayCapabilities.providers.length}`;
+    const compatibility = isGatewayContractCompatible({
+      clientMinContractVersion: GATEWAY_CONTRACT_MIN_REQUIRED,
+      serverContractVersion: gatewayCapabilities.contractVersion,
+    });
+    if (!compatibility.compatible) {
+      throw new SmokeCheckError(
+        "gateway.capabilities",
+        compatibility.reason ??
+          "Gateway contractVersion is incompatible with this smoke client.",
+      );
+    }
+    return `principalId=${gatewayCapabilities.principalId}, providers=${gatewayCapabilities.providers.length}, contractVersion=${gatewayCapabilities.contractVersion ?? "baseline"}, expected=${GATEWAY_CONTRACT_VERSION}`;
   });
 
   // 4. Rejection of missing and invalid authentication on /mcp
@@ -353,7 +372,7 @@ export async function runProductionSmokeTest(options = {}) {
           params: {
             protocolVersion: "2025-06-18",
             capabilities: {},
-            clientInfo: { name: "poros-smoke", version: "0.3.3" },
+            clientInfo: { name: "poros-smoke", version: "0.3.4" },
           },
         }),
       },
@@ -397,7 +416,7 @@ export async function runProductionSmokeTest(options = {}) {
           params: {
             protocolVersion: "2025-06-18",
             capabilities: {},
-            clientInfo: { name: "poros-smoke", version: "0.3.3" },
+            clientInfo: { name: "poros-smoke", version: "0.3.4" },
           },
         }),
       },
@@ -439,7 +458,7 @@ export async function runProductionSmokeTest(options = {}) {
           params: {
             protocolVersion: "2025-06-18",
             capabilities: {},
-            clientInfo: { name: "poros-smoke", version: "0.3.3" },
+            clientInfo: { name: "poros-smoke", version: "0.3.4" },
           },
         }),
       },
@@ -504,7 +523,7 @@ export async function runProductionSmokeTest(options = {}) {
   );
   const client = new Client({
     name: "poros-production-smoke",
-    version: "0.3.3",
+    version: "0.3.4",
   });
 
   try {

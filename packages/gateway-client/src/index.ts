@@ -13,6 +13,8 @@ export {
   type GatewayResponseMeta,
 } from "./client.js";
 
+export { sanitizeCorrelationId } from "@workspace/gateway-contracts";
+
 export {
   createGatewayProviderExecutor,
   createGatewayQueryExpander,

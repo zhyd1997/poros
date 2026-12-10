@@ -301,6 +301,8 @@ function projectToStandardItem(item: RankedOpportunity): RankedOpportunity {
     ...item,
     job: {
       ...job,
+      // Additive stable identity for agent cross-batch dedup (compact already sets id).
+      id: computeOpportunityId(job),
       excerpt:
         job.excerpt !== null
           ? truncateText(job.excerpt, STANDARD_EXCERPT_MAX_CHARS)
@@ -317,6 +319,17 @@ function projectToStandardItem(item: RankedOpportunity): RankedOpportunity {
             ),
           })),
       })),
+    },
+  };
+}
+
+function attachStableOpportunityId(item: RankedOpportunity): RankedOpportunity {
+  if (item.job.id && item.job.id.trim()) return item;
+  return {
+    ...item,
+    job: {
+      ...item.job,
+      id: computeOpportunityId(item.job),
     },
   };
 }
@@ -345,6 +358,7 @@ export function projectSearchResult(
   if (projection === "full") {
     return {
       ...result,
+      opportunities: result.opportunities.map(attachStableOpportunityId),
       metadata: {
         ...result.metadata,
         projection: "full",

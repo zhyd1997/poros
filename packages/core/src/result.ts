@@ -90,6 +90,11 @@ function hasKnownValue(value: unknown): boolean {
 
 export const jobOpportunitySchema = z
   .strictObject({
+    /**
+     * Optional stable opportunity identity for agent cross-batch deduplication.
+     * Hosted projections may attach a deterministic `opp_<hash>` value.
+     */
+    id: text.optional(),
     title: text,
     language: text.nullable().default(null),
     company: text.nullable(),
