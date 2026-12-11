@@ -1,8 +1,41 @@
 # Changelog
 
-Poros records release notes in this file and keeps the evidence report in `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. This repository has no published git tag for `0.4.0` or `0.4.1`. Publishing a tag or a GitHub Release is a separate operator step.
+Poros records release notes in this file and keeps the evidence report in `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. This repository has no published git tag for `0.4.0`, `0.4.1`, or `0.4.2`. Publishing a tag or a GitHub Release is a separate operator step.
 
-Application packages that implement search, MCP, and the Gateway are `0.4.1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1` because they are starter-kit workspaces, not the search product.
+Root and `@workspace/mcp-worker` are `0.4.2`. Other search/Gateway application packages remain `0.4.1` for this MCP Worker-only compatibility patch. Gateway contract remains `1.2.0`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.4.2
+
+Gateway contract remains `1.2.0`. MCP Worker-only OAuth scope discovery compatibility patch for clients that do not reliably perform step-up authorization.
+
+### Changed
+
+- Protected-resource metadata now advertises `scopes_supported: ["poros:read", "poros:search"]`.
+- The initial `/mcp` WWW-Authenticate challenge requests `scope="poros:read poros:search"`.
+- Authorization-server metadata continues to list `poros:read`, `poros:search`, and `offline_access`. `offline_access` remains a refresh grant only.
+- Insufficient-scope failures log `mcp.oauth.insufficient_scope` with bounded `requiredScope` / `missingScope` diagnostics.
+
+### Security
+
+- Consent still displays only requested scopes. Tokens are not silently upgraded. Read-only tokens remain valid for discovery and still receive `403 insufficient_scope` on `poros_search`.
+- No client-specific User-Agent bypasses. Bearer, OAuth, and Hybrid modes are unchanged. Gateway principal, delegation, PKCE S256, DCR, Origin, rate-limit, and quota controls are unchanged.
+
+### Deployment
+
+- Deploy only the MCP Worker. No secret, binding, or Gateway change is required.
+- Disconnect and reconnect Gemini (or similar discovery-driven clients) after deploy so they re-read metadata and the challenge.
+- Existing ChatGPT grants that already include `poros:search` do not need reauthorization.
+- Do not deploy automatically from this tree.
+
+```sh
+pnpm --filter @workspace/mcp-worker typecheck
+pnpm --filter @workspace/mcp-worker lint
+pnpm --filter @workspace/mcp-worker test
+pnpm --filter @workspace/mcp-worker test:oauth-browser
+pnpm --filter @workspace/mcp-worker test:e2e
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
+```
 
 ## 0.4.1
 

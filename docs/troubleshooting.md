@@ -201,9 +201,9 @@ Confirm the dry run shows service binding `GATEWAY`. A public Gateway URL can be
 
 1. `POROS_MCP_URL` is HTTPS and the URL with query and hash removed is exactly `<origin>/mcp`.
 2. `POST` that URL with no token returns HTTP 401.
-3. `WWW-Authenticate` contains `resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp"`.
-4. That document’s `resource` is the MCP URL and `authorization_servers` is `[origin]`.
-5. Authorization-server metadata `issuer` is the origin, `code_challenge_methods_supported` is `["S256"]`, and `registration_endpoint` is `<origin>/oauth/register`.
+3. `WWW-Authenticate` contains `resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp"` and `scope="poros:read poros:search"`.
+4. That document’s `resource` is the MCP URL, `authorization_servers` is `[origin]`, and `scopes_supported` is `["poros:read","poros:search"]`.
+5. Authorization-server metadata `issuer` is the origin, `code_challenge_methods_supported` is `["S256"]`, `registration_endpoint` is `<origin>/oauth/register`, and `scopes_supported` includes `poros:read`, `poros:search`, and `offline_access`.
 
 If `POROS_OAUTH_ACCESS_TOKEN` is set, the script also connects with the official MCP client, requires a `poros_search` tool, and calls `poros_get_capabilities` and `poros_list_providers`. It does not run `poros_search`.
 
@@ -215,19 +215,19 @@ If `POROS_OAUTH_ACCESS_TOKEN` is set, the script also connects with the official
 
 ## HTTP 401, 403, and 503
 
-| Status | Code you should see | Typical meaning |
-| --- | --- | --- |
-| 401 | `AUTHENTICATION_FAILED` | Missing, malformed, expired, revoked, or unknown credential. OAuth adds `WWW-Authenticate` with `resource_metadata` and may set `error=invalid_token` |
-| 401 | Gateway `Authentication failed.` | Bearer digest mismatch, or delegation signature, issuer, audience, expiry, method, or path check failed |
-| 403 | `ORIGIN_NOT_ALLOWED` | `Origin` present and not allowlisted, and not the exact consent issuer |
-| 403 | `AUTHORIZATION_FAILED` | OAuth token lacks `poros:read`, or a later call lacks `poros:search`. `WWW-Authenticate` may set `insufficient_scope` |
-| 403 | `access_denied` | Consent credential rejected, or the token shape is outside the 8–512 printable-ASCII rule |
-| 403 | Gateway authorization error | Principal is authenticated but the provider or operation is not allowed |
-| 503 | `GATEWAY_UNAVAILABLE` | MCP could not reach the Gateway, or the Service Binding is missing or invalid |
-| 503 | `PROVIDER_UNAVAILABLE` | Gateway rate-limit binding threw, a secret is missing, or the provider cannot run |
-| 503 | `temporarily_unavailable` | OAuth storage or an unexpected authorization error. Retry later. A 429 `temporarily_unavailable` means the registration or route rate limit fired |
-| 409 | `PROTOCOL_INCOMPATIBLE` | OAuth delegation requires Gateway contract `1.2.0` |
-| 500 | `INTERNAL_ERROR` | Invalid MCP config, or Gateway principal JSON failed to parse. Missing rate-limit bindings on the Gateway also fail closed with 500 |
+| Status | Code you should see              | Typical meaning                                                                                                                                                                                             |
+| ------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 401    | `AUTHENTICATION_FAILED`          | Missing, malformed, expired, revoked, or unknown credential. OAuth adds `WWW-Authenticate` with `resource_metadata` and may set `error=invalid_token`                                                       |
+| 401    | Gateway `Authentication failed.` | Bearer digest mismatch, or delegation signature, issuer, audience, expiry, method, or path check failed                                                                                                     |
+| 403    | `ORIGIN_NOT_ALLOWED`             | `Origin` present and not allowlisted, and not the exact consent issuer                                                                                                                                      |
+| 403    | `AUTHORIZATION_FAILED`           | OAuth token lacks `poros:read`, or a later call lacks `poros:search`. `WWW-Authenticate` may set `insufficient_scope`. Worker logs use `mcp.oauth.insufficient_scope` with `requiredScope` / `missingScope` |
+| 403    | `access_denied`                  | Consent credential rejected, or the token shape is outside the 8–512 printable-ASCII rule                                                                                                                   |
+| 403    | Gateway authorization error      | Principal is authenticated but the provider or operation is not allowed                                                                                                                                     |
+| 503    | `GATEWAY_UNAVAILABLE`            | MCP could not reach the Gateway, or the Service Binding is missing or invalid                                                                                                                               |
+| 503    | `PROVIDER_UNAVAILABLE`           | Gateway rate-limit binding threw, a secret is missing, or the provider cannot run                                                                                                                           |
+| 503    | `temporarily_unavailable`        | OAuth storage or an unexpected authorization error. Retry later. A 429 `temporarily_unavailable` means the registration or route rate limit fired                                                           |
+| 409    | `PROTOCOL_INCOMPATIBLE`          | OAuth delegation requires Gateway contract `1.2.0`                                                                                                                                                          |
+| 500    | `INTERNAL_ERROR`                 | Invalid MCP config, or Gateway principal JSON failed to parse. Missing rate-limit bindings on the Gateway also fail closed with 500                                                                         |
 
 Bearer MCP clients that omit a token get `WWW-Authenticate: Bearer realm="poros-mcp"`. OAuth and hybrid clients get the resource-metadata challenge instead, unless hybrid accepts the legacy digest first.
 
@@ -237,7 +237,7 @@ Bearer MCP clients that omit a token get `WWW-Authenticate: Bearer realm="poros-
 
 **Possible causes.**
 
-- The access token has `poros:read` and not `poros:search`. Discovery only needs read. Search needs the search scope and Gateway `allowedOperations` containing `search`.
+- The access token has `poros:read` and not `poros:search`. Discovery only needs read. Search needs the search scope and Gateway `allowedOperations` containing `search`. After v0.4.2, reconnect clients that discovered only `poros:read` so they pick up the updated challenge and protected-resource metadata.
 - The principal allowlist omits the requested provider, or `allowedProfiles` omits the named profile.
 - Daily quota or an edge rate limit returned 429.
 - The provider secret or upstream call failed. The MCP response should preserve a sanitized provider error and may still return partial results from other providers.

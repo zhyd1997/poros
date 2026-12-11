@@ -24,7 +24,7 @@ When `MCP_AUTH_MODE` is `oauth` or `hybrid`, the MCP Worker is both the protecte
 Implemented properties:
 
 - Dynamic client registration accepts up to eight HTTPS redirect URIs, with no userinfo and no fragment. Registration does not create a principal or a quota. The registration limit is 100 successful admissions per UTC day. Client records live 90 days.
-- Authorization requires PKCE `S256` and the `poros:read` scope. Unknown scopes are rejected. `poros:search` and `offline_access` are optional grants.
+- Authorization requires PKCE `S256` and the `poros:read` scope. Unknown scopes are rejected. Protected-resource metadata and the initial MCP challenge advertise `poros:read` and `poros:search` so clients without reliable step-up can request search up front. `offline_access` remains an optional refresh grant and is not a resource permission.
 - Consent posts must come from the issuer origin. The consent page uses `Referrer-Policy: same-origin`. Redirects back to the client use `no-referrer`. `Origin: null` and cross-origin posts are rejected.
 - Consent and completion HTML use `default-src 'none'`, hashed `style-src`, consent `form-action 'self'`, and a per-response nonce for the completion navigation script. External footer links set `noreferrer`.
 - Callback URLs must match the registered HTTPS redirect URI. Non-OAuth query parameters are compared as an exact multiset. Unexpected parameters and ambiguous OAuth response combinations are rejected.

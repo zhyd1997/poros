@@ -16,10 +16,12 @@ import {
 } from "./auth.js";
 import {
   coordinator,
+  defaultResourceChallengeScope,
   digest,
   issuer,
   metadataPath,
   oauthServer,
+  resourceScopes,
   scopes,
 } from "./oauth-provider.js";
 import {
@@ -306,7 +308,7 @@ export function modeAuthenticator(): McpRequestAuthenticator {
           reasonEvent: "mcp.oauth.unauthorized",
           wwwAuthenticate: challenge(
             env,
-            "poros:read",
+            defaultResourceChallengeScope,
             header ? "invalid_token" : undefined,
           ),
         };
@@ -316,8 +318,14 @@ export function modeAuthenticator(): McpRequestAuthenticator {
           status: 403,
           code: "AUTHORIZATION_FAILED",
           message: "Read permission required.",
-          reasonEvent: "mcp.oauth.scope",
-          wwwAuthenticate: challenge(env, "poros:read", "insufficient_scope"),
+          reasonEvent: "mcp.oauth.insufficient_scope",
+          requiredScope: "poros:read",
+          missingScope: "poros:read",
+          wwwAuthenticate: challenge(
+            env,
+            defaultResourceChallengeScope,
+            "insufficient_scope",
+          ),
         };
       const principalId = verified.props.principalId;
       const transport = resolveGatewayTransport(env, config, deps);
@@ -395,7 +403,11 @@ export function modeAuthenticator(): McpRequestAuthenticator {
         return result.status === 401
           ? {
               ...result,
-              wwwAuthenticate: challenge(env, "poros:read", "invalid_token"),
+              wwwAuthenticate: challenge(
+                env,
+                defaultResourceChallengeScope,
+                "invalid_token",
+              ),
             }
           : result;
       if (result.caller.principalId !== principalId)
@@ -473,7 +485,7 @@ export function registerOAuth(
         return c.json({
           resource: origin + "/mcp",
           authorization_servers: [origin],
-          scopes_supported: ["poros:read"],
+          scopes_supported: [...resourceScopes],
           bearer_methods_supported: ["header"],
         });
       }

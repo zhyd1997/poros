@@ -1,7 +1,19 @@
 import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import type { McpWorkerBindings } from "./types.js";
 
+/** All scopes the authorization server accepts, including offline refresh. */
 export const scopes = ["poros:read", "poros:search", "offline_access"];
+
+/**
+ * Resource execution permissions advertised on protected-resource metadata and
+ * the default MCP WWW-Authenticate challenge. `offline_access` is intentionally
+ * excluded: it is a refresh grant, not a resource permission.
+ */
+export const resourceScopes = ["poros:read", "poros:search"] as const;
+
+/** Space-delimited challenge scope for initial MCP authentication and search step-up. */
+export const defaultResourceChallengeScope = resourceScopes.join(" ");
+
 export const metadataPath = "/.well-known/oauth-protected-resource/mcp";
 
 export function issuer(env: McpWorkerBindings) {

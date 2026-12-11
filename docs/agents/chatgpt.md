@@ -22,7 +22,7 @@ The principal token is not the MCP `Authorization` header in OAuth mode. ChatGPT
 4. Choose Authorize for `poros:read` discovery, `poros:search` execution, and `offline_access` when the client should refresh. Cancel returns the client without a code.
 5. After the client connects, call `poros_get_capabilities` and `poros_list_providers` before `poros_search`.
 
-Protected-resource metadata lists `poros:read`. The authorization server also supports `poros:search` and `offline_access`. Request those scopes in the authorization request. A token with only `poros:read` can initialize and still fail `poros_search` with HTTP 403.
+Protected-resource metadata lists `poros:read` and `poros:search`. The initial MCP challenge requests both. The authorization server also supports `offline_access` for refresh. A token with only `poros:read` can initialize and still fail `poros_search` with HTTP 403. Existing ChatGPT grants that already include `poros:search` do not need reauthorization after the v0.4.2 MCP Worker deploy.
 
 ## Confirm the connection
 
@@ -45,14 +45,14 @@ Set `POROS_OAUTH_ACCESS_TOKEN` only when you also want authenticated tool discov
 
 ## When it fails
 
-| What you see | Where to look |
-| --- | --- |
-| Consent returns `403 ORIGIN_NOT_ALLOWED` | [ORIGIN_NOT_ALLOWED](../troubleshooting.md#origin_not_allowed). Deploy the consent page that uses `Referrer-Policy: same-origin` |
+| What you see                                                                                                        | Where to look                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Consent returns `403 ORIGIN_NOT_ALLOWED`                                                                            | [ORIGIN_NOT_ALLOWED](../troubleshooting.md#origin_not_allowed). Deploy the consent page that uses `Referrer-Policy: same-origin`           |
 | The browser stays on the consent page and the console says sending form data to `/authorize` violates `form-action` | [form-action callback chain](../troubleshooting.md#form-action-callback-chain). Deploy the completion-page build, then start consent again |
-| Discovery 404 | MCP is still in Bearer mode |
-| Consent “Access token rejected” / `access_denied` | The Poros Access Token is unknown, disabled, expired, or revoked. Restart from ChatGPT after correcting it |
-| Tools list works, search returns 403 | The grant is missing `poros:search`, or the principal cannot call that provider |
-| HTTP 409 `PROTOCOL_INCOMPATIBLE` | The Gateway is older than contract `1.2.0` |
+| Discovery 404                                                                                                       | MCP is still in Bearer mode                                                                                                                |
+| Consent “Access token rejected” / `access_denied`                                                                   | The Poros Access Token is unknown, disabled, expired, or revoked. Restart from ChatGPT after correcting it                                 |
+| Tools list works, search returns 403                                                                                | The grant is missing `poros:search`, or the principal cannot call that provider                                                            |
+| HTTP 409 `PROTOCOL_INCOMPATIBLE`                                                                                    | The Gateway is older than contract `1.2.0`                                                                                                 |
 
 Do not work around a consent failure by turning off Origin checks or by removing `form-action` from the consent page.
 
