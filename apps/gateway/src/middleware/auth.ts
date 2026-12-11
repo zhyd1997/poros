@@ -1,5 +1,7 @@
+import { verifyDelegation } from "@workspace/gateway-contracts";
 import { createMiddleware } from "hono/factory";
 import {
+  authorizePrincipal,
   extractBearerToken,
   parsePrincipalsConfig,
   validatePrincipalsConfig,
@@ -15,7 +17,21 @@ export function createAuthMiddleware(deps: GatewayRuntimeDeps) {
     // BEFORE loading principal policy or running SHA-256 / constant-time scans.
     const authHeader = c.req.header("authorization");
     const extracted = extractBearerToken(authHeader);
-    if ("error" in extracted) {
+    const now = deps.now?.() ?? new Date();
+    const delegated = authHeader?.startsWith("Poros-Delegation ")
+      ? await verifyDelegation(
+          authHeader,
+          {
+            keys: c.env.GATEWAY_DELEGATION_KEYS,
+            issuer: c.env.GATEWAY_DELEGATION_ISSUER,
+            audience: c.env.GATEWAY_DELEGATION_AUDIENCE,
+          },
+          c.req.method,
+          c.req.path,
+          now.getTime(),
+        )
+      : null;
+    if (!delegated && "error" in extracted) {
       const limited = await enforceUnauthenticatedRateLimit(
         c,
         deps,
@@ -58,8 +74,12 @@ export function createAuthMiddleware(deps: GatewayRuntimeDeps) {
     }
 
     // Step 3: Constant-time SHA-256 digest verification across all principals.
-    const now = deps.now?.() ?? new Date();
-    const result = await verifyBearerToken(authHeader, principalsConfig, now);
+    const result = !delegated
+      ? await verifyBearerToken(authHeader, principalsConfig, now)
+      : authorizePrincipal(
+          principalsConfig.principals.find((p) => p.id === delegated.sub),
+          now,
+        );
 
     if (!result.ok) {
       const limited = await enforceUnauthenticatedRateLimit(
@@ -81,7 +101,11 @@ export function createAuthMiddleware(deps: GatewayRuntimeDeps) {
       });
     }
 
-    c.set("rawToken", extracted.token);
+    if (delegated) {
+      c.set("delegation", delegated);
+      c.set("rawToken", authHeader);
+    }
+    if ("token" in extracted) c.set("rawToken", extracted.token);
     c.set("principal", result.principal);
     await next();
   });

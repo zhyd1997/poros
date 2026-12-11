@@ -70,6 +70,12 @@ export function buildGatewayOpenApiDocument(): GatewayOpenApiDocument {
           description:
             "Operator-provisioned high-entropy Poros Gateway Bearer token (Authorization: Bearer <POROS_GATEWAY_TOKEN>).",
         },
+        mcpDelegation: {
+          type: "http",
+          scheme: "Poros-Delegation",
+          description:
+            "Internal per-request credential signed by an operator-authorized MCP Worker.",
+        },
       },
       schemas: {
         HealthResponse: toOutputSchemaObject(healthResponseSchema),
@@ -104,7 +110,16 @@ export function buildGatewayOpenApiDocument(): GatewayOpenApiDocument {
           operationId: "getCapabilities",
           summary:
             "List providers, operations, and public limits available to the authenticated principal",
-          security: [{ bearerAuth: [] }],
+          security: [{ bearerAuth: [] }, { mcpDelegation: [] }],
+          parameters: [
+            {
+              name: "Poros-Capability-Features",
+              in: "header",
+              schema: { type: "string", enum: ["profiles"] },
+              description:
+                "Opt in to the principal's allowedProfiles field (contract 1.2.0).",
+            },
+          ],
           responses: {
             "200": {
               description: "Caller-scoped provider capabilities",
@@ -134,7 +149,7 @@ export function buildGatewayOpenApiDocument(): GatewayOpenApiDocument {
           operationId: "executeProviderOperation",
           summary:
             "Execute a validated, authorized operation on a known provider",
-          security: [{ bearerAuth: [] }],
+          security: [{ bearerAuth: [] }, { mcpDelegation: [] }],
           parameters: [
             {
               name: "providerId",

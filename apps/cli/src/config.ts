@@ -2,12 +2,13 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import {
   AgentRuntimeError,
+  agentExecutionOverridesSchema,
   assembleSearchRuntime,
   resolveExecutionConfig as resolveSharedExecutionConfig,
   type ResolvedExecutionConfig as SharedResolvedExecutionConfig,
 } from "@workspace/agent-runtime";
 import {
-  executionPolicySchema,
+  executionProfileSchema,
   llmSelectionSchema,
   searchRequestSchema,
 } from "@workspace/core";
@@ -42,8 +43,9 @@ const openAiLlmSchema = llmSelectionSchema.extend({
 
 const schema = z.strictObject({
   schemaVersion: z.literal(1),
+  profile: executionProfileSchema.optional(),
   request: searchRequestSchema.partial().optional(),
-  execution: executionPolicySchema.optional(),
+  execution: agentExecutionOverridesSchema.optional(),
   providers: z.record(z.string(), entry).optional(),
   llm: z
     .discriminatedUnion("provider", [mockLlmSchema, openAiLlmSchema])

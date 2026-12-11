@@ -11,7 +11,7 @@ Local searches need no database, web server, or LLM key. Cloudflare Workers powe
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros?variant=verified)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.4-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -285,10 +285,10 @@ Legend: **Verified** (offline / production init as noted) · **Protocol-compatib
 | OpenAI Codex | Protocol-compatible | Protocol-compatible | Skill directory | **Protocol-compatible** |
 | Grok Bot / Grok Build | Conditional (CLI) | Conditional (prod `initialize` verified) | `.grok/skills/poros/` | **Conditional** |
 | Google Antigravity | Protocol-compatible | Conditional (if Bearer supported) | Skills directory | **Protocol-compatible** |
-| ChatGPT / ChatGPT Work (UI connectors) | Unsupported | **Unsupported** (OAuth 2.1 required) | Conditional plugins | **Unsupported** (OAuth planned) |
+| ChatGPT / ChatGPT Work | N/A | OAuth with dynamic registration | Custom MCP connection | Protocol-compatible, pending live verification |
 | OpenAI Responses API (MCP tool) | N/A | Conditional (Bearer) | N/A | **Conditional** |
 
-**Authentication today:** remote MCP uses scoped **Bearer** Gateway tokens. OAuth 2.1, OIDC, and Dynamic Client Registration are **not** implemented. ChatGPT UI custom remote MCP connectors therefore remain unsupported until OAuth lands behind `McpRequestAuthenticator`. Details: [`docs/agents/chatgpt.md`](docs/agents/chatgpt.md).
+Remote MCP defaults to Bearer. Operators can enable OAuth or hybrid authentication and authorize quick, standard, and deep execution profiles per Gateway principal. Live ChatGPT and ChatGPT Work verification is pending. [Configuration and rollback](docs/oauth.md)
 
 ---
 
@@ -369,17 +369,18 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 
 ## Roadmap
 
-**Current status (`v0.3.4`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, Agent Skill, response projections/byte budgets, temporal verification, deployment identity/contract compatibility, correlation diagnostics, and offline benchmarks. Automated production deploy CI remains deferred/operator-controlled.
+**Current status (`v0.4.0`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, Agent Skill, response projections/byte budgets, temporal verification, deployment identity/contract compatibility, correlation diagnostics, and offline benchmarks. Automated production deploy CI remains deferred/operator-controlled.
 
 **Completed milestones** (see [`docs/roadmap.md`](docs/roadmap.md)):
 
 - Phase 1.x — Core engine, providers, CLI
 - Phase 2.x — Trusted Provider Gateway, security hardening
 - Phase 3.x — Agent runtime, MCP transports, production reliability, agent-friendly responses, engineering hardening (`v0.3.4`)
+- Phase 4.0 — OAuth with existing-principal consent, signed Gateway delegation, bounded search profiles, and synthetic quality benchmarks. [Release report](docs/release-0.4.0.md)
 
 **Planned / deferred** (no dates or commitments):
 
-- OAuth 2.1 / DCR for ChatGPT-style remote MCP connectors
+- Live ChatGPT and ChatGPT Work verification
 - Additional search providers (when APIs and redistribution terms allow)
 - Deeper temporal verification and broader live provider verification
 - Expanded verified agent-host integrations

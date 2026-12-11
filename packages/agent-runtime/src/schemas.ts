@@ -1,5 +1,6 @@
 import {
   EXECUTION_LIMITS,
+  executionProfileSchema,
   employmentType,
   executionPolicySchema,
   filterCapabilityModeSchema,
@@ -28,7 +29,7 @@ import {
   responseProjectionSchema,
 } from "./projection.js";
 
-export const POROS_VERSION = "0.3.4" as const;
+export const POROS_VERSION = "0.4.0" as const;
 export const AGENT_SCHEMA_VERSION = 1 as const;
 
 export const executionModeSchema = z.enum(["gateway", "direct", "fixture"]);
@@ -128,23 +129,25 @@ export const safeProviderOptionsSchema = z
 export type SafeProviderOptions = z.infer<typeof safeProviderOptionsSchema>;
 
 export const agentExecutionOverridesSchema = z.strictObject({
-  concurrency: executionPolicySchema.shape.concurrency.optional(),
-  maxResults: executionPolicySchema.shape.maxResults.optional(),
+  concurrency: executionPolicySchema.shape.concurrency.unwrap().optional(),
+  maxResults: executionPolicySchema.shape.maxResults.unwrap().optional(),
   maxCandidates: executionPolicySchema.shape.maxCandidates,
   providerPageSize: executionPolicySchema.shape.providerPageSize,
   maxCandidatesPerProvider:
     executionPolicySchema.shape.maxCandidatesPerProvider,
-  timeoutMs: executionPolicySchema.shape.timeoutMs.optional(),
+  timeoutMs: executionPolicySchema.shape.timeoutMs.unwrap().optional(),
   providerTimeouts: z
     .record(
       gatewayProviderIdSchema,
       z.int().min(100).max(EXECUTION_LIMITS.maxTimeoutMs),
     )
     .optional(),
-  deadlineMs: executionPolicySchema.shape.deadlineMs.optional(),
-  retries: executionPolicySchema.shape.retries.optional(),
-  retryJitterRatio: executionPolicySchema.shape.retryJitterRatio.optional(),
-  requestBudget: executionPolicySchema.shape.requestBudget.optional(),
+  deadlineMs: executionPolicySchema.shape.deadlineMs.unwrap().optional(),
+  retries: executionPolicySchema.shape.retries.unwrap().optional(),
+  retryJitterRatio: executionPolicySchema.shape.retryJitterRatio
+    .unwrap()
+    .optional(),
+  requestBudget: executionPolicySchema.shape.requestBudget.unwrap().optional(),
   totalRequestBudget: executionPolicySchema.shape.totalRequestBudget,
   providerBudgets: z
     .record(
@@ -199,6 +202,7 @@ export const verificationOptionsSchema = z.strictObject({
 export type VerificationOptions = z.infer<typeof verificationOptionsSchema>;
 
 export const agentSearchInputSchema = z.strictObject({
+  profile: executionProfileSchema.optional(),
   query: searchRequestSchema.shape.query.describe(
     "Job search query text (1-512 chars; supports English, Chinese, and other languages).",
   ),
@@ -206,6 +210,7 @@ export const agentSearchInputSchema = z.strictObject({
     .array(gatewayProviderIdSchema)
     .min(1)
     .max(EXECUTION_LIMITS.maxProviders)
+    .optional()
     .describe(
       "Explicit list of authorized provider IDs to search (discover via poros_list_providers).",
     ),
@@ -453,6 +458,7 @@ export const listProvidersResultSchema = z.strictObject({
   schemaVersion: z.literal(1),
   executionMode: executionModeSchema,
   principalId: z.string().min(1).optional(),
+  allowedProfiles: executionProfileSchema.array().optional(),
   summary: listProvidersSummarySchema.optional(),
   providers: z.array(providerStatusEntrySchema),
   limits: z.strictObject({
@@ -498,6 +504,7 @@ export type ProviderPlanValidation = z.infer<
 >;
 
 export const validateRequestInputSchema = z.looseObject({
+  profile: z.unknown().optional(),
   query: z.unknown().optional(),
   providers: z.unknown().optional(),
   filters: z.unknown().optional(),
@@ -575,6 +582,18 @@ export const agentCapabilitiesResultSchema = z.strictObject({
   executionMode: executionModeSchema,
   availableExecutionModes: z.array(executionModeSchema).min(1),
   responseProjections: z.array(responseProjectionSchema).optional(),
+  profiles: z
+    .array(
+      z.strictObject({
+        name: executionProfileSchema,
+        providers: z.int(),
+        totalRequestBudget: z.int(),
+        maxResults: z.int(),
+        retries: z.int(),
+        projection: responseProjectionSchema,
+      }),
+    )
+    .optional(),
   recommendedResponseByteBudgets: z.array(z.int().positive()).optional(),
   filters: z.strictObject({
     supportedKeys: z.array(upstreamFilterKeySchema),
@@ -637,7 +656,7 @@ export const agentCapabilitiesResultSchema = z.strictObject({
   }),
   authentication: z.strictObject({
     required: z.boolean(),
-    scheme: z.enum(["bearer-token", "none"]),
+    scheme: z.enum(["bearer-token", "oauth", "none"]),
     credentialSource: z.enum([
       "http-authorization-header",
       "runtime-environment",

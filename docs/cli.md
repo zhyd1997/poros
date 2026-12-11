@@ -114,6 +114,16 @@ Flags take precedence over environment/file values, which take precedence over e
   - Mock: `{"provider": "mock", "model": "demo", "queries": ["UI Engineer"]}`
   - OpenAI-compatible: `{"provider": "openai-compatible", "model": "gpt-4o-mini", "options": {"baseUrl": "https://api.openai.com/v1", "credentialEnvVar": "OPENAI_API_KEY"}}` (supply `OPENAI_API_KEY` in the runtime environment).
 
+### Named execution profiles
+
+Set the top-level `profile` property in a version 1 config to `quick`, `standard`, or `deep`. For example, the following direct-mode fixture search requires no provider credentials.
+
+```json
+{"schemaVersion":1,"profile":"quick","providers":{"mock":{"enabled":true}}}
+```
+
+Run `pnpm poros search "Frontend Engineer" --config poros.json --format json`. The CLI selects enabled providers up to the preset's fan-out. Gateway mode also intersects that selection with the current principal's available search providers and requires the profile in its capabilities. Explicit provider, retry, request-budget and result overrides must fit the preset. Omitting the profile uses the existing CLI defaults. [Preset comparison](benchmarks.md)
+
 ## Output and exit codes
 
 With `--format json`, stdout contains exactly one versioned JSON document (`schemaVersion: 1`) suitable for subprocess consumption by external agents. Providers with execution plans report additive fields (`strategy`, `plannedUnits`, `executedUnits`, `skippedUnits`, `configuredScopes`, and per-scope `scopes[]`) on `metadata.providers[]`. In human mode, stdout summarizes combined vs per-scope coverage, skipped scopes, and failed scopes. Diagnostics and scope-tagged warnings always go to stderr.

@@ -10,8 +10,9 @@ import { z } from "zod";
  *
  * 1.0.0 = baseline implied when an older Gateway omits `contractVersion`.
  * 1.1.0 = additive identity/compatibility metadata on health & capabilities.
+ * 1.2.0 = signed request delegation and opt-in execution profile metadata.
  */
-export const GATEWAY_CONTRACT_VERSION = "1.1.0" as const;
+export const GATEWAY_CONTRACT_VERSION = "1.2.0" as const;
 export const GATEWAY_CONTRACT_BASELINE = "1.0.0" as const;
 
 /**

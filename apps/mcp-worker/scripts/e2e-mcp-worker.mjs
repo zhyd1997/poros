@@ -1,7 +1,8 @@
 #!/usr/bin/env node
+import { createServer } from "node:net";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,6 +144,15 @@ let sbClient;
 
 try {
   // 1. Start real local Trusted Gateway Cloudflare Worker (DO quota + Auth + Mock Provider)
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const signingKey = JSON.stringify(keys.privateKey.export({ format: "jwk" }));
+  const verificationKeys = JSON.stringify({
+    fixture: keys.publicKey.export({ format: "jwk" }),
+  });
   gatewayWorker = await unstable_startWorker({
     config: `${gatewayDir}/wrangler.jsonc`,
     dev: {
@@ -155,6 +165,15 @@ try {
     bindings: {
       GATEWAY_ENV: { type: "plain_text", value: "local" },
       GATEWAY_ENABLE_MOCK_PROVIDER: { type: "plain_text", value: "true" },
+      GATEWAY_DELEGATION_KEYS: { type: "plain_text", value: verificationKeys },
+      GATEWAY_DELEGATION_AUDIENCE: {
+        type: "plain_text",
+        value: "poros-fixture-gateway",
+      },
+      GATEWAY_DELEGATION_ISSUER: {
+        type: "plain_text",
+        value: `http://127.0.0.1:${port}`,
+      },
       GATEWAY_PRINCIPALS_JSON: { type: "plain_text", value: principalsJson },
     },
   });
@@ -187,12 +206,27 @@ try {
     dev: {
       persist: false,
       logLevel: "error",
-      server: { port: 0 },
+      server: { port },
       inspector: false,
       registry: registryDir,
     },
     bindings: {
-      MCP_ENV: { type: "plain_text", value: "production" },
+      MCP_ENV: { type: "plain_text", value: "local" },
+      MCP_OAUTH_ISSUER: {
+        type: "plain_text",
+        value: `http://127.0.0.1:${port}`,
+      },
+      MCP_AUTH_MODE: { type: "plain_text", value: "hybrid" },
+      MCP_LEGACY_TOKEN_DIGESTS: {
+        type: "plain_text",
+        value: [tokenAlphaHash, tokenBetaHash, tokenGammaHash].join(","),
+      },
+      MCP_DELEGATION_PRIVATE_JWK: { type: "plain_text", value: signingKey },
+      MCP_DELEGATION_KID: { type: "plain_text", value: "fixture" },
+      MCP_DELEGATION_AUDIENCE: {
+        type: "plain_text",
+        value: "poros-fixture-gateway",
+      },
       MCP_GATEWAY_TRANSPORT: { type: "plain_text", value: "service-binding" },
       MCP_GATEWAY_URL: { type: "plain_text", value: "" },
       MCP_GATEWAY_ALLOW_INSECURE_LOCAL: { type: "plain_text", value: "false" },
@@ -316,6 +350,7 @@ try {
     },
   });
   httpClient = new Client({ name: "e2e-http-client", version: "0.3.2" });
+  console.log("Checking portable HTTP transport locally");
   await httpClient.connect(httpTransport);
 
   const httpSearch = await httpClient.callTool({
@@ -350,6 +385,7 @@ try {
     },
   });
   sbClient = new Client({ name: "e2e-sb-client", version: "0.3.2" });
+  console.log("Checking legacy Service Binding");
   await sbClient.connect(sbTransport);
 
   const sbList = await sbClient.callTool({
@@ -373,6 +409,86 @@ try {
     sbSearch.structuredContent.metadata.counts,
     directJson.metadata.counts,
   );
+
+  // Dynamic registration, interactive consent and an SDK search through the Gateway Service Binding.
+  const origin = `http://127.0.0.1:${port}`;
+  const redirect = "https://agent.example/callback";
+  const registration = await fetch(origin + "/oauth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Poros local integration",
+      redirect_uris: [redirect],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+  assert.equal(registration.status, 201);
+  const { client_id } = await registration.json();
+  const verifier = "v".repeat(48);
+  const query = new URLSearchParams({
+    client_id,
+    redirect_uri: redirect,
+    response_type: "code",
+    resource: origin + "/mcp",
+    scope: "poros:read poros:search",
+    state: "sdk-fixture",
+    code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+  const page = await fetch(origin + "/authorize?" + query);
+  const handle = (await page.text()).match(
+    /name="handle"\s+value="([^"]+)"/,
+  )?.[1];
+  assert.ok(handle);
+  const approved = await fetch(origin + "/authorize", {
+    method: "POST",
+    redirect: "manual",
+    body: new URLSearchParams({
+      decision: "approve",
+      handle,
+      credential: tokenGamma,
+    }),
+    headers: { origin, cookie: page.headers.getSetCookie()[0].split(";")[0] },
+  });
+  assert.equal(approved.status, 303);
+  const code = new URL(approved.headers.get("location")).searchParams.get(
+    "code",
+  );
+  const exchange = await fetch(origin + "/oauth/token", {
+    method: "POST",
+    body: new URLSearchParams({
+      client_id,
+      code,
+      grant_type: "authorization_code",
+      code_verifier: verifier,
+      redirect_uri: redirect,
+      resource: origin + "/mcp",
+    }),
+  });
+  assert.equal(exchange.status, 200);
+  const { access_token } = await exchange.json();
+  const oauthClient = new Client({
+    name: "poros-oauth-integration",
+    version: "1",
+  });
+  try {
+    console.log("Checking signed OAuth delegation");
+    await oauthClient.connect(
+      new StreamableHTTPClientTransport(new URL(mcpSbUrl), {
+        requestInit: { headers: { Authorization: "Bearer " + access_token } },
+      }),
+    );
+    const tools = await oauthClient.listTools();
+    assert.ok(tools.tools.some((t) => t.name === "poros_search"));
+    const found = await oauthClient.callTool({
+      name: "poros_search",
+      arguments: { query: "Frontend", profile: "quick" },
+    });
+    assert.equal(found.isError ?? false, false);
+    assert.ok(found.structuredContent.opportunities.length);
+  } finally {
+    await oauthClient.close();
+  }
 
   // 10. Verify Principal Beta cannot invoke 'mock' through Service Binding MCP Worker
   const betaTransport = new StreamableHTTPClientTransport(new URL(mcpSbUrl), {

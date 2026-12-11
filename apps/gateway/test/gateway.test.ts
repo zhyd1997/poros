@@ -1,3 +1,7 @@
+import {
+  delegationBodyHash,
+  signDelegation,
+} from "@workspace/gateway-contracts";
 import { adminSecretsStore } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -95,8 +99,8 @@ describe("Poros Trusted Provider Gateway Worker", () => {
       status: "ok",
       apiVersion: "v1",
       service: "poros-gateway",
-      appVersion: "0.3.4",
-      contractVersion: "1.1.0",
+      appVersion: "0.4.0",
+      contractVersion: "1.2.0",
     });
     if (healthBody.workerVersionId !== undefined) {
       expect(typeof healthBody.workerVersionId).toBe("string");
@@ -204,6 +208,78 @@ describe("Poros Trusted Provider Gateway Worker", () => {
       expect(line).not.toContain(RESTRICTED_TOKEN);
       expect(line).not.toContain(REVOKED_TOKEN);
     }
+  });
+
+  it("revalidates delegated principal status, body and provider permissions before dispatch", async () => {
+    const keys = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    if (!("privateKey" in keys)) throw new Error("Expected keypair");
+    const iss = "https://mcp.example",
+      aud = "test-gateway";
+    const bindings = {
+      ...env,
+      GATEWAY_DELEGATION_KEYS: JSON.stringify({
+        one: await crypto.subtle.exportKey("jwk", keys.publicKey),
+      }),
+      GATEWAY_DELEGATION_ISSUER: iss,
+      GATEWAY_DELEGATION_AUDIENCE: aud,
+    };
+    const principalConfig = await buildTestPrincipals();
+    let calls = 0;
+    const app = createGatewayApp({
+      now: FIXED_NOW,
+      principalsConfig: principalConfig,
+      logSink: () => {},
+      fetch: async () => {
+        calls++;
+        return new Response("{}");
+      },
+    });
+    const exported = await crypto.subtle.exportKey("jwk", keys.privateKey);
+    if (exported instanceof ArrayBuffer) throw new Error("Expected JWK");
+    const priv = exported;
+    const body = JSON.stringify({
+      operation: "search",
+      input: { query: { text: "Engineer" }, limit: 3 },
+    });
+    async function send(sub: string, sent = body) {
+      const path = "/v1/providers/exa/execute";
+      const authorization = await signDelegation(
+        {
+          iss,
+          aud,
+          sub,
+          kid: "one",
+          path,
+          body: await delegationBodyHash(body),
+          scope: "poros:search",
+          method: "POST",
+          exp: FIXED_NOW().getTime() + 10000,
+        },
+        priv,
+      );
+      return app.fetch(
+        new Request("https://gateway.test" + path, {
+          method: "POST",
+          headers: { authorization, "content-type": "application/json" },
+          body: sent,
+        }),
+        bindings,
+      );
+    }
+    expect((await send("agent-full", "{}")).status).toBe(401);
+    expect((await send("agent-greenhouse-only")).status).toBe(403);
+    for (const id of [
+      "agent-revoked",
+      "agent-disabled",
+      "agent-expired",
+      "unknown",
+    ])
+      expect((await send(id)).status).toBe(401);
+    expect(calls).toBe(0);
   });
 
   it("rejects arbitrary upstream URLs, headers, credential overrides, and oversized payloads before dispatch", async () => {

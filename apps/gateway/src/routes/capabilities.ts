@@ -68,6 +68,9 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
     const payload: CapabilitiesResponse = {
       apiVersion: GATEWAY_API_VERSION,
       principalId: principal.id,
+      ...(c.req.header("poros-capability-features") === "profiles"
+        ? { allowedProfiles: [...(principal.allowedProfiles ?? [])] }
+        : {}),
       providers,
       limits: {
         maxRequestBodyBytes: GATEWAY_LIMITS.maxRequestBodyBytes,

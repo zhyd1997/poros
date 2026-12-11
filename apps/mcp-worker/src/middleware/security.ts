@@ -27,6 +27,10 @@ const CREDENTIAL_QUERY_KEYS = new Set([
   "access_token",
   "bearer",
   "password",
+  "refresh_token",
+  "client_secret",
+  "credential",
+  "code_verifier",
 ]);
 
 /**
@@ -318,7 +322,14 @@ export function createRequestHygieneMiddleware(deps: McpWorkerRuntimeDeps) {
       const normalized = URL.canParse(originHeader)
         ? new URL(originHeader).origin.toLowerCase()
         : null;
-      if (!normalized || !config.allowedOrigins.has(normalized)) {
+      const sameOriginConsent =
+        c.req.path === "/authorize" &&
+        c.env.MCP_AUTH_MODE !== "bearer" &&
+        originHeader === c.env.MCP_OAUTH_ISSUER;
+      if (
+        !sameOriginConsent &&
+        (!normalized || !config.allowedOrigins.has(normalized))
+      ) {
         return jsonMcpError(c, {
           status: 403,
           code: "ORIGIN_NOT_ALLOWED",

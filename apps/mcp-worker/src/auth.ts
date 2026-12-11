@@ -59,11 +59,7 @@ export interface McpAuthTransportContext {
 }
 
 /**
- * Clean authentication seam for the remote MCP Worker.
- *
- * v0.3 implements Gateway-delegated Bearer token verification. Future releases
- * can plug in OAuth 2.1 / OIDC JWT verification behind this interface without
- * modifying MCP tool handlers or Gateway provider dispatch.
+ * Request-scoped authentication interface shared by Bearer and OAuth modes.
  */
 export interface McpRequestAuthenticator {
   authenticate(
@@ -92,7 +88,7 @@ export function extractBearerToken(
 }
 
 /**
- * Default v0.3 authenticator: validates Authorization Bearer header syntax and
+ * Validates Authorization Bearer header syntax and
  * verifies the scoped credential against the Trusted Gateway's read-only
  * `GET /v1/capabilities` endpoint (zero upstream credits, zero cross-request
  * token caching, immediate expiry and revocation enforcement).

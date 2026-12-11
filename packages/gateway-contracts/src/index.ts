@@ -93,3 +93,8 @@ export {
 export { resolveServiceIdentity, type BuildIdentityEnv } from "./identity.js";
 
 export { sanitizeCorrelationId } from "./correlation.js";
+export {
+  delegationBodyHash,
+  signDelegation,
+  verifyDelegation,
+} from "./delegation.js";

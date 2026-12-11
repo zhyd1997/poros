@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "query": "Frontend Engineer",
+  "asOf": "2026-12-07T00:00:00Z",
+  "freshSince": "2026-11-30T00:00:00Z",
+  "judgments": {
+    "10": {"grade": 3, "fresh": true, "availability": "open"},
+    "20": {"grade": 0, "fresh": false, "availability": "removed"},
+    "30": {"grade": 2, "fresh": true, "availability": "unknown"},
+    "40": {"grade": 1, "fresh": false, "availability": "open"}
+  },
+  "feeds": {
+    "board": [["10","Frontend Engineer","2026-12-03","open"],["20","Field Engineer","2026-09-01","removed"]],
+    "index": [["10","Frontend Engineer","2026-12-03","unknown"],["30","UI Developer","2026-12-01","unknown"]],
+    "discovery": [["40","Web Developer","2026-11-12","open"]]
+  }
+}

@@ -1,5 +1,8 @@
 # Poros Gateway HTTP API (`v1`)
 
+In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
+
+
 All request, response, and error contracts are defined once in `@workspace/gateway-contracts` using Zod v4 and converted directly to OpenAPI 3.1.0 via `buildGatewayOpenApiDocument()`.
 
 ## Endpoints

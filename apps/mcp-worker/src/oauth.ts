@@ -1,0 +1,455 @@
+import { GatewayClient } from "@workspace/gateway-client";
+import {
+  delegationBodyHash,
+  signDelegation,
+  isGatewayContractCompatible,
+} from "@workspace/gateway-contracts";
+import {
+  AuthorizationError,
+  authorizationErrorRedirect,
+} from "@cloudflare/workers-oauth-provider";
+import { html } from "hono/html";
+import type { Hono } from "hono";
+import {
+  createGatewayBearerAuthenticator,
+  extractBearerToken,
+  type McpRequestAuthenticator,
+} from "./auth.js";
+import {
+  coordinator,
+  digest,
+  issuer,
+  metadataPath,
+  oauthServer,
+  scopes,
+} from "./oauth-provider.js";
+import {
+  checkEdgeRateLimit,
+  extractTrustedCallerKey,
+} from "./middleware/security.js";
+import { readBoundedRequestBody } from "./stream.js";
+import { resolveGatewayTransport } from "./transport.js";
+import type {
+  McpWorkerAppEnv,
+  McpWorkerBindings,
+  McpWorkerRuntimeDeps,
+} from "./types.js";
+
+// Wrangler serves the public issuer on a proxy and rewrites request.url to the
+// internal runtime address. Loopback issuers therefore match `/mcp` exactly.
+// Public issuers still require the canonical origin.
+export function presentedResourceMatches(requestUrl: string, resource: string) {
+  const url = new URL(requestUrl);
+  if (url.origin + url.pathname === resource) return true;
+  if (url.pathname !== "/mcp") return false;
+  const canonical = new URL(resource);
+  return (
+    canonical.protocol === "http:" &&
+    (canonical.hostname === "127.0.0.1" ||
+      canonical.hostname === "localhost" ||
+      canonical.hostname === "[::1]")
+  );
+}
+
+export function challenge(
+  env: McpWorkerBindings,
+  scope: string,
+  error?: string,
+) {
+  return (
+    'Bearer resource_metadata="' +
+    issuer(env) +
+    metadataPath +
+    '", scope="' +
+    scope +
+    '"' +
+    (error ? ', error="' + error + '"' : "")
+  );
+}
+
+export function modeAuthenticator(): McpRequestAuthenticator {
+  const bearer = createGatewayBearerAuthenticator();
+  return {
+    async authenticate(request, config, deps, lifecycle, context) {
+      const env = context?.env ?? {};
+      if ((env.MCP_AUTH_MODE ?? "bearer") === "bearer")
+        return bearer.authenticate(request, config, deps, lifecycle, context);
+      const header = request.headers.get("authorization");
+      const extracted = extractBearerToken(header);
+      if (
+        "token" in extracted &&
+        env.MCP_AUTH_MODE === "hybrid" &&
+        env
+          .MCP_LEGACY_TOKEN_DIGESTS!.split(",")
+          .includes(await digest(extracted.token))
+      ) {
+        return bearer.authenticate(request, config, deps, lifecycle, context);
+      }
+      const token = "token" in extracted ? extracted.token : undefined;
+      const resource = issuer(env) + "/mcp";
+      const verified =
+        presentedResourceMatches(request.url, resource) &&
+        token &&
+        (await coordinator(env).active(await digest(token)))
+          ? await oauthServer(env).validateToken<{ principalId: string }>(
+              resource,
+              token,
+              env,
+            )
+          : null;
+      if (
+        !verified ||
+        verified.audience !== resource ||
+        verified.expiresAt * 1000 <= Date.now()
+      )
+        return {
+          ok: false,
+          status: 401,
+          code: "AUTHENTICATION_FAILED",
+          message: "OAuth authorization required.",
+          reasonEvent: "mcp.oauth.unauthorized",
+          wwwAuthenticate: challenge(
+            env,
+            "poros:read",
+            header ? "invalid_token" : undefined,
+          ),
+        };
+      if (!verified.scope.includes("poros:read"))
+        return {
+          ok: false,
+          status: 403,
+          code: "AUTHORIZATION_FAILED",
+          message: "Read permission required.",
+          reasonEvent: "mcp.oauth.scope",
+          wwwAuthenticate: challenge(env, "poros:read", "insufficient_scope"),
+        };
+      const principalId = verified.props.principalId;
+      const transport = resolveGatewayTransport(env, config, deps);
+      const marker = "poros-delegation-context";
+      const client = new GatewayClient(
+        {
+          baseUrl: transport.baseUrl,
+          token: marker,
+          allowInsecureLocalhost: transport.allowInsecureLocalhost,
+          timeoutMs: config.requestDeadlineMs,
+        },
+        { fetch: transport.fetch },
+      );
+      const health = await client.health(lifecycle?.signal);
+      if (
+        !isGatewayContractCompatible({
+          clientMinContractVersion: "1.2.0",
+          serverContractVersion: health.contractVersion,
+        }).compatible
+      )
+        return {
+          ok: false,
+          status: 409,
+          code: "PROTOCOL_INCOMPATIBLE",
+          message: "Gateway delegation requires contract 1.2.0.",
+          reasonEvent: "mcp.oauth.gateway_incompatible",
+        };
+      const delegatedFetch: typeof fetch = async (input, init) => {
+        const inner = new Request(input, init);
+        const path = new URL(inner.url).pathname;
+        const read = inner.method === "GET" && path === "/v1/capabilities";
+        if (
+          !read &&
+          (!verified.scope.includes("poros:search") || inner.method !== "POST")
+        )
+          throw new Error("Scope denied");
+        const body = typeof init?.body === "string" ? init.body : "";
+        inner.headers.set(
+          "authorization",
+          await signDelegation(
+            {
+              kid: env.MCP_DELEGATION_KID!,
+              iss: issuer(env),
+              aud: env.MCP_DELEGATION_AUDIENCE!,
+              sub: principalId,
+              method: read ? "GET" : "POST",
+              path,
+              body: await delegationBodyHash(body),
+              scope: read ? "poros:read" : "poros:search",
+              exp: Math.min(
+                Date.now() + 30000,
+                verified.expiresAt * 1000,
+                lifecycle?.deadlineAtMs ?? Infinity,
+              ),
+            },
+            JSON.parse(env.MCP_DELEGATION_PRIVATE_JWK!),
+          ),
+        );
+        return transport.fetch(inner, { redirect: "manual" });
+      };
+      const result = await bearer.authenticate(
+        new Request(request.url, {
+          headers: { authorization: "Bearer " + marker },
+          signal: request.signal,
+        }),
+        config,
+        deps,
+        lifecycle,
+        {
+          ...context,
+          resolveTransport: () => ({ ...transport, fetch: delegatedFetch }),
+        },
+      );
+      if (!result.ok)
+        return result.status === 401
+          ? {
+              ...result,
+              wwwAuthenticate: challenge(env, "poros:read", "invalid_token"),
+            }
+          : result;
+      if (result.caller.principalId !== principalId)
+        throw new Error("Gateway principal mismatch");
+      return {
+        ...result,
+        caller: { ...result.caller, delegatedFetch, scopes: verified.scope },
+      };
+    },
+  };
+}
+
+export function registerOAuth(
+  app: Hono<McpWorkerAppEnv>,
+  deps: McpWorkerRuntimeDeps,
+) {
+  app.on(
+    ["GET", "POST"],
+    [
+      metadataPath,
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-authorization-server",
+      "/oauth/register",
+      "/oauth/token",
+      "/authorize",
+    ],
+    async (c) => {
+      const env = c.env;
+      if ((env.MCP_AUTH_MODE ?? "bearer") === "bearer") return c.notFound();
+      const url = new URL(c.req.url);
+      const origin = issuer(env);
+      if (url.origin !== origin || url.href.length > 8192)
+        return c.json({ error: "invalid_request" }, 400);
+      if (url.pathname === "/authorize" || c.req.method === "POST") {
+        const rate = await checkEdgeRateLimit(
+          env.RL_MCP_UNAUTHENTICATED,
+          "oauth:" + url.pathname + ":" + extractTrustedCallerKey(c.req.raw),
+        );
+        if (rate.outcome !== "allowed")
+          return c.json(
+            { error: "temporarily_unavailable" },
+            rate.outcome === "rate-limited" ? 429 : 503,
+          );
+      }
+      const server = oauthServer(env);
+      const api = server.getOAuthApi(env);
+      let req = c.req.raw;
+      if (req.method === "POST") {
+        const bounded = await readBoundedRequestBody(
+          req,
+          16384,
+          AbortSignal.any([
+            req.signal,
+            AbortSignal.timeout(c.get("config").requestDeadlineMs),
+          ]),
+        );
+        if (!bounded.ok)
+          return c.json(
+            { error: "invalid_request" },
+            bounded.reason === "aborted" ? 408 : bounded.status,
+          );
+        req = new Request(req, {
+          method: "POST",
+          body: new Uint8Array(bounded.bytes),
+        });
+      }
+      if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+        if (req.method !== "GET")
+          return c.json({ error: "invalid_request" }, 405);
+        return c.json({
+          resource: origin + "/mcp",
+          authorization_servers: [origin],
+          scopes_supported: ["poros:read"],
+          bearer_methods_supported: ["header"],
+        });
+      }
+      try {
+        if (url.pathname === "/authorize") {
+          if (req.method === "GET") {
+            const auth = await api.parseAuthRequest(req);
+            const invalidPkce =
+              !auth.codeChallenge || auth.codeChallengeMethod !== "S256";
+            if (
+              invalidPkce ||
+              !auth.scope.includes("poros:read") ||
+              auth.scope.some((s) => !scopes.includes(s))
+            ) {
+              return new Response(null, {
+                status: 303,
+                headers: {
+                  location: authorizationErrorRedirect(
+                    auth,
+                    invalidPkce ? "invalid_request" : "invalid_scope",
+                  ),
+                  "referrer-policy": "no-referrer",
+                  "cache-control": "no-store",
+                },
+              });
+            }
+            const info = await api.describeConsent(auth);
+            const { handle, headers } = await api.beginConsent(auth);
+            headers.set("content-type", "text/html; charset=utf-8");
+            headers.set("cache-control", "no-store");
+            headers.set("referrer-policy", "no-referrer");
+            headers.set(
+              "content-security-policy",
+              `default-src 'none'; form-action 'self' ${new URL(auth.redirectUri).origin}; frame-ancestors 'none'; base-uri 'none'`,
+            );
+            return new Response(
+              String(
+                await html`<!doctype html>
+                  <html lang="en">
+                    <meta charset="utf-8" />
+                    <meta
+                      name="viewport"
+                      content="width=device-width,initial-scale=1"
+                    />
+                    <title>Authorize Poros</title>
+                    <main>
+                      <h1>Connect to Poros</h1>
+                      <p>
+                        ${info.clientName} requests access. You will return to
+                        ${info.redirectHost}.
+                      </p>
+                      <p>Permissions: ${auth.scope.join(", ")}.</p>
+                      <p>
+                        Search permission allows this client to use your
+                        principal’s provider quota. Offline access allows it to
+                        refresh its connection.
+                      </p>
+                      <form method="post" action="/authorize">
+                        <input
+                          type="hidden"
+                          name="handle"
+                          value="${handle}"
+                        /><label
+                          >Gateway principal token
+                          <input
+                            type="password"
+                            name="credential"
+                            maxlength="512"
+                            autocomplete="off" /></label
+                        ><button name="decision" value="approve">Approve</button
+                        ><button name="decision" value="deny">Deny</button>
+                      </form>
+                    </main>
+                  </html>`,
+              ),
+              { headers },
+            );
+          }
+          if (
+            req.headers.get("origin") !== origin ||
+            !req.headers
+              .get("content-type")
+              ?.startsWith("application/x-www-form-urlencoded")
+          )
+            return c.json({ error: "invalid_request" }, 403);
+          const form = new URLSearchParams(await req.clone().text());
+          const handle = form.get("handle") ?? "";
+          const decision = form.get("decision");
+          if (decision !== "approve" && decision !== "deny")
+            return c.json({ error: "invalid_request" }, 400);
+          const consent =
+            decision === "approve"
+              ? await api.approveConsent(req, handle)
+              : await api.denyConsent(req, handle);
+          if (
+            !(await coordinator(env).claim(
+              "consent:" + (await digest(handle)),
+              3600,
+            ))
+          )
+            return c.json({ error: "invalid_request" }, 400);
+          if ("redirectTo" in consent)
+            return new Response(null, {
+              status: 303,
+              headers: consent.headers,
+            });
+          const credential = form.get("credential") ?? "";
+          if (!/^[!-~]{8,512}$/.test(credential))
+            return c.json({ error: "access_denied" }, 403);
+          const proof = await createGatewayBearerAuthenticator().authenticate(
+            new Request(origin, {
+              headers: { authorization: "Bearer " + credential },
+              signal: AbortSignal.timeout(c.get("config").requestDeadlineMs),
+            }),
+            c.get("config"),
+            deps,
+            undefined,
+            { env, correlationId: c.get("requestId") },
+          );
+          if (!proof.ok)
+            return c.json({ error: "access_denied" }, proof.status);
+          const principalId = proof.caller.principalId;
+          const completed = await api.completeAuthorization({
+            request: consent.request,
+            userId: await digest(principalId),
+            scope: consent.request.scope,
+            metadata: {},
+            props: { principalId },
+            revokeExistingGrants: false,
+          });
+          const code = new URL(completed.redirectTo).searchParams.get("code");
+          if (!code) throw new Error("Authorization code unavailable");
+          await coordinator(env).registerCode(await digest(code));
+          consent.headers.set("location", completed.redirectTo);
+          consent.headers.set("referrer-policy", "no-referrer");
+          return new Response(null, { status: 303, headers: consent.headers });
+        }
+        if (
+          url.pathname === "/oauth/register" &&
+          req.method === "POST" &&
+          !(await coordinator(env).admitRegistration())
+        )
+          return c.json({ error: "temporarily_unavailable" }, 429);
+        let result;
+        if (url.pathname === "/oauth/token") {
+          if (
+            req.method !== "POST" ||
+            !req.headers
+              .get("content-type")
+              ?.startsWith("application/x-www-form-urlencoded")
+          )
+            return c.json({ error: "invalid_request" }, 400);
+          result = await coordinator(env).exchange(req);
+        } else
+          result = await server.fetch(
+            req,
+            env,
+            c.executionCtx as ExecutionContext,
+          );
+        const headers = new Headers(result.headers);
+        headers.delete("access-control-allow-origin");
+        headers.set("cache-control", "no-store");
+        return new Response(result.body, { status: result.status, headers });
+      } catch (error) {
+        if (error instanceof AuthorizationError) {
+          if (error.redirectTo)
+            return new Response(null, {
+              status: 303,
+              headers: {
+                location: error.redirectTo,
+                "referrer-policy": "no-referrer",
+              },
+            });
+          return c.json({ error: "invalid_request" }, 400);
+        }
+        return c.json({ error: "temporarily_unavailable" }, 503);
+      }
+    },
+  );
+}

@@ -1,4 +1,9 @@
 import {
+  executionProfiles,
+  executionProfileSchema,
+  type ExecutionProfile,
+} from "@workspace/core";
+import {
   EXECUTION_LIMITS,
   describeProviderFilterCapabilities,
   employmentType,
@@ -109,7 +114,7 @@ export interface AgentCallContext {
 
 export interface AgentRuntimeAuthMetadata {
   readonly required: boolean;
-  readonly scheme: "bearer-token" | "none";
+  readonly scheme: "bearer-token" | "oauth" | "none";
   readonly credentialSource:
     | "http-authorization-header"
     | "runtime-environment"
@@ -521,6 +526,108 @@ export class AgentRuntime {
     return merged;
   }
 
+  #profiles(names: readonly ExecutionProfile[]) {
+    return names.map((name) => {
+      const preset = executionProfiles[name];
+      return {
+        ...preset,
+        name,
+        providers: Math.min(preset.providers, this.hostBounds.maxProviders),
+        totalRequestBudget: Math.min(
+          preset.totalRequestBudget,
+          this.hostBounds.maxTotalRequestBudget,
+        ),
+        retries: Math.min(preset.retries, this.hostBounds.maxRetries),
+        maxResults: Math.min(preset.maxResults, this.hostBounds.maxResults),
+      };
+    });
+  }
+
+  async #profile(
+    input: AgentSearchInput,
+    context?: AgentCallContext,
+    checkGateway = true,
+  ) {
+    if (!input.profile) {
+      if (!input.providers?.length)
+        throw new AgentRuntimeError({
+          code: "INVALID_INPUT",
+          message: "Select providers or a named execution profile.",
+        });
+      return { ...input, providers: input.providers };
+    }
+    if (
+      !checkGateway &&
+      this.executionMode === "gateway" &&
+      !context?.gatewayCapabilities
+    )
+      throw new AgentRuntimeError({
+        code: "INVALID_INPUT",
+        message: "Profile authorization requires Gateway capabilities.",
+      });
+    const catalog = await this.listProviders(
+      { includeUnsupported: false },
+      context,
+    );
+    const names =
+      this.executionMode === "gateway"
+        ? (catalog.allowedProfiles ?? [])
+        : executionProfileSchema.options;
+    const preset = this.#profiles(names).find((p) => p.name === input.profile);
+    if (!preset)
+      throw new AgentRuntimeError({
+        code: "AUTHORIZATION_FAILED",
+        message: "Execution profile is unavailable for this principal.",
+      });
+    const available = catalog.providers
+      .filter(
+        (p) => p.available && p.authorized && p.operations.includes("search"),
+      )
+      .map((p) => p.id);
+    const providers = input.providers ?? available.slice(0, preset.providers);
+    if (
+      !providers.length ||
+      providers.length > preset.providers ||
+      providers.some((id) => !available.includes(id))
+    )
+      throw new AgentRuntimeError({
+        code: "INVALID_INPUT",
+        message: "Provider selection exceeds available profile coverage.",
+      });
+    const execution = {
+      totalRequestBudget: preset.totalRequestBudget,
+      maxResults: preset.maxResults,
+      retries: preset.retries,
+      ...input.execution,
+    };
+    if (
+      execution.totalRequestBudget > preset.totalRequestBudget ||
+      execution.maxResults > preset.maxResults ||
+      execution.retries > preset.retries
+    )
+      throw new AgentRuntimeError({
+        code: "LIMIT_EXCEEDED",
+        message: "Requested execution exceeds the selected profile.",
+      });
+    const providerOptions = { ...input.providerOptions };
+    if (input.profile === "deep") {
+      for (const id of providers)
+        if (id === "exa" || id === "firecrawl")
+          providerOptions[id] = {
+            scopeStrategy: "per-scope",
+            ...this.#options.defaultProviderOptions?.[id],
+            ...providerOptions[id],
+          };
+    }
+    return {
+      ...input,
+      providers,
+      execution,
+      providerOptions,
+      response: { projection: preset.projection, ...input.response },
+    };
+  }
+
   getCapabilities(context?: AgentCallContext): AgentCapabilitiesResult {
     const availableExecutionModes: ExecutionMode[] = this.#options
       .availableExecutionModes
@@ -561,6 +668,11 @@ export class AgentRuntime {
       schemaVersion: AGENT_SCHEMA_VERSION,
       porosVersion: this.version,
       supportedSearchSchemaVersions: [1],
+      profiles: this.#profiles(
+        this.executionMode === "gateway"
+          ? (gatewayCaps?.allowedProfiles ?? [])
+          : executionProfileSchema.options,
+      ),
       executionMode: this.executionMode,
       availableExecutionModes,
       responseProjections: [...responseProjectionSchema.options],
@@ -880,6 +992,7 @@ export class AgentRuntime {
           schemaVersion: AGENT_SCHEMA_VERSION,
           executionMode: "gateway",
           principalId: capabilities.principalId,
+          allowedProfiles: capabilities.allowedProfiles ?? [],
           summary: buildListProvidersSummary(providers),
           providers,
           limits: {
@@ -1172,7 +1285,31 @@ export class AgentRuntime {
       });
     }
 
-    const input = parsed.data;
+    let input;
+    try {
+      input = await this.#profile(parsed.data, context, checkGateway);
+    } catch (error) {
+      if (
+        !(error instanceof AgentRuntimeError) ||
+        ["REQUEST_CANCELLED", "REQUEST_TIMEOUT"].includes(error.code)
+      )
+        throw error;
+      return validateRequestResultSchema.parse({
+        schemaVersion: AGENT_SCHEMA_VERSION,
+        valid: false,
+        executionMode: this.executionMode,
+        validationScope: { local: true, gateway: false },
+        issues: [
+          {
+            severity: "error",
+            scope: "local",
+            path: "profile",
+            code: error.code.toLowerCase(),
+            message: error.message,
+          },
+        ],
+      });
+    }
     const uniqueProviders = [...new Set(input.providers)];
 
     // 4. Provider count against host bounds.
@@ -1894,7 +2031,7 @@ export class AgentRuntime {
       });
     }
 
-    const input = parsed.data;
+    const input = await this.#profile(parsed.data, context);
     const uniqueProviders = [...new Set(input.providers)];
 
     // 3. Enforce host provider count limit.
