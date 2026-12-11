@@ -50,6 +50,9 @@ export type McpAuthResult =
       readonly failureKind?: McpFailureKind;
       readonly upstreamStatus?: number;
       readonly gatewayRequestId?: string;
+      /** Bounded OAuth scope diagnostics; never include token material. */
+      readonly requiredScope?: string;
+      readonly missingScope?: string;
     };
 
 export interface McpAuthTransportContext {

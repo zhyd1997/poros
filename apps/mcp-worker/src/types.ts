@@ -74,6 +74,9 @@ export interface McpWorkerLogEntry {
   readonly status: number;
   readonly durationMs: number;
   readonly errorCode?: string;
+  /** Bounded OAuth scope diagnostics; never include token material. */
+  readonly requiredScope?: string;
+  readonly missingScope?: string;
 }
 
 export interface McpWorkerConfig {

@@ -2,8 +2,8 @@
 
 In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
 
-
 **Verification Status**:
+
 - **Verified (offline)**: `@modelcontextprotocol/client` (`2025`-era and `2026-07-28` protocol negotiation), JSON and SSE framing, HTTP and Cloudflare Service Binding transports, Bearer and local OAuth delegation, sanitized structured diagnostics, and local multi-Worker Wrangler E2E (`pnpm --filter @workspace/mcp-worker test`, `test:e2e`, and `test:oauth-browser`).
 - **Verified (production initialization, v0.3.1)**: `GET /health` (HTTP 200) on both Gateway and MCP Worker, `GET /v1/capabilities` with a valid Bearer token (HTTP 200), and `POST /mcp` `initialize` (HTTP 200 valid SSE JSON-RPC) after enabling `global_fetch_strictly_public`. That session did not exercise OAuth.
 - **Verified (production, operator-reported, 2026-12-11)**: ChatGPT OAuth with Dynamic Client Registration and one real `poros_search`. Not re-run by documentation review. See [chatgpt.md](chatgpt.md).
@@ -11,11 +11,11 @@ In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. G
 
 ## Choose an authentication method
 
-| Client capability | Set `MCP_AUTH_MODE` | What the client sends |
-| --- | --- | --- |
-| Static header only | `bearer` or omit it | `Authorization: Bearer <Gateway principal token>` |
-| Browser OAuth and Dynamic Client Registration | `oauth` | Nothing until the OAuth dance. Then `Authorization: Bearer <access token>` |
-| Both, on one URL | `hybrid` | OAuth access tokens, or a legacy principal token whose SHA-256 is in `MCP_LEGACY_TOKEN_DIGESTS` |
+| Client capability                             | Set `MCP_AUTH_MODE` | What the client sends                                                                           |
+| --------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------- |
+| Static header only                            | `bearer` or omit it | `Authorization: Bearer <Gateway principal token>`                                               |
+| Browser OAuth and Dynamic Client Registration | `oauth`             | Nothing until the OAuth dance. Then `Authorization: Bearer <access token>`                      |
+| Both, on one URL                              | `hybrid`            | OAuth access tokens, or a legacy principal token whose SHA-256 is in `MCP_LEGACY_TOKEN_DIGESTS` |
 
 Use OAuth for ChatGPT. Use Bearer for the CLI-to-Gateway path and for MCP hosts that only support a static header. Hybrid keeps existing Bearer clients working while OAuth clients register. Do not send the Gateway principal token as the MCP access token in `oauth` mode. That token is typed into the consent form, and the Gateway checks it. The MCP Worker then gives the client a separate access token.
 
@@ -39,6 +39,7 @@ During initial `v0.3.1` production integration, `apps/gateway` `/health` and `/v
 Adding Cloudflare's `global_fetch_strictly_public` compatibility flag resolved the initialization failure and produced an HTTP 200 SSE JSON-RPC response (`protocolVersion: "2025-06-18"`). This strongly indicates a same-account Cloudflare Worker-to-Worker `fetch()` routing limitation (note: the original underlying Cloudflare error payload was not captured during the incident, so a specific Cloudflare error code such as Error 1042 is not asserted as conclusively confirmed).
 
 `v0.3.2` addresses this in three ways:
+
 1. Persists `"compatibility_flags": ["global_fetch_strictly_public"]` in `apps/mcp-worker/wrangler.jsonc` and `wrangler.example.jsonc` so subsequent deployments never lose the verified HTTP workaround.
 2. Introduces native **Cloudflare Service Binding** transport (`MCP_GATEWAY_TRANSPORT=service-binding` with `env.GATEWAY` bound to `poros-gateway-production`) as the recommended production Worker-to-Worker path while keeping portable `http` transport supported.
 3. Adds sanitized internal diagnostic logging (`transport`, `failureKind`, `upstreamStatus`, `gatewayRequestId`) and an opt-in production smoke test (`pnpm smoke:mcp-production`).
@@ -82,27 +83,27 @@ Upstream Search Providers
 
 ## Endpoints
 
-| Method | Path | Auth | Purpose |
-| --- | --- | --- | --- |
-| `GET` | `/health` | Public | Liveness (`status`, `service`, `version` from `POROS_VERSION`, currently `0.4.1`, plus optional `contractVersion`, `appVersion`, `gitSha`, `buildId`, `workerVersionId`). |
-| `POST` | `/mcp` | Bearer principal token, or OAuth access token when that mode is enabled | Stateless Streamable HTTP MCP for `2026-07-28` and `2025`-era clients. |
-| `GET` / `DELETE` | `/mcp` | Same as `POST` when the route is reached | `405 Method Not Allowed` (`Allow: POST`). |
-| `GET` | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | Public. 404 in Bearer mode | Protected-resource metadata. `resource` is `<issuer>/mcp`. |
-| `GET` | `/.well-known/oauth-authorization-server` | Public. 404 in Bearer mode | Issuer metadata, including S256 and `/oauth/register`. |
-| `POST` | `/oauth/register` | Public. 404 in Bearer mode | Dynamic client registration. |
-| `GET` / `POST` | `/authorize` | Browser. 404 in Bearer mode | Consent. `POST` requires the issuer `Origin`. |
-| `POST` | `/oauth/token` | Client. 404 in Bearer mode | Code exchange, refresh, and RFC 7009 revocation. |
+| Method           | Path                                                                                    | Auth                                                                    | Purpose                                                                                                                                                                   |
+| ---------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`            | `/health`                                                                               | Public                                                                  | Liveness (`status`, `service`, `version` from `POROS_VERSION`, currently `0.4.2`, plus optional `contractVersion`, `appVersion`, `gitSha`, `buildId`, `workerVersionId`). |
+| `POST`           | `/mcp`                                                                                  | Bearer principal token, or OAuth access token when that mode is enabled | Stateless Streamable HTTP MCP for `2026-07-28` and `2025`-era clients.                                                                                                    |
+| `GET` / `DELETE` | `/mcp`                                                                                  | Same as `POST` when the route is reached                                | `405 Method Not Allowed` (`Allow: POST`).                                                                                                                                 |
+| `GET`            | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | Public. 404 in Bearer mode                                              | Protected-resource metadata. `resource` is `<issuer>/mcp`.                                                                                                                |
+| `GET`            | `/.well-known/oauth-authorization-server`                                               | Public. 404 in Bearer mode                                              | Issuer metadata, including S256 and `/oauth/register`.                                                                                                                    |
+| `POST`           | `/oauth/register`                                                                       | Public. 404 in Bearer mode                                              | Dynamic client registration.                                                                                                                                              |
+| `GET` / `POST`   | `/authorize`                                                                            | Browser. 404 in Bearer mode                                             | Consent. `POST` requires the issuer `Origin`.                                                                                                                             |
+| `POST`           | `/oauth/token`                                                                          | Client. 404 in Bearer mode                                              | Code exchange, refresh, and RFC 7009 revocation.                                                                                                                          |
 
 OAuth routes exist only when `MCP_AUTH_MODE` is `oauth` or `hybrid`. Sequence diagrams are in [oauth.md](../oauth.md).
 
 ## Transport Configuration
 
-| Variable / Binding | Values | Purpose |
-| --- | --- | --- |
-| `MCP_GATEWAY_TRANSPORT` | `"service-binding"` \| `"http"` (default `"http"` when unset) | Selects how `apps/mcp-worker` communicates with `apps/gateway`. Any other value fails closed (`500 INTERNAL_ERROR`). |
-| `services` (`GATEWAY`) | `{ "binding": "GATEWAY", "service": "poros-gateway-production" }` | Required in `"service-binding"` mode. Non-inheritable in Wrangler — must be defined in `env.production`. |
-| `MCP_GATEWAY_URL` | `https://...` (or loopback `http://` in local dev) | Required in `"http"` mode; optional in `"service-binding"` mode (can be kept for fast rollback to HTTP). |
-| `compatibility_flags` | `["global_fetch_strictly_public"]` | Defined at top level of `wrangler.jsonc` (inherited by `env.production`) so portable HTTP deployments remain reliable on same-account Workers. |
+| Variable / Binding      | Values                                                            | Purpose                                                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_GATEWAY_TRANSPORT` | `"service-binding"` \| `"http"` (default `"http"` when unset)     | Selects how `apps/mcp-worker` communicates with `apps/gateway`. Any other value fails closed (`500 INTERNAL_ERROR`).                           |
+| `services` (`GATEWAY`)  | `{ "binding": "GATEWAY", "service": "poros-gateway-production" }` | Required in `"service-binding"` mode. Non-inheritable in Wrangler — must be defined in `env.production`.                                       |
+| `MCP_GATEWAY_URL`       | `https://...` (or loopback `http://` in local dev)                | Required in `"http"` mode; optional in `"service-binding"` mode (can be kept for fast rollback to HTTP).                                       |
+| `compatibility_flags`   | `["global_fetch_strictly_public"]`                                | Defined at top level of `wrangler.jsonc` (inherited by `env.production`) so portable HTTP deployments remain reliable on same-account Workers. |
 
 ## Local Development
 
@@ -178,6 +179,7 @@ Deploy both Workers from the **same git revision**. Deployment is ordered but no
 ### Portable HTTP Deployment (Non-Service-Binding Mode)
 
 If `apps/gateway` runs in a different Cloudflare account or external host:
+
 - Set `MCP_GATEWAY_TRANSPORT="http"` and `MCP_GATEWAY_URL="https://gateway.yourdomain.com"` (`MCP_GATEWAY_ALLOW_INSECURE_LOCAL="false"`).
 - Omit the `services` block and preserve `"compatibility_flags": ["global_fetch_strictly_public"]`.
 
@@ -223,21 +225,21 @@ pnpm smoke:mcp-production
 }
 ```
 
-| `failureKind` | Meaning & Remediation |
-| --- | --- |
-| `protocol_incompatible` | MCP Worker minimum Gateway contract is newer than the deployed Gateway. Deploy matching Worker revisions from the same SHA, or roll back to a compatible pair. |
-| `quota_exhausted` | Gateway daily quota exceeded (distinct from burst rate limiting). |
-| `authorization_rejected` | Authenticated principal is not authorized for the requested operation. |
-| `service_binding_missing` | `MCP_GATEWAY_TRANSPORT="service-binding"` is set but `env.GATEWAY` is not bound. Verify `env.production.services` in `wrangler.jsonc` and redeploy with `--env production`. |
-| `service_binding_invalid` | `env.GATEWAY` binding does not expose `.fetch()`. Check Worker binding configuration. |
-| `cloudflare_infra_error` | Non-Gateway Cloudflare infrastructure error (`520`–`530` or Cloudflare edge error response without Poros `X-Request-Id`). Verify `global_fetch_strictly_public` in HTTP mode or switch to Service Binding. |
-| `transport_error` | Network/transport failure before receiving an HTTP response (`upstreamStatus` omitted). Check Gateway availability or Service Binding target name. |
-| `gateway_http_error` | Gateway responded with a structured HTTP error (`upstreamStatus` and `gatewayRequestId` recorded). Correlate `gatewayRequestId` in `apps/gateway` Workers Logs. |
-| `invalid_gateway_response` | Non-JSON, unexpected redirect (`3xx`), or oversized Gateway response (`upstreamStatus` recorded). Check routing/proxy in front of Gateway. |
-| `schema_validation_failed` | Gateway returned HTTP 200 JSON that did not match expected v1 contracts. Check version skew between `apps/mcp-worker` and `apps/gateway`. |
-| `auth_rejected` | Missing, malformed, invalid, expired, or revoked Bearer token (`401`). |
-| `rate_limited` | Gateway returned `429` (`RATE_LIMIT_EXCEEDED` / `QUOTA_EXCEEDED`). Check principal tier limits and `RL_PREAUTH` ceiling. |
-| `timeout` / `cancelled` | Request exceeded `MCP_REQUEST_DEADLINE_MS` (`504`) or caller disconnected (`408`). |
+| `failureKind`              | Meaning & Remediation                                                                                                                                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocol_incompatible`    | MCP Worker minimum Gateway contract is newer than the deployed Gateway. Deploy matching Worker revisions from the same SHA, or roll back to a compatible pair.                                             |
+| `quota_exhausted`          | Gateway daily quota exceeded (distinct from burst rate limiting).                                                                                                                                          |
+| `authorization_rejected`   | Authenticated principal is not authorized for the requested operation.                                                                                                                                     |
+| `service_binding_missing`  | `MCP_GATEWAY_TRANSPORT="service-binding"` is set but `env.GATEWAY` is not bound. Verify `env.production.services` in `wrangler.jsonc` and redeploy with `--env production`.                                |
+| `service_binding_invalid`  | `env.GATEWAY` binding does not expose `.fetch()`. Check Worker binding configuration.                                                                                                                      |
+| `cloudflare_infra_error`   | Non-Gateway Cloudflare infrastructure error (`520`–`530` or Cloudflare edge error response without Poros `X-Request-Id`). Verify `global_fetch_strictly_public` in HTTP mode or switch to Service Binding. |
+| `transport_error`          | Network/transport failure before receiving an HTTP response (`upstreamStatus` omitted). Check Gateway availability or Service Binding target name.                                                         |
+| `gateway_http_error`       | Gateway responded with a structured HTTP error (`upstreamStatus` and `gatewayRequestId` recorded). Correlate `gatewayRequestId` in `apps/gateway` Workers Logs.                                            |
+| `invalid_gateway_response` | Non-JSON, unexpected redirect (`3xx`), or oversized Gateway response (`upstreamStatus` recorded). Check routing/proxy in front of Gateway.                                                                 |
+| `schema_validation_failed` | Gateway returned HTTP 200 JSON that did not match expected v1 contracts. Check version skew between `apps/mcp-worker` and `apps/gateway`.                                                                  |
+| `auth_rejected`            | Missing, malformed, invalid, expired, or revoked Bearer token (`401`).                                                                                                                                     |
+| `rate_limited`             | Gateway returned `429` (`RATE_LIMIT_EXCEEDED` / `QUOTA_EXCEEDED`). Check principal tier limits and `RL_PREAUTH` ceiling.                                                                                   |
+| `timeout` / `cancelled`    | Request exceeded `MCP_REQUEST_DEADLINE_MS` (`504`) or caller disconnected (`408`).                                                                                                                         |
 
 ## Rollback to Portable HTTP Transport
 

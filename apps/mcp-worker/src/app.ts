@@ -15,6 +15,7 @@ import {
   type McpRequestAuthenticator,
 } from "./auth.js";
 import { resolveMcpIdentity } from "./identity.js";
+import { defaultResourceChallengeScope } from "./oauth-provider.js";
 import {
   createRequestHygieneMiddleware,
   emitMcpLog,
@@ -213,6 +214,8 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           transport: config.gatewayTransport,
           failureKind: authResult.failureKind,
           upstreamStatus: authResult.upstreamStatus,
+          requiredScope: authResult.requiredScope,
+          missingScope: authResult.missingScope,
           deps: options,
         });
       }
@@ -273,6 +276,8 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           transport: config.gatewayTransport,
           failureKind: authResult.failureKind,
           upstreamStatus: authResult.upstreamStatus,
+          requiredScope: authResult.requiredScope,
+          missingScope: authResult.missingScope,
           deps: options,
         });
       }
@@ -357,10 +362,12 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
             status: 403,
             code: "AUTHORIZATION_FAILED",
             message: "Search permission required.",
-            event: "mcp.oauth.scope",
+            event: "mcp.oauth.insufficient_scope",
+            requiredScope: defaultResourceChallengeScope,
+            missingScope: "poros:search",
             wwwAuthenticate: challenge(
               c.env,
-              "poros:read poros:search",
+              defaultResourceChallengeScope,
               "insufficient_scope",
             ),
             deps: options,

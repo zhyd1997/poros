@@ -8,6 +8,7 @@ The MCP Worker serves one canonical resource, the issuer origin followed by `/mc
 2. The browser opens `/authorize` with S256 PKCE. The consent page shows the Poros wordmark, a “Connect to Poros” heading, the self-reported client name, the full callback host, and only the scopes that were requested, with human-readable permission labels (`Discover Poros tools`, `Search job opportunities`, `Maintain connection`) and technical scope identifiers as secondary metadata. Dynamically registered client names are treated as unverified metadata. The user may Cancel (`decision=deny`) without a credential, or Authorize (`decision=approve`) after entering their **Poros Access Token** (the existing Gateway principal token) on the canonical Poros origin. The Worker verifies ownership through the read-only Gateway capabilities call and discards the credential. A shared principal represents shared entitlement. Give individual users separate principals when individual attribution matters. Never reassign a principal ID to a different owner.
 
    Consent HTML uses `Referrer-Policy: same-origin`. Native form POSTs therefore send a real same-origin `Origin` header that passes strict CSRF checks. `no-referrer` on that page would make Chrome send `Origin: null`, which Poros rejects with `403 ORIGIN_NOT_ALLOWED`. Approve and Cancel answer on that same origin with a completion page (“Authorization approved” or “Authorization cancelled”). The page opens the exact registered redirect URI with `location.replace` under `Referrer-Policy: no-referrer`, so the authorization code and state are not placed on a `Referer`. Styles are authorized with a deterministic CSP `style-src` hash. Null and unrelated origins remain rejected. Do not allow null or wildcard origins. Browser-facing failures classify authentication, authorization, rate-limit, timeout, and temporary Gateway issues separately and tell the user to restart from the requesting application; machine OAuth endpoints keep JSON `access_denied` (or other existing JSON codes) with the authenticator status.
+
 3. The Agent exchanges its single-use code at `/oauth/token`. Poros enforces a five-minute code lifetime. `poros:read` permits MCP initialization, provider and tool discovery, and validation. `poros:search` additionally permits bounded execution, including expansion when Gateway policy permits it. Request `offline_access` to receive a refresh token. Use the same token endpoint with the RFC 7009 revocation form to revoke an access token or revoke a grant using its refresh token.
 4. MCP verifies the access token for the canonical resource, checks its expiry and scopes, then signs each internal request with ECDSA P-256/SHA-256. A public issuer accepts the token only when the request origin and path are exactly that resource. A loopback issuer also accepts `/mcp` when local Wrangler rewrites the request onto its internal address. The claims bind issuer, Gateway audience, principal ID, key ID, method, provider path, operation body digest and expiration. The internal credential expires within 30 seconds and the remaining MCP deadline. Gateway verifies it using a local public key ring. Every execution reloads the current principal policy and passes through the existing provider authorization, rate limiting, quota reservation and secret resolution. Keep HTTP access logs and tracing configured to exclude authorization headers, bodies and OAuth query strings. A stolen delegation can be replayed for the same request during its brief lifetime. TLS or a Service Binding protects that hop.
 
@@ -15,17 +16,19 @@ Field names, which Worker owns them, and the Wrangler inheritance rule are in [C
 
 ## What the implementation supports
 
-| Capability | Status |
-| --- | --- |
-| OAuth discovery, S256 PKCE, authorization code, refresh, RFC 7009 revocation | Implemented |
-| Dynamic client registration for public HTTPS clients | Implemented. Registration creates no principal |
-| Consent against an existing Gateway principal | Implemented |
-| Bearer tokens on MCP | Implemented. Default when `MCP_AUTH_MODE` is unset |
-| Hybrid Bearer plus OAuth | Implemented. Legacy digest list, then Gateway validation |
-| Signed Gateway delegation | Implemented on contract `1.2.0` |
-| Client ID Metadata Documents, OIDC claims, separate authorization Worker | Not implemented |
+| Capability                                                                   | Status                                                   |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------- |
+| OAuth discovery, S256 PKCE, authorization code, refresh, RFC 7009 revocation | Implemented                                              |
+| Dynamic client registration for public HTTPS clients                         | Implemented. Registration creates no principal           |
+| Consent against an existing Gateway principal                                | Implemented                                              |
+| Bearer tokens on MCP                                                         | Implemented. Default when `MCP_AUTH_MODE` is unset       |
+| Hybrid Bearer plus OAuth                                                     | Implemented. Legacy digest list, then Gateway validation |
+| Signed Gateway delegation                                                    | Implemented on contract `1.2.0`                          |
+| Client ID Metadata Documents, OIDC claims, separate authorization Worker     | Not implemented                                          |
 
-Protected-resource metadata advertises `scopes_supported: ["poros:read"]` and `bearer_methods_supported: ["header"]`. The authorization server is configured with `poros:read`, `poros:search`, and `offline_access`. Clients learn the search and offline scopes from authorization-server metadata and the consent screen, not from that protected-resource list alone.
+Protected-resource metadata advertises `scopes_supported: ["poros:read", "poros:search"]` and `bearer_methods_supported: ["header"]`. The initial `401` WWW-Authenticate challenge on `/mcp` requests `scope="poros:read poros:search"`. The authorization server also supports `offline_access` for refresh tokens. `offline_access` is not a resource execution permission and is not listed on protected-resource metadata.
+
+This default discovery path exists so MCP clients that select scopes from the protected-resource document or the initial challenge (and that do not reliably perform step-up authorization) can obtain both discovery and search permissions in one consent. Clients that still request only `poros:read` keep working for initialize and tool listing; `poros_search` continues to return `403` with `insufficient_scope` until the user approves `poros:search`.
 
 ## OAuth authorization
 
@@ -106,25 +109,25 @@ sequenceDiagram
 
 ## Modes and storage
 
-| Operator setting | Legacy Gateway bearer | OAuth access token | Gateway transport |
-| --- | --- | --- | --- |
-| `bearer` or absent | Accepted | Rejected | Service Binding or HTTPS |
-| `oauth` | Rejected at MCP | Accepted | Service Binding or HTTPS |
-| `hybrid` | Exact configured digest and Gateway validation | Accepted | Service Binding or HTTPS |
+| Operator setting   | Legacy Gateway bearer                          | OAuth access token | Gateway transport        |
+| ------------------ | ---------------------------------------------- | ------------------ | ------------------------ |
+| `bearer` or absent | Accepted                                       | Rejected           | Service Binding or HTTPS |
+| `oauth`            | Rejected at MCP                                | Accepted           | Service Binding or HTTPS |
+| `hybrid`           | Exact configured digest and Gateway validation | Accepted           | Service Binding or HTTPS |
 
 The principal token remains usable as browser proof of entitlement in OAuth-only mode. Local stdio and CLI use their existing credentials. Hybrid dispatch checks the operator’s legacy digest list once. An OAuth validation failure ends the request.
 
-| Binding or variable | Owner and purpose |
-| --- | --- |
-| `OAUTH_KV` | MCP environment-specific KV for provider registrations, encrypted grant properties, codes and token records |
-| `OAUTH_STATE` | MCP SQLite Durable Object class `OAuthState`, one coordinator per environment, migration `oauth-v1` |
-| `MCP_OAUTH_ISSUER` | Canonical HTTPS origin with no trailing slash, identical to `GATEWAY_DELEGATION_ISSUER` |
-| `MCP_DELEGATION_AUDIENCE` | Environment-specific Gateway identifier, identical to `GATEWAY_DELEGATION_AUDIENCE` |
-| `MCP_DELEGATION_PRIVATE_JWK`, `MCP_DELEGATION_KID` | Worker secret holding a private P-256 JWK and a variable identifying its verifier key |
-| `GATEWAY_DELEGATION_KEYS` | JSON object mapping accepted key IDs to public P-256 JWKs |
-| `MCP_LEGACY_TOKEN_DIGESTS` | Hybrid-only comma-separated lowercase SHA-256 digests of permitted legacy tokens |
-| `MCP_OAUTH_ACCESS_TTL`, `MCP_OAUTH_REFRESH_TTL` | Seconds, default 900 and 2,592,000 respectively. Minimum 60, maxima 3,600 and 2,592,000 |
-| Existing MCP and Gateway rate-limit bindings | Pre-authentication IP limits, principal limits and operation limits remain required |
+| Binding or variable                                | Owner and purpose                                                                                           |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `OAUTH_KV`                                         | MCP environment-specific KV for provider registrations, encrypted grant properties, codes and token records |
+| `OAUTH_STATE`                                      | MCP SQLite Durable Object class `OAuthState`, one coordinator per environment, migration `oauth-v1`         |
+| `MCP_OAUTH_ISSUER`                                 | Canonical HTTPS origin with no trailing slash, identical to `GATEWAY_DELEGATION_ISSUER`                     |
+| `MCP_DELEGATION_AUDIENCE`                          | Environment-specific Gateway identifier, identical to `GATEWAY_DELEGATION_AUDIENCE`                         |
+| `MCP_DELEGATION_PRIVATE_JWK`, `MCP_DELEGATION_KID` | Worker secret holding a private P-256 JWK and a variable identifying its verifier key                       |
+| `GATEWAY_DELEGATION_KEYS`                          | JSON object mapping accepted key IDs to public P-256 JWKs                                                   |
+| `MCP_LEGACY_TOKEN_DIGESTS`                         | Hybrid-only comma-separated lowercase SHA-256 digests of permitted legacy tokens                            |
+| `MCP_OAUTH_ACCESS_TTL`, `MCP_OAUTH_REFRESH_TTL`    | Seconds, default 900 and 2,592,000 respectively. Minimum 60, maxima 3,600 and 2,592,000                     |
+| Existing MCP and Gateway rate-limit bindings       | Pre-authentication IP limits, principal limits and operation limits remain required                         |
 
 KV replication may briefly delay recognition of a new client or grant. The DO checks a positive allowlist of hashed credentials, serializes exchanges, records code consumption, and fences revocation before responding. Expired ledger entries are ineligible even before alarm cleanup. Registrations have a renewable 90-day TTL and a global admission limit of 100 attempts per UTC day. Losing an exchange response can require new browser consent because Poros enforces single-use refresh even during the provider’s previous-token retry window. State or key loss requires reauthorization. Disabling a principal blocks new Gateway execution even if the Agent still holds tokens.
 
@@ -204,6 +207,29 @@ Sending form data to 'https://<issuer>/authorize' violates the following Content
 The POST has already reached the worker. The failure is the later hop. Direct callbacks, including the ChatGPT redirect verified on the previous build, have no second hop, so they complete. A headless Chrome 157 reproduction on this tree showed the same split: the authorize POST carried the credential and a real `Origin`; the relay received a GET with the code and state, no credential, and no `Referer`; the following origin was never requested.
 
 Approve and Deny now return `200` HTML from the canonical origin. A per-response nonce allows one inline script to call `location.replace` with the exact registered redirect URI. A same-tab link is the fallback. That navigation is a new document load, so `form-action` does not follow the client’s later redirects. The consent form allows `form-action 'self'` only. The completion document uses `form-action 'none'`, `script-src` with that nonce, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. The Gateway credential remains in the same-origin POST body. It is not copied into the callback URL, the HTML, or logs. The worker checks that the callback is the stored registered URI plus OAuth response parameters (`code`, `state`, `iss`, `error`, `error_description`, `error_uri`) before writing the page. Registered non-OAuth query parameters must match with exact multiset equality. Unexpected non-OAuth parameters and ambiguous response combinations such as both `code` and `error`, or duplicate reserved response keys, are rejected.
+
+## OAuth scope discovery for Gemini-class clients (v0.4.2)
+
+Before v0.4.2, protected-resource metadata advertised only `poros:read`, and the initial MCP challenge requested only that scope. ChatGPT still requested search during authorization. Clients that follow discovery literally, such as the observed Google Gemini connector, could approve `poros:read` and `offline_access` only, then receive HTTP 403 on `poros_search` because step-up was not completed.
+
+After deploying the MCP Worker build for v0.4.2:
+
+1. Disconnect the Gemini (or similar) MCP connection.
+2. Reconnect so the client re-reads protected-resource metadata and the `401` challenge.
+3. On consent, confirm **Discover Poros tools**, **Search job opportunities**, and **Maintain connection** when the client requests all three supported scopes.
+4. Call `poros_get_capabilities` and then `poros_search`.
+
+Existing ChatGPT connections that already hold `poros:search` do not need reauthorization. Read-only access tokens remain valid for discovery and receive `mcp.oauth.insufficient_scope` with `missingScope=poros:search` in Cloudflare Worker logs when search is attempted. Operators can filter that event separately from `mcp.oauth.unauthorized`, `mcp.auth.forbidden`, `mcp.origin.rejected`, and `mcp.rate_limit.*`.
+
+Deploy only the MCP Worker. No secret, binding, Gateway, or credential change is required. Do not deploy automatically from this tree.
+
+```sh
+pnpm --filter @workspace/mcp-worker test
+pnpm --filter @workspace/mcp-worker test:oauth-browser
+pnpm --filter @workspace/mcp-worker test:e2e
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
+```
 
 ## Authorization UI (v0.4.1)
 

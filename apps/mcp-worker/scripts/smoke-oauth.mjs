@@ -18,9 +18,16 @@ assert.ok(
     .get("www-authenticate")
     ?.includes('resource_metadata="' + metadata + '"'),
 );
+assert.ok(
+  challenge.headers
+    .get("www-authenticate")
+    ?.includes('scope="poros:read poros:search"'),
+);
 const resource = await (await fetch(metadata, options)).json();
 assert.equal(resource.resource, endpoint.href);
 assert.deepEqual(resource.authorization_servers, [endpoint.origin]);
+assert.deepEqual(resource.scopes_supported, ["poros:read", "poros:search"]);
+assert.deepEqual(resource.bearer_methods_supported, ["header"]);
 const as = await (
   await fetch(
     endpoint.origin + "/.well-known/oauth-authorization-server",
@@ -30,6 +37,11 @@ const as = await (
 assert.equal(as.issuer, endpoint.origin);
 assert.deepEqual(as.code_challenge_methods_supported, ["S256"]);
 assert.equal(as.registration_endpoint, endpoint.origin + "/oauth/register");
+assert.deepEqual(as.scopes_supported, [
+  "poros:read",
+  "poros:search",
+  "offline_access",
+]);
 console.log(
   "PASS OAuth protected resource, challenge and authorization server discovery",
 );

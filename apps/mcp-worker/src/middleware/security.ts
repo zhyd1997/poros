@@ -66,6 +66,12 @@ function buildSafeLogEntry(entry: McpWorkerLogEntry): McpWorkerLogEntry {
     status: entry.status,
     durationMs: Math.max(0, Math.round(entry.durationMs)),
     ...(entry.errorCode !== undefined ? { errorCode: entry.errorCode } : {}),
+    ...(entry.requiredScope !== undefined
+      ? { requiredScope: entry.requiredScope }
+      : {}),
+    ...(entry.missingScope !== undefined
+      ? { missingScope: entry.missingScope }
+      : {}),
   };
 }
 
@@ -108,6 +114,8 @@ export function jsonMcpError(
     readonly transport?: McpGatewayTransportMode;
     readonly failureKind?: McpFailureKind;
     readonly upstreamStatus?: number;
+    readonly requiredScope?: string;
+    readonly missingScope?: string;
     readonly deps: McpWorkerRuntimeDeps;
   },
 ): Response {
@@ -129,6 +137,12 @@ export function jsonMcpError(
       status: params.status,
       durationMs: Math.max(0, nowMs - startedAtMs),
       errorCode: params.code,
+      ...(params.requiredScope !== undefined
+        ? { requiredScope: params.requiredScope }
+        : {}),
+      ...(params.missingScope !== undefined
+        ? { missingScope: params.missingScope }
+        : {}),
     },
     params.deps.logSink,
   );
