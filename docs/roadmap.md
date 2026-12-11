@@ -82,9 +82,14 @@
 - **Manual ops docs**: Strengthened Gateway-then-MCP deploy ordering, identity verification, partial-failure recovery, and non-atomic rollback limitations. Automated GitHub Actions production deploy remains deferred/operator-controlled.
 - **Pending operator-controlled verification**: Live production redeploy of both Workers, Environment-gated deploy automation, and paid upstream smoke remain outside this release's automated claims.
 
-## Phase 4.0 — OAuth and Agent interoperability
+## Phase 4.0 — Completed (`v0.4.0` — OAuth and bounded profiles)
 
-Operator-enabled OAuth, DCR, existing-principal consent, signed Gateway delegation, bounded execution profiles and a synthetic quality corpus. The release separates local protocol evidence from live Agent verification. [Architecture and operations](oauth.md)
+- **Remote MCP OAuth (`apps/mcp-worker`)**: `bearer` (default), `oauth`, and `hybrid`. Protected-resource and authorization-server metadata, Dynamic Client Registration, S256 PKCE, five-minute single-use codes, refresh, and RFC 7009 revocation. Consent checks an existing Gateway principal and discards the credential. KV binding `OAUTH_KV` and Durable Object `OAuthState` (`oauth-v1`) are required only when OAuth is on.
+- **Gateway delegation (contract `1.2.0`)**: ECDSA P-256 `Poros-Delegation` on each MCP-to-Gateway call. Bearer clients and `GATEWAY_PRINCIPALS_JSON` stay supported.
+- **Profiles**: `quick`, `standard`, and `deep` in Core, CLI, MCP, and Gateway capabilities. Omitting `profile` keeps previous defaults.
+- **Consent Origin**: Consent HTML uses `Referrer-Policy: same-origin` so Chrome form posts are not `Origin: null`.
+- **Operator-reported production check**: ChatGPT OAuth and one real search on 2026-12-11. ChatGPT Work and other hosted clients were not part of that check. [Client matrix](agents/README.md). [Release notes](../CHANGELOG.md).
+- **Still deferred**: CIMD, OIDC, automated production deploy, and new search providers.
 
 ## Later work
 

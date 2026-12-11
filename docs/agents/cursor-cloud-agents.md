@@ -46,7 +46,7 @@ In Cursor's MCP configuration (`.cursor/mcp.json` or user MCP settings):
 }
 ```
 
-Or connect to the remote Streamable HTTP Worker (`https://mcp.example.com/mcp`) with header `Authorization: Bearer <POROS_GATEWAY_TOKEN>` (deploy `apps/mcp-worker` `v0.3.3` with Service Binding or `global_fetch_strictly_public`; see [`remote-mcp.md`](remote-mcp.md)).
+Or connect to the remote Streamable HTTP Worker (`https://mcp.example.com/mcp`) with header `Authorization: Bearer <POROS_GATEWAY_TOKEN>` (deploy `apps/mcp-worker` with Service Binding or `global_fetch_strictly_public`; see [`remote-mcp.md`](remote-mcp.md)). OAuth is available on that Worker and has not been verified inside Cursor.
 
 ### Cursor Cloud Agents — CLI Fallback (Recommended Until Cloud MCP Is Verified)
 
@@ -66,4 +66,4 @@ Use `poros_list_providers` → `poros_validate_request` → `poros_search` (with
 - Cursor Cloud Agents run in remote containers where IDE-only MCP servers may be unavailable; CLI Gateway mode is the reliable fallback.
 - Neither Cursor IDE nor Cursor Cloud Agent integration has been live-verified in CI or production.
 - Ensure the Cloud Agent egress policy permits HTTPS access to your Trusted Provider Gateway origin (`POROS_GATEWAY_URL`).
-- OAuth-based remote MCP is not implemented in v0.3.
+- OAuth on the remote MCP Worker is implemented in v0.4.0. Cursor IDE and Cursor Cloud have no recorded OAuth session against Poros, so keep using a Gateway Bearer token or the CLI until you verify one. See [remote-mcp.md](remote-mcp.md#choose-an-authentication-method).

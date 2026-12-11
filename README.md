@@ -8,7 +8,7 @@ Poros (πόρος — Ancient Greek for a *passage*, *resource*, or *way forward
 
 Local searches need no database, web server, or LLM key. Cloudflare Workers power optional remote MCP and credential isolation; they are not required for CLI or offline use.
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros?variant=verified)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](package.json)
@@ -136,7 +136,7 @@ flowchart TB
   subgraph CF["Cloudflare production boundary optional"]
     GW["Trusted Provider Gateway<br/>apps/gateway"]
     SB["Service Binding or HTTPS"]
-    Auth["Bearer auth + principal authorization"]
+    Auth["Bearer or OAuth delegation"]
     Secrets["Secrets Store"]
     RL["Rate limits"]
     DO["Durable Object quotas"]
@@ -168,12 +168,12 @@ flowchart TB
 ```
 
 - **Direct mode** — CLI default. Instantiates providers locally; upstream keys stay in the process environment.
-- **Gateway mode** — MCP default. Routes provider operations through `apps/gateway`; agents hold only a scoped `POROS_GATEWAY_TOKEN`. **No silent fallback** to Direct when Gateway config is missing.
+- **Gateway mode** — MCP default. Routes provider operations through `apps/gateway`. Bearer clients hold a scoped principal token. OAuth clients hold an access token, and the MCP Worker signs a short-lived delegation. **No silent fallback** to Direct when Gateway config is missing.
 - **Fixture mode** — MCP/runtime opt-in for offline synthetic searches (`POROS_EXECUTION_MODE=fixture`).
 
 Cloudflare Workers, Durable Objects, and Secrets Store apply to self-hosted Gateway / remote MCP deployments — not to every Poros run.
 
-Details: [`docs/architecture.md`](docs/architecture.md), [`docs/gateway/architecture.md`](docs/gateway/architecture.md).
+Details: [`docs/architecture.md`](docs/architecture.md), [`docs/gateway/architecture.md`](docs/gateway/architecture.md), [`docs/oauth.md`](docs/oauth.md).
 
 ---
 
@@ -232,7 +232,7 @@ Poros supports two transports:
 | Transport | Package | Typical use |
 | --- | --- | --- |
 | Local stdio | `apps/mcp` (`pnpm poros-mcp`) | IDE agents and local sandboxes |
-| Remote Streamable HTTP | `apps/mcp-worker` | Hosted agents over HTTPS + Bearer |
+| Remote Streamable HTTP | `apps/mcp-worker` | Hosted agents over HTTPS. Bearer by default. OAuth or hybrid when the operator enables them |
 
 ### Tools
 
@@ -268,7 +268,15 @@ Callers may also set `response.maxResponseBytes` (recommended profiles: `8192`, 
 }
 ```
 
-Exact client config keys vary by host. Guides: [`docs/agents/README.md`](docs/agents/README.md), [`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md).
+Exact client config keys vary by host. That JSON block is the Bearer path. ChatGPT uses OAuth instead of a pasted token: give it the `https://…/mcp` URL and allow Dynamic Client Registration. The Gateway principal token is entered on the Poros consent page, not in the client config.
+
+| Method | When to use it |
+| --- | --- |
+| Bearer | The client can set a static `Authorization` header. This is the default and stays compatible with existing tokens |
+| OAuth 2.1 | The client registers itself and can open a browser. PKCE `S256` and Dynamic Client Registration are implemented. ChatGPT uses this path |
+| Hybrid | One MCP URL must accept both. Legacy tokens must be listed by SHA-256 digest |
+
+Guides: [`docs/agents/README.md`](docs/agents/README.md), [`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md), [`docs/agents/chatgpt.md`](docs/agents/chatgpt.md), [`docs/oauth.md`](docs/oauth.md), [`docs/troubleshooting.md`](docs/troubleshooting.md).
 
 ---
 
@@ -278,17 +286,19 @@ Legend: **Verified** (offline / production init as noted) · **Protocol-compatib
 
 | Environment | Stdio MCP | Remote Streamable HTTP | Skill / CLI | Status |
 | --- | --- | --- | --- | --- |
-| Generic MCP clients (official SDK) | Verified (offline) | Verified (offline); `initialize` verified in production | Portable | **Verified** |
-| Cursor | Protocol-compatible (local) | Protocol-compatible (local) | Skill + CLI | **Protocol-compatible** |
-| Cursor Cloud Agents | Conditional | Conditional | Conditional (shell) | **Conditional** |
-| Claude Code | Protocol-compatible | Protocol-compatible (Bearer header) | `.claude/skills/poros/` | **Protocol-compatible** |
-| OpenAI Codex | Protocol-compatible | Protocol-compatible | Skill directory | **Protocol-compatible** |
-| Grok Bot / Grok Build | Conditional (CLI) | Conditional (prod `initialize` verified) | `.grok/skills/poros/` | **Conditional** |
-| Google Antigravity | Protocol-compatible | Conditional (if Bearer supported) | Skills directory | **Protocol-compatible** |
-| ChatGPT / ChatGPT Work | N/A | OAuth with dynamic registration | Custom MCP connection | Protocol-compatible, pending live verification |
-| OpenAI Responses API (MCP tool) | N/A | Conditional (Bearer) | N/A | **Conditional** |
+| CLI | — | Gateway HTTPS, not MCP OAuth | `pnpm poros` | **Verified offline** |
+| Generic MCP clients (official SDK) | Verified (offline) | Verified offline for Bearer and local OAuth. Production `initialize` is the v0.3.1 Bearer result | Portable | **Verified offline** |
+| ChatGPT | — | OAuth and Dynamic Client Registration | Custom connection | **Operator-reported production OAuth and one real search (2026-12-11)** |
+| ChatGPT Work | — | Same server endpoints | Custom connection | **Unverified** as a separate account |
+| Cursor | Protocol-compatible (local) | Bearer path unverified in product. OAuth unverified | Skill + CLI | **Protocol-compatible** |
+| Cursor Cloud | Conditional | Conditional. No recorded OAuth session | Conditional (shell) | **Conditional** |
+| Grok Bot / Grok Build | Conditional (CLI) | Production Bearer `initialize` on v0.3.1. Full workflow and OAuth unverified | `.grok/skills/poros/` | **Conditional** |
+| Claude | Protocol-compatible | Bearer path unverified. OAuth unverified | `.claude/skills/poros/` | **Protocol-compatible** |
+| Gemini | No recorded session | No recorded session | — | **Unverified** |
+| Codex | Protocol-compatible | Bearer path unverified. OAuth unverified | Skill directory | **Protocol-compatible** |
+| Google Antigravity | Protocol-compatible | Conditional if Bearer is supported. OAuth unverified | Skills directory | **Protocol-compatible** |
 
-Remote MCP defaults to Bearer. Operators can enable OAuth or hybrid authentication and authorize quick, standard, and deep execution profiles per Gateway principal. Live ChatGPT and ChatGPT Work verification is pending. [Configuration and rollback](docs/oauth.md)
+Remote MCP defaults to Bearer. OAuth does not remove that path. The matrix is evidence, not a protocol guess. Detail: [`docs/agents/README.md`](docs/agents/README.md).
 
 ---
 
@@ -331,8 +341,18 @@ Poros is MIT-licensed and self-hostable end to end:
 4. **Remote MCP Worker** — Streamable HTTP front door; Service Binding or portable HTTPS to the Gateway
 5. **Scoped tokens** — `pnpm --filter @workspace/gateway token:generate`
 6. **Production smoke** — `pnpm smoke:mcp-production` (zero paid upstream calls by default)
+7. **OAuth discovery smoke** — `pnpm --filter @workspace/mcp-worker smoke:oauth` after OAuth is enabled
 
-Operations guides: [`docs/gateway/operations.md`](docs/gateway/operations.md), [`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md), [`docs/gateway/api.md`](docs/gateway/api.md). Offline benchmarks: [`docs/benchmarks.md`](docs/benchmarks.md) (`pnpm bench:offline`).
+Deployment, authentication, and recovery:
+
+- [Gateway operations](docs/gateway/operations.md) and [configuration reference](docs/configuration.md)
+- [OAuth rollout](docs/oauth.md) and [security](docs/security.md)
+- [Remote MCP](docs/agents/remote-mcp.md) and [troubleshooting](docs/troubleshooting.md)
+- [Gateway API](docs/gateway/api.md) and [changelog](CHANGELOG.md)
+
+Offline benchmarks: [`docs/benchmarks.md`](docs/benchmarks.md) (`pnpm bench:offline`).
+
+Wrangler does not copy top-level variables or KV bindings into a named environment. Production issuer, audience, and `OAUTH_KV` must be set on `env.production` when you enable OAuth. The checked-in production template stays Bearer-safe until you do that.
 
 This repository does **not** advertise a managed commercial Poros hosting product. Deploy your own Workers (or run locally) with your own upstream provider accounts.
 
@@ -342,6 +362,7 @@ This repository does **not** advertise a managed commercial Poros hosting produc
 
 - Upstream API keys resolve only inside Direct mode or the Gateway Secrets Store — not in agent tool payloads
 - Scoped Gateway Bearer principals with provider/operation allowlists, expiry, and revocation
+- Optional OAuth 2.1 with PKCE S256, Dynamic Client Registration, and short-lived Gateway delegation. Bearer remains the default
 - Fail-closed authentication, edge rate limits, and daily Durable Object quotas
 - Secret redaction across results, diagnostics, and searchable content
 - Bounded request/response sizes and single non-resetting request deadlines
@@ -369,7 +390,7 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 
 ## Roadmap
 
-**Current status (`v0.4.0`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, Agent Skill, response projections/byte budgets, temporal verification, deployment identity/contract compatibility, correlation diagnostics, and offline benchmarks. Automated production deploy CI remains deferred/operator-controlled.
+**Current status (`v0.4.0`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, optional OAuth 2.1 on the remote MCP Worker, Agent Skill, response projections and byte budgets, execution profiles, temporal verification, and offline benchmarks. Automated production deploy CI remains operator-controlled. An operator reported a production ChatGPT OAuth connection and one real search on 2026-12-11. Other hosted clients are not marked verified from that report.
 
 **Completed milestones** (see [`docs/roadmap.md`](docs/roadmap.md)):
 
@@ -380,7 +401,7 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 
 **Planned / deferred** (no dates or commitments):
 
-- Live ChatGPT and ChatGPT Work verification
+- ChatGPT Work and in-product checks for Cursor, Cursor Cloud, Grok, Claude, Gemini, and Codex
 - Additional search providers (when APIs and redistribution terms allow)
 - Deeper temporal verification and broader live provider verification
 - Expanded verified agent-host integrations

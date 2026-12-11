@@ -1,0 +1,82 @@
+# Security
+
+This page describes controls that the current code implements, and the operational habits that keep them intact. It is not an independent audit report. Poros has no published third-party security audit, compliance certification, or bug-bounty attestation in this repository.
+
+The M8ven badge on the README is a third-party trust score for the MCP server. It is not a certification from the MCP maintainers or from an AI platform.
+
+## Credential isolation
+
+Upstream provider API keys are resolved in two places only:
+
+- Direct mode, inside the local CLI or stdio process environment.
+- The Gateway, through Cloudflare Secrets Store bindings listed in [configuration](configuration.md).
+
+Remote MCP and Gateway clients do not receive those keys. Tool arguments reject `token`, `apiKey`, `gatewayUrl`, and `headers`. URL query parameters that look like credentials are rejected with HTTP 400.
+
+The MCP Worker does not bind Secrets Store and does not load `GATEWAY_PRINCIPALS_JSON`. OAuth access tokens are checked on the MCP Worker and are not forwarded. The Gateway sees either the legacy principal token or a short-lived delegation.
+
+A shared Gateway principal is shared quota and shared authorization. It is not a per-user account. Give people separate principals when attribution matters. Do not reuse a principal id for a new owner.
+
+## OAuth
+
+When `MCP_AUTH_MODE` is `oauth` or `hybrid`, the MCP Worker is both the protected resource (`<issuer>/mcp`) and the authorization server. `@cloudflare/workers-oauth-provider@1.4.2` provides registration, consent transactions, token encryption, and refresh. Poros adds PKCE `S256`, scope limits, a single-use code ledger, revocation fencing, and Gateway delegation.
+
+Implemented properties:
+
+- Dynamic client registration accepts up to eight HTTPS redirect URIs, with no userinfo and no fragment. Registration does not create a principal or a quota. The registration limit is 100 successful admissions per UTC day. Client records live 90 days.
+- Authorization requires PKCE `S256` and the `poros:read` scope. Unknown scopes are rejected. `poros:search` and `offline_access` are optional grants.
+- Consent posts must come from the issuer origin. The consent page uses `Referrer-Policy: same-origin`. Redirects back to the client use `no-referrer`. `Origin: null` and cross-origin posts are rejected.
+- The browser credential is sent only to the Gateway capabilities endpoint and then discarded. Poros stores an opaque subject and the verified principal id.
+- Authorization codes last five minutes and are single-use. Refresh tokens are single-use even during the provider’s previous-token retry window. A lost token response can require a new consent.
+- Access tokens default to 15 minutes (maximum 1 hour). Refresh tokens default to 30 days. Revocation uses the token endpoint and the RFC 7009 form. Revocation is written to the Durable Object before the response returns.
+- Public issuers accept a token only for the exact canonical origin and `/mcp` path. The issuer is configuration, not a forwarded host header.
+
+Client ID Metadata Documents, OIDC claims, and a separate authorization Worker are not implemented.
+
+## Token validation
+
+Gateway Bearer tokens are high-entropy strings (`pgw_` plus 32 random bytes from `pnpm --filter @workspace/gateway token:generate`). The Gateway stores only SHA-256 digests in `GATEWAY_PRINCIPALS_JSON` and compares them in constant time across the whole principal list. Policy then enforces `enabled`, `expiresAt`, and `revokedAt`.
+
+OAuth access tokens are opaque tokens from the authorization server. The MCP Worker checks the resource, the Durable Object allowlist, expiry, and scopes on every request. It does not cache a successful check across requests.
+
+Delegations are `Poros-Delegation` credentials signed with ECDSA P-256 and SHA-256. The Gateway checks issuer, audience, key id, expiry, HTTP method, path, and the SHA-256 of the body. Expiry is at most 30 seconds and cannot outlive the access token or the MCP deadline. The same request can be replayed inside that window. TLS or a Service Binding protects the hop. There is no separate replay cache.
+
+## Signing keys
+
+Generate the P-256 key on an operator machine, outside the repository. The private JWK is `MCP_DELEGATION_PRIVATE_JWK` on the MCP Worker. The public JWK ring is `GATEWAY_DELEGATION_KEYS` on the Gateway. Verification rejects a ring entry that still contains `d`.
+
+Rotate by publishing the new public key beside the old one, switching the MCP private key and `MCP_DELEGATION_KID` together, checking one signed request, and removing the old public key after the last 30-second delegation expires. If the private key leaks, remove its verifier immediately.
+
+## Origin validation
+
+Requests that omit `Origin` are allowed. That is the normal path for non-browser MCP clients. If `Origin` is present, it must match an entry in `MCP_ALLOWED_ORIGINS`, except a consent POST whose origin is exactly `MCP_OAUTH_ISSUER`.
+
+Do not clear this check in production and do not allow `null`. The consent Origin failure mode is fixed by the referrer policy on the consent page, described in [troubleshooting](troubleshooting.md#origin_not_allowed).
+
+## Principal policy and permissions
+
+A principal allows providers and operations. `search` is required for execution. Optional `allowedProfiles` limits `quick`, `standard`, and `deep`. The field is returned on capabilities only when the caller sends `Poros-Capability-Features: profiles`. Omitting `profile` on a search keeps the previous default bounds.
+
+OAuth scopes and principal policy both apply. `poros:read` covers initialize, discovery, and validation. `poros:search` is required before a delegated execute call. The Gateway reloads the principal and applies allowlists, rate limits, quota, and secret resolution on every execution. Disabling the principal stops new execution even if an agent still holds an access token.
+
+Edge rate limits fail closed when the binding is missing (HTTP 500) or throws (HTTP 503). Daily quotas live in the Gateway `QuotaCoordinator` Durable Object. Quota is not refunded after an upstream dispatch has started.
+
+## Production secrets
+
+- Upload `GATEWAY_PRINCIPALS_JSON`, `GATEWAY_DELEGATION_KEYS`, and `MCP_DELEGATION_PRIVATE_JWK` with `wrangler secret put`. Do not put them in `vars` or in git.
+- Hybrid `MCP_LEGACY_TOKEN_DIGESTS` is a secret. It contains digests, not raw tokens.
+- Keep development and production KV namespaces, Durable Objects, signing keys, issuers, and audiences separate.
+- Logs and traces are configured to avoid authorization headers, token bodies, and OAuth query strings. Do not add those fields to debug logs.
+- Wrangler deploy replaces dashboard-only variables. Keep production-only values in an untracked config or reconcile them before deploy.
+
+## Trust boundary
+
+External clients terminate at the MCP Worker. The Gateway is the only component that holds upstream credentials and principal policy. A Service Binding is not an authentication bypass. Local stdio and the CLI stay outside that boundary and use their own environment credentials.
+
+OAuth state is an availability dependency: one Durable Object per environment serializes code exchange and revocation. KV replication can lag. The Durable Object allowlist is what authorizes a token. Losing that object or the signing key requires clients to authorize again.
+
+## Reporting a vulnerability
+
+Do not open a public issue that includes tokens, signing keys, or a working bypass. Contact the maintainer listed in `package.json` out of band, or use GitHub private security advisories if that feature is enabled on the repository. Describe the affected version, the trust boundary, and the impact. Leave production credentials out of the report.
+
+This document will say that an independent audit passed only when a report that can be checked is published.

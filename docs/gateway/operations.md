@@ -3,7 +3,9 @@
 In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
 
 
-This guide covers local development, Cloudflare resource provisioning, Secrets Store configuration, token management, deployment, rotation, and rollback for `apps/gateway`.
+This guide covers local development, Cloudflare resource provisioning, Secrets Store configuration, token management, deployment, rotation, and rollback for `apps/gateway`. The field-by-field reference, including which names belong only to the Gateway, is [configuration.md](../configuration.md). MCP OAuth rollout is [oauth.md](../oauth.md).
+
+Wrangler does not copy top-level `vars`, KV namespaces, or Durable Object bindings into `env.production`. Put `GATEWAY_DELEGATION_ISSUER` and `GATEWAY_DELEGATION_AUDIENCE` in the Gateway environment you deploy. `GATEWAY_PRINCIPALS_JSON` is a Gateway secret, not an MCP Worker variable, and not a checked-in `var`. The MCP Worker’s copies of the issuer and audience are `MCP_OAUTH_ISSUER` and `MCP_DELEGATION_AUDIENCE`, plus `MCP_DELEGATION_KID`. They must match the Gateway values and are also not inherited from the top-level MCP config. The OAuth KV binding name is `OAUTH_KV` on the MCP Worker only.
 
 > Never commit real Secrets Store IDs, `.dev.vars`, plaintext Gateway tokens, or upstream provider API keys to version control.
 
@@ -116,7 +118,7 @@ Deploy when explicitly approved by an operator (always deploy `apps/gateway` **b
 pnpm --filter @workspace/gateway exec wrangler deploy --env production
 ```
 
-> **Preserving environment-specific configuration**: Wrangler overwrites dashboard-configured variables, routes, and compatibility flags on deploy. Keep real Secrets Store IDs, custom routes, and production `MCP_GATEWAY_URL` values in an untracked local override config (passed via `--config`) or reconcile dashboard settings before redeploying.
+> **Preserving environment-specific configuration**: Wrangler overwrites dashboard-configured variables, routes, and compatibility flags on deploy. A named environment also does not inherit top-level `vars`, `kv_namespaces`, or `durable_objects`. Keep real Secrets Store IDs, custom routes, and production `MCP_GATEWAY_URL` values in an untracked local override config (passed via `--config`) or reconcile dashboard settings before redeploying. Do not silence an inheritance warning by copying the local `MCP_OAUTH_ISSUER` placeholder into production.
 
 ### Per-Provider Timeout Overrides (`v0.3.3`)
 
@@ -138,7 +140,7 @@ Keep `GATEWAY_MAX_TIMEOUT_MS` conservative (`10000` ms) for fast structured job-
 When `apps/mcp-worker` connects to `apps/gateway` via Cloudflare Service Binding (`services: [{ binding: "GATEWAY", service: "poros-gateway-production" }]`, `MCP_GATEWAY_TRANSPORT="service-binding"`):
 
 - **Public HTTP remains active**: `apps/gateway` continues serving external HTTPS callers (CLI, Cursor Cloud Agents, and HTTP-mode MCP Workers) unchanged.
-- **No auth bypass**: `apps/mcp-worker` still forwards `Authorization: Bearer <token>` on every `/v1/capabilities` and `/v1/providers/:id/execute` call; `apps/gateway` enforces SHA-256 verification, principal authorization, provider/operation policies, Secrets Store isolation, and SQLite DO daily quotas identically.
+- **No auth bypass**: Bearer mode forwards `Authorization: Bearer <token>` on `/v1/capabilities` and `/v1/providers/:id/execute`. OAuth mode sends `Poros-Delegation` instead of the access token. In both cases `apps/gateway` enforces principal policy, provider and operation allowlists, Secrets Store isolation, and SQLite DO daily quotas.
 - **IP-based buckets under Service Binding**: Internal Service Binding subrequests do not carry end-user `cf-connecting-ip`, and `apps/gateway` intentionally ignores spoofable forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`). Consequently, `RL_PREAUTH` (`300/60s` per PoP) and `RL_UNAUTHENTICATED` (`30/60s` per PoP) count Service Binding calls in the shared `unknown-caller` bucket per PoP, while per-end-user IP protection runs on `apps/mcp-worker` (`RL_MCP_PREAUTH`, `RL_MCP_UNAUTHENTICATED`) and per-principal limits (`RL_PRINCIPAL_*`) remain keyed by verified `principalId`.
 - **Post-deploy smoke & identity verification**: After deploying both Workers from the same git revision, confirm Gateway and MCP `/health` identity fields (`appVersion`, `contractVersion`, optional `gitSha` / `buildId` / `workerVersionId`) and run `pnpm smoke:mcp-production` (zero paid upstream calls by default; see [`docs/agents/remote-mcp.md`](../agents/remote-mcp.md)). Automated GitHub Actions production deploy remains deferred.
 

@@ -8,7 +8,7 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 
 本地搜索不依赖数据库、Web 服务或 LLM Key。Cloudflare Workers 仅用于可选的远程 MCP 与凭证隔离；CLI 与离线使用并不需要它们。
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros?variant=verified)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](package.json)
@@ -136,7 +136,7 @@ flowchart TB
   subgraph CF["Cloudflare 生产边界（可选）"]
     GW["Trusted Provider Gateway<br/>apps/gateway"]
     SB["Service Binding 或 HTTPS"]
-    Auth["Bearer 认证 + 主体授权"]
+    Auth["Bearer 或 OAuth 委托"]
     Secrets["Secrets Store"]
     RL["速率限制"]
     DO["Durable Object 配额"]
@@ -168,12 +168,12 @@ flowchart TB
 ```
 
 - **Direct 模式** — CLI 默认。在本地实例化 Provider；上游 Key 留在进程环境中。
-- **Gateway 模式** — MCP 默认。经 `apps/gateway` 执行 Provider 操作；Agent 仅持有作用域 `POROS_GATEWAY_TOKEN`。Gateway 配置缺失时**不会**静默回退到 Direct。
+- **Gateway 模式** — MCP 默认。经 `apps/gateway` 执行 Provider 操作。Bearer 客户端持有作用域主体 Token。OAuth 客户端持有访问令牌，由 MCP Worker 签署短时委托。Gateway 配置缺失时**不会**静默回退到 Direct。
 - **Fixture 模式** — MCP/Runtime 可选，用于离线合成搜索（`POROS_EXECUTION_MODE=fixture`）。
 
 Cloudflare Workers、Durable Objects 与 Secrets Store 用于自托管 Gateway / 远程 MCP 部署，并非每次 Poros 运行都需要。
 
-详情：[`docs/architecture.md`](docs/architecture.md)、[`docs/gateway/architecture.md`](docs/gateway/architecture.md)。
+详情：[`docs/architecture.md`](docs/architecture.md)、[`docs/gateway/architecture.md`](docs/gateway/architecture.md)、[`docs/oauth.md`](docs/oauth.md)。
 
 ---
 
@@ -232,7 +232,7 @@ Poros 支持两种传输：
 | 传输 | 包 | 典型场景 |
 | --- | --- | --- |
 | 本地 stdio | `apps/mcp`（`pnpm poros-mcp`） | IDE Agent 与本地沙箱 |
-| 远程 Streamable HTTP | `apps/mcp-worker` | 经 HTTPS + Bearer 的托管 Agent |
+| 远程 Streamable HTTP | `apps/mcp-worker` | 经 HTTPS 的托管 Agent。默认 Bearer。运营方启用后可用 OAuth 或混合模式 |
 
 ### 工具
 
@@ -268,7 +268,15 @@ Poros 支持两种传输：
 }
 ```
 
-各宿主的配置字段名可能不同。指南：[`docs/agents/README.md`](docs/agents/README.md)、[`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md)。
+各宿主的配置字段名可能不同。上面的 JSON 是 Bearer 路径。ChatGPT 使用 OAuth，而不是把 Token 贴进配置：填写以 `/mcp` 结尾的 HTTPS 地址并允许动态客户端注册。Gateway 主体 Token 只在 Poros 同意页输入。
+
+| 方式 | 适用情况 |
+| --- | --- |
+| Bearer | 客户端能设置静态 `Authorization` 头。这是默认方式，既有 Token 继续有效 |
+| OAuth 2.1 | 客户端自行注册并能打开浏览器。已实现 PKCE `S256` 与动态客户端注册。ChatGPT 走这条路径 |
+| 混合 | 同一个 MCP 地址必须同时接受两种凭证。旧 Token 必须以 SHA-256 摘要列入名单 |
+
+指南：[`docs/agents/README.md`](docs/agents/README.md)、[`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md)、[`docs/agents/chatgpt.md`](docs/agents/chatgpt.md)、[`docs/oauth.md`](docs/oauth.md)、[`docs/troubleshooting.md`](docs/troubleshooting.md)。详细运维文档为英文。
 
 ---
 
@@ -278,17 +286,19 @@ Poros 支持两种传输：
 
 | 环境 | Stdio MCP | 远程 Streamable HTTP | Skill / CLI | 状态 |
 | --- | --- | --- | --- | --- |
-| 通用 MCP 客户端（官方 SDK） | 已验证（离线） | 已验证（离线）；生产 `initialize` 已验证 | 可移植 | **已验证** |
-| Cursor | 协议兼容（本地） | 协议兼容（本地） | Skill + CLI | **协议兼容** |
-| Cursor Cloud Agents | 有条件 | 有条件 | 有条件（Shell） | **有条件** |
-| Claude Code | 协议兼容 | 协议兼容（Bearer Header） | `.claude/skills/poros/` | **协议兼容** |
-| OpenAI Codex | 协议兼容 | 协议兼容 | Skill 目录 | **协议兼容** |
-| Grok Bot / Grok Build | 有条件（CLI） | 有条件（生产 `initialize` 已验证） | `.grok/skills/poros/` | **有条件** |
-| Google Antigravity | 协议兼容 | 有条件（若支持 Bearer） | Skills 目录 | **协议兼容** |
-| ChatGPT / ChatGPT Work | 不适用 | OAuth 与动态客户端注册 | 自定义 MCP 连接 | 协议兼容，待实际账户验证 |
-| OpenAI Responses API（MCP 工具） | 不适用 | 有条件（Bearer） | 不适用 | **有条件** |
+| CLI | — | Gateway HTTPS，不是 MCP OAuth | `pnpm poros` | **离线已验证** |
+| 通用 MCP 客户端（官方 SDK） | 已验证（离线） | Bearer 与本地 OAuth 离线已验证。生产 `initialize` 仍是 v0.3.1 的 Bearer 结果 | 可移植 | **离线已验证** |
+| ChatGPT | — | OAuth 与动态客户端注册 | 自定义连接 | **运营方报告：2026-12-11 生产 OAuth 连接并完成一次真实搜索** |
+| ChatGPT Work | — | 同一组服务端点 | 自定义连接 | **未单独验证** |
+| Cursor | 协议兼容（本地） | 产品内 Bearer 未验证。OAuth 未验证 | Skill + CLI | **协议兼容** |
+| Cursor Cloud | 有条件 | 有条件。没有已记录的 OAuth 会话 | 有条件（Shell） | **有条件** |
+| Grok Bot / Grok Build | 有条件（CLI） | v0.3.1 生产 Bearer `initialize` 已验证。完整工具流与 OAuth 未验证 | `.grok/skills/poros/` | **有条件** |
+| Claude | 协议兼容 | Bearer 未验证。OAuth 未验证 | `.claude/skills/poros/` | **协议兼容** |
+| Gemini | 无已记录会话 | 无已记录会话 | — | **未验证** |
+| Codex | 协议兼容 | Bearer 未验证。OAuth 未验证 | Skill 目录 | **协议兼容** |
+| Google Antigravity | 协议兼容 | 若支持 Bearer 则为有条件。OAuth 未验证 | Skills 目录 | **协议兼容** |
 
-远程 MCP 默认使用 Bearer。部署方可启用 OAuth 或混合认证，并按 Gateway 主体限制 quick、standard 和 deep 搜索配置。ChatGPT 与 ChatGPT Work 的实际账户验证仍待完成。[配置与回滚](docs/oauth.md)
+远程 MCP 默认使用 Bearer。启用 OAuth 不会取消该路径。上表记录已有证据，不把协议相似当作已验证。详见 [`docs/agents/README.md`](docs/agents/README.md)。
 
 ---
 
@@ -331,8 +341,18 @@ Poros 采用 MIT 许可，可端到端自托管：
 4. **远程 MCP Worker** — Streamable HTTP 入口；经 Service Binding 或可移植 HTTPS 连接 Gateway
 5. **作用域 Token** — `pnpm --filter @workspace/gateway token:generate`
 6. **生产冒烟** — `pnpm smoke:mcp-production`（默认零付费上游请求）
+7. **OAuth 发现冒烟** — 启用 OAuth 后运行 `pnpm --filter @workspace/mcp-worker smoke:oauth`
 
-运维指南：[`docs/gateway/operations.md`](docs/gateway/operations.md)、[`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md)、[`docs/gateway/api.md`](docs/gateway/api.md)。离线基准测试：[`docs/benchmarks.md`](docs/benchmarks.md)（`pnpm bench:offline`）。
+部署、认证与排障（英文）：
+
+- [Gateway 运维](docs/gateway/operations.md) 与 [配置参考](docs/configuration.md)
+- [OAuth 上线](docs/oauth.md) 与 [安全](docs/security.md)
+- [远程 MCP](docs/agents/remote-mcp.md) 与 [故障排查](docs/troubleshooting.md)
+- [Gateway API](docs/gateway/api.md) 与 [变更记录](CHANGELOG.md)
+
+离线基准测试：[`docs/benchmarks.md`](docs/benchmarks.md)（`pnpm bench:offline`）。
+
+Wrangler 不会把顶层变量或 KV 绑定自动复制到具名环境。启用 OAuth 时，必须在 `env.production` 中设置生产 issuer、audience 和 `OAUTH_KV`。仓库里的生产模板在此之前保持 Bearer。
 
 本仓库**不**宣传已上线的托管商业 Poros 服务。请使用自有 Workers（或本地运行）与自有上游 Provider 账户进行部署。
 
@@ -342,6 +362,7 @@ Poros 采用 MIT 许可，可端到端自托管：
 
 - 上游 API Key 仅在 Direct 模式或 Gateway Secrets Store 中解析，不会出现在 Agent 工具载荷中
 - 作用域 Gateway Bearer 主体，含 Provider/操作白名单、过期与吊销
+- 可选 OAuth 2.1，含 PKCE S256、动态客户端注册，以及短时 Gateway 委托。Bearer 仍是默认方式
 - 失败关闭认证、边缘速率限制与每日 Durable Object 配额
 - 对结果、诊断与可搜索内容进行密钥脱敏
 - 有界的请求/响应大小，以及不可重置的单次请求截止时间
@@ -369,7 +390,7 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 
 ## 路线图
 
-**当前状态（`v0.4.0`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、Agent Skill、响应投影/字节预算、时间核验、部署身份/合同兼容性、关联诊断与离线基准测试。自动化生产部署 CI 仍由运营方控制，尚未默认启用。
+**当前状态（`v0.4.0`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、远程 MCP Worker 上的可选 OAuth 2.1、Agent Skill、响应投影与字节预算、执行配置、时间核验与离线基准测试。自动化生产部署 CI 仍由运营方控制。运营方报告 2026-12-11 已完成一次生产 ChatGPT OAuth 连接和一次真实搜索。该报告不把其他托管客户端标为已验证。
 
 **已完成里程碑**（见 [`docs/roadmap.md`](docs/roadmap.md)）：
 
@@ -380,7 +401,7 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 
 **计划 / 延后**（无发布日期或承诺）：
 
-- ChatGPT 和 ChatGPT Work 的生产验证
+- ChatGPT Work，以及 Cursor、Cursor Cloud、Grok、Claude、Gemini、Codex 的产品内验证
 - 更多搜索 Provider（在 API 与再分发条款允许时）
 - 更深的时间核验与更广泛的 live Provider 验证
 - 扩大已验证的 Agent 宿主集成

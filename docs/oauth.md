@@ -11,6 +11,99 @@ The MCP Worker serves one canonical resource, the issuer origin followed by `/mc
 3. The Agent exchanges its single-use code at `/oauth/token`. Poros enforces a five-minute code lifetime. `poros:read` permits MCP initialization, provider and tool discovery, and validation. `poros:search` additionally permits bounded execution, including expansion when Gateway policy permits it. Request `offline_access` to receive a refresh token. Use the same token endpoint with the RFC 7009 revocation form to revoke an access token or revoke a grant using its refresh token.
 4. MCP verifies the access token for the canonical resource, checks its expiry and scopes, then signs each internal request with ECDSA P-256/SHA-256. A public issuer accepts the token only when the request origin and path are exactly that resource. A loopback issuer also accepts `/mcp` when local Wrangler rewrites the request onto its internal address. The claims bind issuer, Gateway audience, principal ID, key ID, method, provider path, operation body digest and expiration. The internal credential expires within 30 seconds and the remaining MCP deadline. Gateway verifies it using a local public key ring. Every execution reloads the current principal policy and passes through the existing provider authorization, rate limiting, quota reservation and secret resolution. Keep HTTP access logs and tracing configured to exclude authorization headers, bodies and OAuth query strings. A stolen delegation can be replayed for the same request during its brief lifetime. TLS or a Service Binding protects that hop.
 
+Field names, which Worker owns them, and the Wrangler inheritance rule are in [Configuration](configuration.md). Failure signatures are in [Troubleshooting](troubleshooting.md). Controls and disclosure are in [Security](security.md).
+
+## What the implementation supports
+
+| Capability | Status |
+| --- | --- |
+| OAuth discovery, S256 PKCE, authorization code, refresh, RFC 7009 revocation | Implemented |
+| Dynamic client registration for public HTTPS clients | Implemented. Registration creates no principal |
+| Consent against an existing Gateway principal | Implemented |
+| Bearer tokens on MCP | Implemented. Default when `MCP_AUTH_MODE` is unset |
+| Hybrid Bearer plus OAuth | Implemented. Legacy digest list, then Gateway validation |
+| Signed Gateway delegation | Implemented on contract `1.2.0` |
+| Client ID Metadata Documents, OIDC claims, separate authorization Worker | Not implemented |
+
+Protected-resource metadata advertises `scopes_supported: ["poros:read"]` and `bearer_methods_supported: ["header"]`. The authorization server is configured with `poros:read`, `poros:search`, and `offline_access`. Clients learn the search and offline scopes from authorization-server metadata and the consent screen, not from that protected-resource list alone.
+
+## OAuth authorization
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant Browser
+  participant MCP as MCP_Worker
+  participant GW as Gateway
+  Client->>MCP: POST /mcp without a token
+  MCP-->>Client: 401 and protected-resource metadata
+  Client->>MCP: GET authorization-server metadata
+  Client->>MCP: POST /oauth/register
+  MCP-->>Client: client_id
+  Client->>Browser: Open /authorize with S256 PKCE
+  Browser->>MCP: GET /authorize
+  MCP-->>Browser: Consent page, Referrer-Policy same-origin
+  Browser->>MCP: POST principal token and approve
+  MCP->>GW: GET /v1/capabilities with that token
+  GW-->>MCP: Principal policy, token discarded
+  MCP-->>Browser: 303 to the client redirect, no-referrer
+  Browser->>Client: Authorization code
+  Client->>MCP: POST /oauth/token with code and PKCE verifier
+  MCP-->>Client: Access token, refresh token if offline_access
+```
+
+Deny consent returns the client through an error redirect and does not call the Gateway. Codes last five minutes. The Durable Object marks a code pending, then consumes it inside the exchange.
+
+## Authenticated MCP tool call
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant MCP as MCP_Worker
+  participant GW as Gateway
+  Client->>MCP: POST /mcp, Bearer access token
+  MCP->>MCP: Resource, ledger, expiry, poros:read
+  MCP->>GW: GET /v1/capabilities, Poros-Delegation
+  GW-->>MCP: Current principal policy
+  Client->>MCP: tools/call poros_search
+  MCP->>GW: POST /v1/providers/id/execute, Poros-Delegation
+  GW->>GW: Signature, issuer, audience, body hash, allowlist, quota
+  GW-->>MCP: Provider result
+  MCP-->>Client: MCP tool result
+```
+
+`poros:search` is required before the execute call. Contract `1.2.0` is required on this path. A Bearer client uses the next diagram instead and does not mint a delegation.
+
+## MCP Worker to Gateway delegation
+
+```mermaid
+sequenceDiagram
+  participant MCP as MCP_Worker
+  participant GW as Gateway
+  MCP->>MCP: Sign iss, aud, sub, kid, method, path, body hash, scope, exp
+  MCP->>GW: Authorization Poros-Delegation
+  GW->>GW: Public key ring, no private d parameter
+  GW-->>MCP: Accept or 401
+```
+
+`exp` is at most 30 seconds after issuance and not later than the access token or the MCP deadline. `GET /v1/capabilities` uses scope `poros:read`. Execute uses `poros:search` and `POST /v1/providers/<providerId>/execute`.
+
+## Bearer authentication
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant MCP as MCP_Worker
+  participant GW as Gateway
+  Client->>MCP: POST /mcp, Bearer principal token
+  MCP->>GW: GET /v1/capabilities, same Bearer token
+  GW->>GW: SHA-256 against GATEWAY_PRINCIPALS_JSON
+  GW-->>MCP: Capabilities for this request only
+  MCP-->>Client: MCP response
+```
+
+`oauth` mode does not accept that principal token on `/mcp`. The token still works in the consent form. `hybrid` accepts it on `/mcp` only when `MCP_LEGACY_TOKEN_DIGESTS` contains its SHA-256 digest, and then runs the same Gateway check. A failed OAuth validation does not fall through.
+
 ## Modes and storage
 
 | Operator setting | Legacy Gateway bearer | OAuth access token | Gateway transport |
@@ -81,6 +174,10 @@ Run from the repository root. Use the real environment configuration from your o
    pnpm --filter @workspace/mcp-worker smoke:oauth
    pnpm smoke:mcp-production
    ```
+
+## Production ChatGPT check
+
+The operator reported on 2026-12-11 that a production MCP deployment completed ChatGPT OAuth, including Dynamic Client Registration, and that ChatGPT then executed a real job search. This document records that report. Re-running a paid search is not part of documentation review. ChatGPT Work was not a separate recorded check. Other clients are listed in [the compatibility matrix](agents/README.md).
 
 ## Consent Origin hotfix (v0.4.0)
 
