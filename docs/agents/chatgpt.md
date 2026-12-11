@@ -48,9 +48,12 @@ Set `POROS_OAUTH_ACCESS_TOKEN` only when you also want authenticated tool discov
 | What you see | Where to look |
 | --- | --- |
 | Consent returns `403 ORIGIN_NOT_ALLOWED` | [ORIGIN_NOT_ALLOWED](../troubleshooting.md#origin_not_allowed). Deploy the consent page that uses `Referrer-Policy: same-origin` |
+| The browser stays on the consent page and the console says sending form data to `/authorize` violates `form-action` | [form-action callback chain](../troubleshooting.md#form-action-callback-chain). Deploy the completion-page build, then start consent again |
 | Discovery 404 | MCP is still in Bearer mode |
 | Consent `access_denied` | The Gateway principal token is unknown, disabled, expired, or revoked |
 | Tools list works, search returns 403 | The grant is missing `poros:search`, or the principal cannot call that provider |
 | HTTP 409 `PROTOCOL_INCOMPATIBLE` | The Gateway is older than contract `1.2.0` |
 
-Do not work around a consent failure by turning off Origin checks.
+Do not work around a consent failure by turning off Origin checks or by removing `form-action` from the consent page.
+
+The reported ChatGPT connection used the earlier consent build. ChatGPT’s callback is a single hop, so that build could finish. This completion-page build was exercised in Chrome against a direct callback and a local multi-hop stand-in. Repeat the live ChatGPT connection after deploying it. A live Google client has not been verified.

@@ -7,7 +7,7 @@ The MCP Worker serves one canonical resource, the issuer origin followed by `/mc
 1. A client discovers `/.well-known/oauth-protected-resource/mcp` from the HTTP challenge, obtains the issuer metadata and registers its exact HTTPS callbacks at `/oauth/register`. The same connection can reuse its assigned client ID. Registration alone creates no principal or quota. DCR is the compatibility choice for this release. CIMD, arbitrary metadata fetching, OIDC claims and public plugin distribution are deferred. [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 2. The browser opens `/authorize` with S256 PKCE. It displays the self-reported client name, callback host and requested scopes. The user may deny, or approve using their existing Gateway credential on the canonical Poros origin. The Worker verifies ownership through the read-only Gateway capabilities call and discards the credential. A shared principal represents shared entitlement. Give individual users separate principals when individual attribution matters. Never reassign a principal ID to a different owner.
 
-   Consent HTML uses `Referrer-Policy: same-origin`. Native form POSTs therefore send a real same-origin `Origin` header that passes strict CSRF checks. `no-referrer` on that page would make Chrome send `Origin: null`, which Poros rejects with `403 ORIGIN_NOT_ALLOWED`. Cross-origin redirects after Approve or Deny still use `Referrer-Policy: no-referrer` so authorization parameters do not appear in a client `Referer`. Null and unrelated origins remain rejected. Do not allow null or wildcard origins.
+   Consent HTML uses `Referrer-Policy: same-origin`. Native form POSTs therefore send a real same-origin `Origin` header that passes strict CSRF checks. `no-referrer` on that page would make Chrome send `Origin: null`, which Poros rejects with `403 ORIGIN_NOT_ALLOWED`. Approve and Deny answer on that same origin with a completion page. The page opens the exact registered redirect URI with `location.replace` under `Referrer-Policy: no-referrer`, so the authorization code and state are not placed on a `Referer`. Null and unrelated origins remain rejected. Do not allow null or wildcard origins.
 3. The Agent exchanges its single-use code at `/oauth/token`. Poros enforces a five-minute code lifetime. `poros:read` permits MCP initialization, provider and tool discovery, and validation. `poros:search` additionally permits bounded execution, including expansion when Gateway policy permits it. Request `offline_access` to receive a refresh token. Use the same token endpoint with the RFC 7009 revocation form to revoke an access token or revoke a grant using its refresh token.
 4. MCP verifies the access token for the canonical resource, checks its expiry and scopes, then signs each internal request with ECDSA P-256/SHA-256. A public issuer accepts the token only when the request origin and path are exactly that resource. A loopback issuer also accepts `/mcp` when local Wrangler rewrites the request onto its internal address. The claims bind issuer, Gateway audience, principal ID, key ID, method, provider path, operation body digest and expiration. The internal credential expires within 30 seconds and the remaining MCP deadline. Gateway verifies it using a local public key ring. Every execution reloads the current principal policy and passes through the existing provider authorization, rate limiting, quota reservation and secret resolution. Keep HTTP access logs and tracing configured to exclude authorization headers, bodies and OAuth query strings. A stolen delegation can be replayed for the same request during its brief lifetime. TLS or a Service Binding protects that hop.
 
@@ -183,7 +183,39 @@ The operator reported on 2026-12-11 that a production MCP deployment completed C
 
 Production ChatGPT browser consent failed after submitting the Gateway principal token with `403 ORIGIN_NOT_ALLOWED`. Chrome sends `Origin: null` for native HTML form POSTs when the consent document uses `Referrer-Policy: no-referrer`. Poros keeps strict same-origin validation and does not accept null or wildcard origins.
 
-Deploy the MCP Worker build that sets consent HTML to `Referrer-Policy: same-origin` while leaving Authorize/Deny redirects on `no-referrer`. No credential rotation, Gateway change, or binding change is required. Do not deploy automatically from this tree; an operator must run the production deploy explicitly.
+Deploy the MCP Worker build that sets consent HTML to `Referrer-Policy: same-origin`. No credential rotation, Gateway change, or binding change is required. Do not deploy automatically from this tree; an operator must run the production deploy explicitly. Callback delivery after Approve or Deny is the completion page in the troubleshooting section below. The same-origin Referrer-Policy on the consent document remains required.
+
+Offline checks:
+
+```sh
+pnpm --filter @workspace/mcp-worker test
+pnpm --filter @workspace/mcp-worker test:oauth-browser
+pnpm --filter @workspace/mcp-worker test:e2e
+```
+
+## Troubleshooting: CSP form-action and callback chains
+
+Chrome applies the consent document’s `form-action` directive to every hop of a redirect chain that begins as a form POST, and the console cites the original action URL. On the v0.4.0 consent page that policy was `form-action 'self' <callback-origin>`. `POST /authorize` is same-origin, so the credential POST is sent and the worker answers `303` to the registered redirect URI. When that URI is a relay that redirects to a second origin, Chrome cancels the rest of the chain. The DevTools text is:
+
+```text
+Sending form data to 'https://<issuer>/authorize' violates the following Content Security Policy directive: "form-action 'self' https://<relay-origin>". The request has been blocked.
+```
+
+The POST has already reached the worker. The failure is the later hop. Direct callbacks, including the ChatGPT redirect verified on the previous build, have no second hop, so they complete. A headless Chrome 157 reproduction on this tree showed the same split: the authorize POST carried the credential and a real `Origin`; the relay received a GET with the code and state, no credential, and no `Referer`; the following origin was never requested.
+
+Approve and Deny now return `200` HTML from the canonical origin. A per-response nonce allows one inline script to call `location.replace` with the exact registered redirect URI. A same-tab link is the fallback. That navigation is a new document load, so `form-action` does not follow the client’s later redirects. The consent form allows `form-action 'self'` only. The completion document uses `form-action 'none'`, `script-src` with that nonce, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. The Gateway credential remains in the same-origin POST body. It is not copied into the callback URL, the HTML, or logs. The worker checks that the callback is the stored registered URI plus OAuth response parameters (`code`, `state`, `iss`, `error`, `error_description`, `error_uri`) before writing the page.
+
+GET failures, including a PKCE method other than S256, still use `303`. Those navigations are not form submissions. Bearer authentication is unchanged: with `MCP_AUTH_MODE=bearer`, the OAuth routes stay disabled.
+
+A local multi-hop stand-in is not a live Google or Gemini connection. Do not treat this build as compatible with a Google client until an operator completes one. After deploy, repeat the existing ChatGPT consent with a Gateway principal token.
+
+Deploy only the MCP Worker. No secret, binding, Gateway, or credential change is required. Do not deploy automatically from this tree.
+
+```sh
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
+```
+
+Consent pages already open from the previous build can still receive a `303`. Start those attempts again after the new worker is serving `/authorize`.
 
 Offline checks:
 

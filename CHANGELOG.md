@@ -23,11 +23,12 @@ Gateway contract `1.2.0`. Based on `v0.3.4` (`e4fe517`) plus OAuth MCP authentic
 
 - Remote MCP can authenticate with an OAuth access token. Bearer tokens remain the default and stay valid when `MCP_AUTH_MODE` is unset or `bearer`.
 - Gateway authorization still reloads principal policy, quotas, rate limits, and Secrets Store credentials on every execution.
-- Consent HTML uses `Referrer-Policy: same-origin` so browser form posts send a real `Origin`. Client redirects stay `no-referrer`.
+- Consent HTML uses `Referrer-Policy: same-origin` so browser form posts send a real `Origin`. Approve and Deny return a same-origin completion page. That page navigates to the client with `Referrer-Policy: no-referrer`.
 
 ### Fixed
 
 - Consent approval no longer fails with `403 ORIGIN_NOT_ALLOWED` on Chrome when the page previously used `Referrer-Policy: no-referrer` (`Origin: null`). Null and cross-origin posts are still rejected.
+- Chrome no longer drops a callback that redirects to a second origin after consent. Approve and Deny answer with a same-origin completion page instead of a `303` that `form-action` would follow.
 
 ### Security
 

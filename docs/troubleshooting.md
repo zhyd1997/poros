@@ -31,6 +31,18 @@ Compare the deployed MCP Worker version with the build that sets consent `Referr
 
 **Security.** Accepting a null or wildcard origin would disable CSRF protection on consent and on MCP requests. Do not do that in production.
 
+## form-action callback chain
+
+**Symptoms.** The browser stays on the consent page. The console says sending form data to `https://<issuer>/authorize` violates `form-action 'self' <callback-origin>`. The worker log can still show `POST /authorize` returning `303`. The client never calls `/oauth/token`.
+
+**Possible causes.** Chrome applies `form-action` to every hop of a redirect that begins as a form POST, and the message cites the original action URL. An older consent page allows `'self'` and the registered callback origin, then answers Approve or Deny with `303`. A callback that redirects to a second origin is cancelled. Direct callbacks such as ChatGPT have no second hop, so they can succeed on that older build.
+
+**Checks.** In DevTools, confirm the blocked directive is `form-action` and that the POST response is a redirect. The completion-page build returns `200` HTML from `/authorize` with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `script-src 'nonce-…'`.
+
+**Resolution.** Deploy the MCP Worker build that returns the same-origin completion page. Start consent again. In-flight pages from the previous build can still receive a `303`. Detail: [CSP form-action and callback chains](oauth.md#troubleshooting-csp-form-action-and-callback-chains).
+
+**Security.** Do not remove `form-action`, and do not allow every HTTPS origin. The completion page navigates only to the exact registered redirect URI. The Gateway credential stays in the same-origin POST body.
+
 ## OAuth KV binding missing
 
 **Symptoms.** With `MCP_AUTH_MODE=oauth` or `hybrid`, the Worker returns HTTP 500 `INTERNAL_ERROR` and logs `mcp.config.invalid`. Startup validation throws `Missing OAuth bindings` when `OAUTH_KV`, `OAUTH_STATE`, the delegation secret, `MCP_DELEGATION_KID`, or `MCP_DELEGATION_AUDIENCE` is absent. Bearer mode does not require `OAUTH_KV`.
