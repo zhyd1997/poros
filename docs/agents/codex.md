@@ -1,6 +1,6 @@
 # OpenAI Codex Integration
 
-**Verification Status**: **Protocol-compatible (unverified)** — uses documented OpenAI Codex CLI MCP (`~/.codex/config.toml`), `SKILL.md` skills, and shell CLI execution; live Codex runtime testing is not run in offline CI.
+**Verification Status**: **Protocol-compatible (unverified)** — uses documented OpenAI Codex CLI MCP (`~/.codex/config.toml`), `SKILL.md` skills, and shell CLI execution; live Codex runtime testing is not run in offline CI. Remote OAuth exists on the server in v0.4.0 and has not been verified inside Codex. [Choose a method](remote-mcp.md#choose-an-authentication-method).
 
 ## Prerequisites
 

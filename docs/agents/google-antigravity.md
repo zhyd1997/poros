@@ -63,4 +63,4 @@ POROS_EXECUTION_MODE=gateway pnpm poros search "Platform Engineer" \
 ## Known Platform Limitations
 
 - Remote agent sandboxes restrict outbound network access to allowed hosts; ensure your Gateway hostname is explicitly permitted if calling a deployed Gateway.
-- OAuth 2.1 remote MCP connectors are not implemented in Poros v0.3.
+- OAuth 2.1 on the remote MCP Worker is implemented in v0.4.0. Google Antigravity has no recorded Poros OAuth session. Use Bearer or the CLI, and treat OAuth in this product as unverified.

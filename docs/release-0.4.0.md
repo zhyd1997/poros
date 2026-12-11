@@ -1,6 +1,8 @@
 # Poros v0.4.0 release report
 
-Working tree on `main`, based on `e4fe517` (`v0.3.4`). Application version `0.4.0`. Gateway contract `1.2.0`. No production resources were changed, and this tree is not deployed.
+Working tree based on `e4fe517` (`v0.3.4`), including OAuth (`892bfce`) and the consent Origin fix (`30c64f2`). Application version `0.4.0`. Gateway contract `1.2.0`. Categorized notes and migration steps are in [CHANGELOG.md](../CHANGELOG.md).
+
+The original implementation report did not deploy production. The operator later reported, on 2026-12-11, that production OAuth was deployed and that ChatGPT connected and ran a real search. This file records that report. Documentation review did not deploy, did not tag, and did not repeat the search. There is no git tag for `0.4.0` in this repository.
 
 Operator procedures live in [OAuth and operations](oauth.md). Quality numbers live in [Offline performance benchmarks](benchmarks.md).
 
@@ -53,7 +55,7 @@ Unresolved risks, all accepted for this release:
 - Dynamic client registration remains available because ChatGPT documents it. The MCP authorization specification dated 2026-07-28 deprecates it for new implementations. CIMD-only hosts are not covered.
 - KV replication can delay visibility of a new client or grant. The Durable Object allowlist is what authorizes use.
 - A stolen delegation is reusable for the identical request until it expires.
-- Production OAuth storage, signing keys, and live vendor connections are operator work and are not verified here.
+- The public tree does not contain production KV ids or signing keys. The operator reported a live ChatGPT OAuth search on 2026-12-11. This report does not re-verify vendor credentials or that deployment's bindings.
 
 ## Cloudflare resources
 
@@ -120,9 +122,11 @@ Offline evidence and live vendor evidence stay separate. Detail is in [the agent
 | Host | What this release shows |
 | --- | --- |
 | Official MCP TypeScript SDK | Offline verification for Bearer on HTTP and Service Binding, and for OAuth over local Service Binding, including a profile search. |
-| ChatGPT / ChatGPT Work | Protocol description and DCR instructions only. Live workspace verification is still required. |
-| Claude Code, Codex, Google Antigravity | Existing Bearer or CLI paths remain protocol-compatible and unverified inside those products. |
-| Cursor, Cursor Cloud Agents, Grok | Unchanged conditional status. Production `initialize` evidence is still the v0.3.1 Bearer result. |
+| CLI | Offline Direct, Gateway, and mock coverage in the existing CLI suite. Not an OAuth MCP client. |
+| ChatGPT | Operator-reported production OAuth connection and one real search on 2026-12-11. Not re-executed here. |
+| ChatGPT Work | Not a separate recorded check. |
+| Claude Code, Codex, Google Antigravity, Gemini | Bearer or CLI paths remain protocol-compatible where a guide exists. Gemini has no recorded Poros session. None of these OAuth flows were verified in-product. |
+| Cursor, Cursor Cloud Agents, Grok | Unchanged conditional status. Production `initialize` evidence is still the v0.3.1 Bearer result. OAuth in those products is unverified. |
 
 ## Deployment and rollback
 
@@ -134,8 +138,10 @@ Rollback starts by setting `MCP_AUTH_MODE=bearer` and confirming legacy traffic.
 
 | Item | Class |
 | --- | --- |
-| Live ChatGPT and ChatGPT Work account flows | Operator verification after the consent Origin hotfix below |
-| Production KV, Durable Object, signing keys, and hybrid enablement | Operator verification. Not done in this tree. |
+| Live ChatGPT OAuth and one real search | Operator-reported on 2026-12-11 after the consent Origin fix. Not re-run in documentation review. Workspace id and provider mix were not attached |
+| ChatGPT Work, Cursor, Cursor Cloud, Grok end-to-end, Claude, Gemini, Codex OAuth | Unverified |
+| Production KV, Durable Object, and signing keys | Required for the reported OAuth deployment. The public `wrangler.jsonc` production block still omits them on purpose. Real ids stay in operator config |
+| No `v0.4.0` git tag | Version is `package.json` `0.4.0`. This documentation pass does not push a tag |
 | Wrangler warning that production does not inherit local OAuth bindings | Expected until rollout step 3 |
 | CIMD, OIDC, and public plugin distribution | Deferred |
 | Automated production deployment | Deferred, still operator-controlled |

@@ -1,4 +1,4 @@
-# Poros Trusted Provider Gateway Architecture (`v0.2`–`v0.3`)
+# Poros Trusted Provider Gateway Architecture (`v0.2`–`v0.4.0`)
 
 In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
 
@@ -68,16 +68,17 @@ All 10 built-in providers (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `
   - **Estimated units vs. billing**: Quota units are deterministic server-configured request budgets (with conservative multipliers for Exa `deep`/`deep-lite` and Firecrawl `markdown`), not exact upstream monetary invoices.
   - **Scalability & future sharding**: A single global DO comfortably handles low-to-moderate traffic (hundreds of req/s) with strong cross-scope atomicity. At higher volumes, shard by `(providerId, bucketDate)` for shared provider pools and `(principalId, bucketDate)` for principal pools using a two-phase reserve/commit protocol.
 
-## Authentication & Future Identity Migration
+## Authentication
 
-v0.2 uses operator-managed high-entropy Bearer tokens (`pgw_<32-byte base64url>`) verified solely via server-stored `SHA-256` digests in `GATEWAY_PRINCIPALS_JSON`.
+Operator-managed Bearer tokens (`pgw_` plus 32 random bytes) are verified by SHA-256 against `GATEWAY_PRINCIPALS_JSON` on the Gateway. That document is not copied to the MCP Worker.
 
-**Future migration path (v0.3+)**:
-- Introduce short-lived signed JWTs (OIDC / workload identity / Cloudflare Access service tokens) behind the same `AuthenticatedPrincipal` middleware contract without modifying provider dispatch, authorization, or quota code.
+v0.4.0 adds a second Gateway credential for remote MCP OAuth. The MCP Worker signs a `Poros-Delegation` header. The Gateway checks issuer (`GATEWAY_DELEGATION_ISSUER`), audience (`GATEWAY_DELEGATION_AUDIENCE`), key id, a public P-256 JWK from `GATEWAY_DELEGATION_KEYS`, a 30-second expiry, the HTTP method, the path, and the body hash. The same `AuthenticatedPrincipal` policy then applies. OIDC, workload identity, and Cloudflare Access are not implemented.
 
-## OAuth & Non-API-Key Providers
+Bearer clients and the public Gateway HTTPS API remain supported. OAuth does not replace them.
 
-`GatewayCredentialResolver` models `kind: "none" | "api-key" | "multi-secret" | "unsupported-auth"` so future OAuth2-backed providers can plug into credential resolution without rewriting provider execution. v0.2 does not implement OAuth authorization or refresh-token lifecycles; unsupported providers fail safely with `PROVIDER_UNAVAILABLE`, and HiringCafe remains explicitly blocked/deferred due to lack of a standalone commercial REST API and restrictive personal-use terms.
+## Upstream provider credentials
+
+`GatewayCredentialResolver` models `kind: "none" | "api-key" | "multi-secret" | "unsupported-auth"`. This is how upstream vendor keys are loaded. It is not the MCP OAuth server. No built-in provider uses an upstream OAuth refresh token. `unsupported-auth` fails with `PROVIDER_UNAVAILABLE`. HiringCafe remains unimplemented because it has no standalone commercial REST API that this project can redistribute. `greenhouse` uses public board tokens and has no secret binding.
 
 ## Observability vs. Durable Audit
 

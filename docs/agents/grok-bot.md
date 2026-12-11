@@ -91,4 +91,4 @@ POROS_EXECUTION_MODE=gateway pnpm poros search "Rust Systems Engineer" \
 
 - Grok Bot and Grok Build are distinct products with different execution sandboxes and MCP auth surfaces; confirm whether your environment supports static Bearer headers on remote Streamable HTTP MCP before relying on Option B.
 - Server-side response byte budgeting guarantees valid, bounded MCP tool responses on the wire, but cannot override client-side agent truncation limits in Grok Bot's own `write_to_file` or conversation buffer if an agent chooses a budget larger than its host limit; live end-to-end verification inside Grok Bot remains an operator-controlled check after deploying `v0.3.3`.
-- OAuth 2.1 remote MCP is deferred past v0.3.
+- OAuth 2.1 remote MCP shipped in v0.4.0. Grok Bot production evidence is still the v0.3.1 Bearer `initialize` result. A full Grok tool session and Grok OAuth are unverified.

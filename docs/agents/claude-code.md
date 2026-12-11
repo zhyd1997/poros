@@ -1,6 +1,6 @@
 # Claude Code Integration
 
-**Verification Status**: **Protocol-compatible (unverified)** — uses documented Claude Code MCP (`stdio` and Streamable HTTP with Bearer `--header`), `SKILL.md`, and CLI invocation; live Claude Code runtime testing is not run in offline CI.
+**Verification Status**: **Protocol-compatible (unverified)** — uses documented Claude Code MCP (`stdio` and Streamable HTTP with Bearer `--header`), `SKILL.md`, and CLI invocation; live Claude Code runtime testing is not run in offline CI. Remote OAuth exists on the server in v0.4.0 and has not been verified inside Claude. Bearer remains the documented Claude path. [Choose a method](remote-mcp.md#choose-an-authentication-method).
 
 ## Prerequisites
 
