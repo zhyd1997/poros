@@ -171,6 +171,8 @@ Host for this hotfix pass: Node v22.24.0, pnpm 12.26.0, Google Chrome headless. 
 | `pnpm --filter @workspace/mcp-worker test:oauth-browser` | Passed (Approve/Deny same-origin Origin; null and cross-origin rejected) |
 | `pnpm --filter @workspace/mcp-worker test:e2e` | Passed, including Chrome consent against the local hybrid Worker and signed OAuth search |
 
+CI installs Chrome via `browser-actions/setup-chrome` and sets `CHROME_PATH` before the browser and e2e steps.
+
 - Unit coverage asserts consent page policy, deny/approve redirect policy, and `ORIGIN_NOT_ALLOWED` for `Origin: null` and cross-origin consent POSTs.
 - Browser coverage drives real Chrome Approve and Deny submissions and confirms a same-origin `Origin` while programmatic null/cross-origin POSTs remain rejected.
 

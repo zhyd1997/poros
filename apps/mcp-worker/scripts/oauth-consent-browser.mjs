@@ -20,17 +20,58 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
-const chromePath =
-  process.env.CHROME_PATH ||
-  process.env.GOOGLE_CHROME_BIN ||
-  "/usr/local/bin/google-chrome";
+function executableExists(path) {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveChromePath() {
+  const configured =
+    process.env.CHROME_PATH ||
+    process.env.GOOGLE_CHROME_BIN ||
+    process.env.CHROMIUM_PATH;
+  if (configured) {
+    if (!executableExists(configured)) {
+      throw new Error(`Configured Chrome path is not executable: ${configured}`);
+    }
+    return configured;
+  }
+  const candidates = [
+    "/usr/local/bin/google-chrome",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+  ];
+  for (const candidate of candidates) {
+    if (executableExists(candidate)) return candidate;
+  }
+  for (const name of [
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+  ]) {
+    const found = spawnSync("which", [name], { encoding: "utf8" });
+    const path = found.stdout?.trim();
+    if (found.status === 0 && path && executableExists(path)) return path;
+  }
+  throw new Error(
+    "Chrome/Chromium not found. Set CHROME_PATH to a headless-capable browser binary.",
+  );
+}
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -120,6 +161,7 @@ class Cdp {
 }
 
 async function withChromePage(run) {
+  const chromePath = resolveChromePath();
   const debugPort = await freePort();
   const userDataDir = mkdtempSync(join(tmpdir(), "poros-oauth-chrome-"));
   const chrome = spawn(
@@ -135,8 +177,20 @@ async function withChromePage(run) {
     ],
     { stdio: "ignore" },
   );
+  const spawnFailure = new Promise((_, reject) => {
+    chrome.once("error", (error) => {
+      reject(
+        new Error(
+          `Failed to launch Chrome at ${chromePath}: ${error.message}`,
+        ),
+      );
+    });
+  });
   try {
-    await waitForJson(`http://127.0.0.1:${debugPort}/json/version`);
+    await Promise.race([
+      waitForJson(`http://127.0.0.1:${debugPort}/json/version`),
+      spawnFailure,
+    ]);
     const targets = await waitForJson(`http://127.0.0.1:${debugPort}/json/list`);
     const pageTarget =
       targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl) ??
