@@ -26,7 +26,9 @@ Implemented properties:
 - Dynamic client registration accepts up to eight HTTPS redirect URIs, with no userinfo and no fragment. Registration does not create a principal or a quota. The registration limit is 100 successful admissions per UTC day. Client records live 90 days.
 - Authorization requires PKCE `S256` and the `poros:read` scope. Unknown scopes are rejected. `poros:search` and `offline_access` are optional grants.
 - Consent posts must come from the issuer origin. The consent page uses `Referrer-Policy: same-origin`. Redirects back to the client use `no-referrer`. `Origin: null` and cross-origin posts are rejected.
-- The browser credential is sent only to the Gateway capabilities endpoint and then discarded. Poros stores an opaque subject and the verified principal id.
+- Consent and completion HTML use `default-src 'none'`, hashed `style-src`, consent `form-action 'self'`, and a per-response nonce for the completion navigation script. External footer links set `noreferrer`.
+- Callback URLs must match the registered HTTPS redirect URI. Non-OAuth query parameters are compared as an exact multiset. Unexpected parameters and ambiguous OAuth response combinations are rejected.
+- The browser credential (Poros Access Token) is sent only to the Gateway capabilities endpoint and then discarded. Poros stores an opaque subject and the verified principal id.
 - Authorization codes last five minutes and are single-use. Refresh tokens are single-use even during the provider’s previous-token retry window. A lost token response can require a new consent.
 - Access tokens default to 15 minutes (maximum 1 hour). Refresh tokens default to 30 days. Revocation uses the token endpoint and the RFC 7009 form. Revocation is written to the Durable Object before the response returns.
 - Public issuers accept a token only for the exact canonical origin and `/mcp` path. The issuer is configuration, not a forwarded host header.

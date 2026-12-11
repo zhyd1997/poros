@@ -11,7 +11,7 @@ Local searches need no database, web server, or LLM key. Cloudflare Workers powe
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.4.1-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -268,7 +268,7 @@ Callers may also set `response.maxResponseBytes` (recommended profiles: `8192`, 
 }
 ```
 
-Exact client config keys vary by host. That JSON block is the Bearer path. ChatGPT uses OAuth instead of a pasted token: give it the `https://…/mcp` URL and allow Dynamic Client Registration. The Gateway principal token is entered on the Poros consent page, not in the client config.
+Exact client config keys vary by host. That JSON block is the Bearer path. ChatGPT uses OAuth instead of a pasted token: give it the `https://…/mcp` URL and allow Dynamic Client Registration. The Poros Access Token (Gateway principal token) is entered on the Poros consent page, not in the client config.
 
 | Method | When to use it |
 | --- | --- |
@@ -390,7 +390,7 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 
 ## Roadmap
 
-**Current status (`v0.4.0`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, optional OAuth 2.1 on the remote MCP Worker, Agent Skill, response projections and byte budgets, execution profiles, temporal verification, and offline benchmarks. Automated production deploy CI remains operator-controlled. An operator reported a production ChatGPT OAuth connection and one real search on 2026-12-11. Other hosted clients are not marked verified from that report.
+**Current status (`v0.4.1`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, optional OAuth 2.1 on the remote MCP Worker, Agent Skill, response projections and byte budgets, execution profiles, temporal verification, and offline benchmarks. Automated production deploy CI remains operator-controlled. An operator reported a production ChatGPT OAuth connection and one real search on 2026-12-11. Other hosted clients are not marked verified from that report.
 
 **Completed milestones** (see [`docs/roadmap.md`](docs/roadmap.md)):
 

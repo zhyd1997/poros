@@ -24,7 +24,7 @@ interface __BaseEnv_CloudflareBindings {
   GATEWAY_DEFAULT_PROVIDER_DAILY_QUOTA: "5000";
   GATEWAY_PROVIDER_DAILY_QUOTAS_JSON: '{"exa":1000,"firecrawl":500,"serpapi":500,"openai-compatible":500}';
   GATEWAY_OPERATION_QUOTA_UNITS_JSON: '{"search":1,"expand":2}';
-  POROS_VERSION: "0.4.0";
+  POROS_VERSION: "0.4.1";
   POROS_SERVICE: "poros-gateway";
   QUOTA_COORDINATOR: DurableObjectNamespace<
     import("./src/index").QuotaCoordinator
@@ -58,7 +58,7 @@ declare namespace Cloudflare {
     GATEWAY_DEFAULT_PROVIDER_DAILY_QUOTA: "5000";
     GATEWAY_PROVIDER_DAILY_QUOTAS_JSON: '{"exa":1000,"firecrawl":500,"serpapi":500,"openai-compatible":500}';
     GATEWAY_OPERATION_QUOTA_UNITS_JSON: '{"search":1,"expand":2}';
-    POROS_VERSION: "0.4.0";
+    POROS_VERSION: "0.4.1";
     POROS_SERVICE: "poros-gateway";
     QUOTA_COORDINATOR: DurableObjectNamespace<
       import("./src/index").QuotaCoordinator

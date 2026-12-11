@@ -1,4 +1,4 @@
-# External Agent Integration Guide (Poros v0.4.0)
+# External Agent Integration Guide (Poros v0.4.1)
 
 Poros is an external-agent-compatible job search engine. External agents bring their own user context, host memory, and reasoning; Poros executes bounded, deterministic multi-provider searches through `@workspace/core` and the Trusted Provider Gateway (`apps/gateway`) without exposing upstream provider API keys.
 

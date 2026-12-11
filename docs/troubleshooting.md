@@ -87,17 +87,18 @@ curl -sS "https://mcp.example.com/.well-known/oauth-authorization-server"
 
 **Security.** Issuer and audience come from Worker configuration, not from `Host` or `X-Forwarded-Host`. Do not add a fallback that trusts the inbound host header.
 
-## Invalid Gateway principal token
+## Invalid Poros Access Token
 
-**Symptoms.** Consent returns HTTP 403 `access_denied`. Bearer MCP returns HTTP 401 `AUTHENTICATION_FAILED`. Gateway logs `gateway.auth.failed` or `gateway.auth.misconfigured`.
+**Symptoms.** Consent returns an HTML error page titled “Access token rejected” when the browser prefers `text/html`, or HTTP 401/403 JSON `access_denied` for non-HTML clients. Bearer MCP returns HTTP 401 `AUTHENTICATION_FAILED`. Gateway logs `gateway.auth.failed` or `gateway.auth.misconfigured`.
 
 **Possible causes.**
 
-- The token is not the principal token generated for `GATEWAY_PRINCIPALS_JSON`. An OAuth access token is not a Gateway principal token.
+- The value typed into **Poros Access Token** is not the Gateway principal token generated for `GATEWAY_PRINCIPALS_JSON`. An OAuth access token is not that credential.
 - The token fails the syntax check: printable ASCII, length 8–512, no spaces.
 - `tokenSha256` in the policy does not match SHA-256 of the token, or the principal is disabled, expired, or revoked.
 - `GATEWAY_PRINCIPALS_JSON` is invalid, missing, or uploaded to the MCP Worker instead of the Gateway.
 - Hybrid mode rejects a legacy token whose digest is not in `MCP_LEGACY_TOKEN_DIGESTS`, even when the Gateway would accept it.
+- The authorization handle was already consumed during the failed attempt. Submitting the same consent page again will not recover it.
 
 **Checks.**
 
@@ -108,9 +109,19 @@ pnpm --filter @workspace/gateway exec wrangler secret list --env production
 
 `secret list` shows names, not values. Confirm `GATEWAY_PRINCIPALS_JSON` is on the Gateway. Generate a replacement token rather than trying to recover a lost one from the digest.
 
-**Resolution.** Put a new digest into the Gateway secret, deliver the raw token only to the person who approves consent, and redeploy or update the secret. For hybrid, add the same token’s digest to `MCP_LEGACY_TOKEN_DIGESTS` on the MCP Worker if that token must also be sent as `Authorization: Bearer` to `/mcp`.
+**Resolution.** Put a new digest into the Gateway secret, deliver the raw token only to the person who approves consent, and redeploy or update the secret. For hybrid, add the same token’s digest to `MCP_LEGACY_TOKEN_DIGESTS` on the MCP Worker if that token must also be sent as `Authorization: Bearer` to `/mcp`. Restart the connection from the requesting application so a fresh `/authorize` handle is issued.
 
 **Security.** The consent form is the only place a raw principal token should be typed during OAuth. Do not put it in chat, MCP tool arguments, or git.
+
+## Consumed or expired authorization session
+
+**Symptoms.** Consent POST returns HTML “Authorization session already used” / “Authorization request invalid”, or JSON `invalid_request`.
+
+**Possible causes.** The one-time consent handle was already used (including by a prior failed Approve), the browser session cookie is missing, or the authorization request expired.
+
+**Resolution.** Do not resubmit the same page. Start a new connection from the requesting application.
+
+**Security.** Handles are single-use by design so a captured form cannot be replayed.
 
 ## Delegation signing or verification failures
 
