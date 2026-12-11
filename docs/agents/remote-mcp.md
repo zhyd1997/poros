@@ -4,9 +4,24 @@ In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. G
 
 
 **Verification Status**:
-- **Verified (offline)**: `@modelcontextprotocol/client` (`2025`-era and `2026-07-28` protocol negotiation), JSON and SSE framing, HTTP and Cloudflare Service Binding transports, sanitized structured diagnostics, and local multi-Worker Wrangler E2E + smoke verification (`pnpm --filter @workspace/mcp-worker test` and `test:e2e`).
-- **Verified (production initialization, v0.3.1)**: `GET /health` (HTTP 200) on both Gateway and MCP Worker, `GET /v1/capabilities` with valid Bearer token (HTTP 200), and `POST /mcp` `initialize` (HTTP 200 valid SSE JSON-RPC response) after enabling `global_fetch_strictly_public`.
-- **Unverified**: Production Service Binding deployment on live Cloudflare accounts (operator-controlled; not deployed in CI), end-to-end platform-specific host integration (Grok Bot / Cursor Cloud), and real paid upstream provider searches.
+- **Verified (offline)**: `@modelcontextprotocol/client` (`2025`-era and `2026-07-28` protocol negotiation), JSON and SSE framing, HTTP and Cloudflare Service Binding transports, Bearer and local OAuth delegation, sanitized structured diagnostics, and local multi-Worker Wrangler E2E (`pnpm --filter @workspace/mcp-worker test`, `test:e2e`, and `test:oauth-browser`).
+- **Verified (production initialization, v0.3.1)**: `GET /health` (HTTP 200) on both Gateway and MCP Worker, `GET /v1/capabilities` with a valid Bearer token (HTTP 200), and `POST /mcp` `initialize` (HTTP 200 valid SSE JSON-RPC) after enabling `global_fetch_strictly_public`. That session did not exercise OAuth.
+- **Verified (production, operator-reported, 2026-12-11)**: ChatGPT OAuth with Dynamic Client Registration and one real `poros_search`. Not re-run by documentation review. See [chatgpt.md](chatgpt.md).
+- **Unverified**: OAuth or full tool sessions inside Cursor, Cursor Cloud, Grok, Claude, Gemini, Codex, and ChatGPT Work. Production Service Binding on a new account is still an operator step. CI does not deploy production.
+
+## Choose an authentication method
+
+| Client capability | Set `MCP_AUTH_MODE` | What the client sends |
+| --- | --- | --- |
+| Static header only | `bearer` or omit it | `Authorization: Bearer <Gateway principal token>` |
+| Browser OAuth and Dynamic Client Registration | `oauth` | Nothing until the OAuth dance. Then `Authorization: Bearer <access token>` |
+| Both, on one URL | `hybrid` | OAuth access tokens, or a legacy principal token whose SHA-256 is in `MCP_LEGACY_TOKEN_DIGESTS` |
+
+Use OAuth for ChatGPT. Use Bearer for the CLI-to-Gateway path and for MCP hosts that only support a static header. Hybrid keeps existing Bearer clients working while OAuth clients register. Do not send the Gateway principal token as the MCP access token in `oauth` mode. That token is typed into the consent form, and the Gateway checks it. The MCP Worker then gives the client a separate access token.
+
+Gateway principal tokens are created with `pnpm --filter @workspace/gateway token:generate`. Only `tokenSha256` goes into the Gateway secret `GATEWAY_PRINCIPALS_JSON`. Details: [operations](../gateway/operations.md) and [configuration](../configuration.md).
+
+A connection is valid when unauthenticated `POST /mcp` returns 401, `initialize` returns a JSON-RPC result, `tools/list` includes `poros_search`, and `poros_get_capabilities` names the principal. Call `poros_validate_request` before a paid `poros_search`. Operators can run `pnpm smoke:mcp-production` (Bearer, zero paid calls) and `pnpm --filter @workspace/mcp-worker smoke:oauth` (discovery only). Failures: [troubleshooting](../troubleshooting.md).
 
 ## Production Incident Background (`v0.3.1` → `v0.3.2`)
 
@@ -34,26 +49,31 @@ Target production architecture:
 
 ```text
 External Agent
-    │ Streamable HTTP MCP + Authorization: Bearer <POROS_GATEWAY_TOKEN>
+    │ Streamable HTTP MCP
+    │   Bearer principal token, or OAuth access token
     ▼
 Poros MCP Worker (apps/mcp-worker)
-    │ Cloudflare HTTP Service Binding (env.GATEWAY)  [recommended in production]
+    │ Bearer mode: forward the principal token
+    │ OAuth or hybrid OAuth path: Poros-Delegation (ECDSA P-256, ≤30s)
+    │ Cloudflare Service Binding (env.GATEWAY)  [recommended in production]
     │   or Portable HTTPS fetch (MCP_GATEWAY_TRANSPORT=http + global_fetch_strictly_public)
     ▼
 Poros Trusted Provider Gateway (apps/gateway)
-    │ Secrets Store + Principal Authz + Rate Limits + DO Quotas
+    │ SHA-256 principal check, or delegation verification
+    │ Secrets Store + allowlists + rate limits + quota
     ▼
 Upstream Search Providers
 ```
 
-`apps/mcp-worker` is a dedicated, stateless Cloudflare Worker (Hono + `@modelcontextprotocol/server@2.4.0` `createMcpHandler`) kept strictly separate from the Trusted Provider Gateway (`apps/gateway`):
+`apps/mcp-worker` is a dedicated Cloudflare Worker (Hono + `@modelcontextprotocol/server@2.4.0` `createMcpHandler`) kept strictly separate from the Trusted Provider Gateway (`apps/gateway`):
 
-- **Stateless**: Zero Durable Objects or server-side sessions (`POST /mcp` only; `GET`/`DELETE /mcp` return `405 Method Not Allowed`).
+- **MCP sessions stay stateless**: `POST /mcp` only. `GET` and `DELETE /mcp` return `405 Method Not Allowed`. There is no MCP session Durable Object.
+- **OAuth state is separate**: `oauth` and `hybrid` add KV binding `OAUTH_KV` and SQLite Durable Object `OAUTH_STATE` (class `OAuthState`, migration `oauth-v1`). Bearer mode does not require them. The checked-in production template omits them until [rollout](../oauth.md#manual-rollout).
 - **Zero upstream credentials**: `apps/mcp-worker` holds no upstream API keys, no Secrets Store bindings, and no `GATEWAY_PRINCIPALS_JSON`.
-- **Service Binding is transport only (never an auth bypass)**: Every `/mcp` request still requires `Authorization: Bearer <POROS_GATEWAY_TOKEN>`, forwarded to `apps/gateway` for SHA-256 verification, principal authorization, provider/operation policies, rate limits, daily quotas, expiry/revocation, and Secrets Store isolation.
-- **Per-request Bearer verification & capability reuse**: Verified once per HTTP request against the Trusted Gateway's read-only `GET /v1/capabilities` (zero upstream credits, zero cross-request caching). Verified capabilities are reused within that single request so `poros_list_providers`, `poros_validate_request`, and `poros_search` do not trigger redundant `/v1/capabilities` calls.
+- **Service Binding is transport only (never an auth bypass)**: Every `/mcp` tool call is authorized before the Gateway runs a provider. Bearer mode forwards the principal token. OAuth mode replaces it with a `Poros-Delegation` credential. The Gateway still applies principal policy, rate limits, daily quotas, expiry or revocation, and Secrets Store isolation.
+- **Per-request verification and capability reuse**: Bearer and OAuth both check the Gateway with read-only `GET /v1/capabilities` once per HTTP request (zero upstream credits, no cross-request token cache). OAuth signs that call. The capabilities object is reused for `poros_list_providers`, `poros_validate_request`, and `poros_search` in the same request.
 - **Full-path transport consistency & fail-closed selection**: `MCP_GATEWAY_TRANSPORT` (`"service-binding"` or `"http"`, defaulting to `"http"` when unset for backward compatibility) is read strictly from operator-configured Worker bindings — never from request headers, query params, or tool arguments. Both authentication (`/v1/capabilities`) and all subsequent tool/provider/LLM/retry operations share the exact same resolved transport. Missing or invalid `env.GATEWAY` in `"service-binding"` mode fails closed with HTTP `503 GATEWAY_UNAVAILABLE` (`failureKind: "service_binding_missing"` or `"service_binding_invalid"`) and **never** falls back to public HTTP or Direct mode.
-- **Origin header defense**: Requests without an `Origin` header (standard non-browser MCP clients) are permitted. Requests with an `Origin` header are checked strictly against `MCP_ALLOWED_ORIGINS` and rejected with `403` if not allowlisted.
+- **Origin header defense**: Requests without an `Origin` header (standard non-browser MCP clients) are permitted. A present `Origin` must match `MCP_ALLOWED_ORIGINS`, except an OAuth consent POST whose `Origin` is exactly `MCP_OAUTH_ISSUER`. Anything else, including `Origin: null`, is `403 ORIGIN_NOT_ALLOWED`. Do not allow a null or wildcard origin.
 - **Full-lifecycle deadline & cancellation**: A single non-resetting host deadline (`MCP_REQUEST_DEADLINE_MS`, default `30000` ms) governs authentication, rate limiting, request body reading, MCP handler execution, Core/Gateway searches, response body consumption, and exact-once `mcpHandler.close()` cleanup.
 - **Bounded streaming, buffering trade-off, & secret-leak guard**: Request bodies (default `64 KiB`, `413`) and MCP response streams (default `2 MiB`) are read incrementally with UTF-8 byte counting, strict `Content-Length` checks (never trusted alone), immediate reader cancellation, and sliding tail-overlap secret detection across chunk boundaries. `apps/mcp-worker` consumes and verifies the complete bounded MCP response before transmitting headers/body to preserve JSON/SSE framing and prevent leaking partial SSE frames prior to redaction checks.
 - **Fail-closed edge rate limits & Service Binding IP caveat**:
@@ -64,9 +84,16 @@ Upstream Search Providers
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/health` | Public | Liveness probe (`{ status: "ok", service: "poros-mcp", version: "0.3.4", contractVersion?, appVersion?, gitSha?, buildId?, workerVersionId? }`). |
-| `POST` | `/mcp` | Bearer | Stateless Streamable HTTP MCP endpoint serving `2026-07-28` and `2025`-era clients. |
-| `GET` / `DELETE` | `/mcp` | Bearer | Returns `405 Method Not Allowed` (`Allow: POST`). |
+| `GET` | `/health` | Public | Liveness (`status`, `service`, `version` from `POROS_VERSION`, currently `0.4.0`, plus optional `contractVersion`, `appVersion`, `gitSha`, `buildId`, `workerVersionId`). |
+| `POST` | `/mcp` | Bearer principal token, or OAuth access token when that mode is enabled | Stateless Streamable HTTP MCP for `2026-07-28` and `2025`-era clients. |
+| `GET` / `DELETE` | `/mcp` | Same as `POST` when the route is reached | `405 Method Not Allowed` (`Allow: POST`). |
+| `GET` | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | Public. 404 in Bearer mode | Protected-resource metadata. `resource` is `<issuer>/mcp`. |
+| `GET` | `/.well-known/oauth-authorization-server` | Public. 404 in Bearer mode | Issuer metadata, including S256 and `/oauth/register`. |
+| `POST` | `/oauth/register` | Public. 404 in Bearer mode | Dynamic client registration. |
+| `GET` / `POST` | `/authorize` | Browser. 404 in Bearer mode | Consent. `POST` requires the issuer `Origin`. |
+| `POST` | `/oauth/token` | Client. 404 in Bearer mode | Code exchange, refresh, and RFC 7009 revocation. |
+
+OAuth routes exist only when `MCP_AUTH_MODE` is `oauth` or `hybrid`. Sequence diagrams are in [oauth.md](../oauth.md).
 
 ## Transport Configuration
 

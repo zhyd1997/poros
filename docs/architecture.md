@@ -1,6 +1,84 @@
-# Search architecture
+# Architecture
 
-In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](oauth.md)
+This page separates the system that is implemented in v0.4.0 from the search-engine behavior inside `@workspace/core`. Proposals that are not in the tree are listed at the end of the system section. Search schemas and ranking below are implemented.
+
+## System architecture (implemented)
+
+```mermaid
+flowchart TB
+  subgraph clients [Clients]
+    CLI[CLI]
+    Stdio[stdio MCP]
+    Remote[Remote MCP clients]
+  end
+  subgraph edge [Cloudflare]
+    MCP[MCP Worker]
+    GW[Gateway Worker]
+    KV[OAUTH_KV]
+    State[OAuthState Durable Object]
+    Quota[QuotaCoordinator Durable Object]
+    Secrets[Secrets Store]
+  end
+  Core[Core orchestration]
+  Providers[Provider adapters]
+  Upstream[Upstream APIs]
+  CLI --> Core
+  Stdio --> Core
+  Remote --> MCP
+  MCP --> KV
+  MCP --> State
+  MCP --> GW
+  CLI --> GW
+  GW --> Quota
+  GW --> Secrets
+  Core --> Providers
+  GW --> Providers
+  Providers --> Upstream
+```
+
+| Piece | Role in the current tree |
+| --- | --- |
+| CLI (`apps/cli`) | Direct mode with local provider keys, or Gateway mode with `POROS_GATEWAY_URL` and `POROS_GATEWAY_TOKEN`. No remote OAuth dance |
+| stdio MCP (`apps/mcp`) | Same tools as the remote Worker. Defaults to Gateway mode. `fixture` and `direct` are explicit |
+| MCP server tools | `poros_search`, `poros_list_providers`, `poros_validate_request`, `poros_get_capabilities` |
+| MCP Worker (`apps/mcp-worker`) | Public Streamable HTTP front door. Bearer, OAuth, or hybrid. Signs Gateway calls in OAuth mode |
+| Gateway Worker (`apps/gateway`) | Principal policy, rate limits, daily quota, Secrets Store, provider execution |
+| Core (`@workspace/core`) | Validation, scheduling, deduplication, filtering, ranking, response fitting |
+| Provider adapters (`@workspace/providers`) | Ten offline-verified adapters. HiringCafe is not implemented |
+| LLM (`@workspace/llm`) | Optional expansion. Off unless Gateway policy enables it |
+| Normalization | Adapters emit one opportunity shape. Core deduplicates by canonical URL and merges evidence |
+| Authentication | Gateway SHA-256 Bearer digests. MCP OAuth access tokens stay on the MCP Worker. Delegation is ECDSA P-256 |
+| Secrets | Upstream keys in Direct env or Gateway Secrets Store. Principal JSON and the private signing JWK are Worker secrets |
+| Cloudflare | Workers, KV `OAUTH_KV`, Durable Objects `OAuthState` and `QuotaCoordinator`, Secrets Store, Service Bindings, rate-limit bindings |
+
+### Request lifecycle
+
+1. A remote client calls `POST /mcp`. Browser clients may send `Origin`. Missing `Origin` is allowed.
+2. The MCP Worker authenticates the caller. Bearer mode forwards the principal token. OAuth mode checks the access token, then signs a delegation.
+3. The Gateway loads `GATEWAY_PRINCIPALS_JSON`, checks the digest or the delegation, and returns capabilities.
+4. Tool calls stay inside hosted bounds. Search runs in Core through the provider adapters. The Gateway resolves one provider secret per upstream call.
+5. Results are deduplicated, filtered, ranked, and fitted to the response budget. The MCP Worker returns one JSON-RPC body.
+
+Local CLI and stdio skip the MCP Worker. Direct mode also skips the Gateway and uses process environment keys.
+
+### Trust boundaries
+
+- Untrusted: job text, client-supplied search JSON, OAuth client metadata, and redirect URIs until they pass the registration checks.
+- MCP Worker trust: it sees OAuth tokens and the private delegation key. It does not see upstream API keys or the principal document.
+- Gateway trust: it sees principal tokens or delegations, the public key ring, and upstream secrets. It does not trust MCP client redirect URIs.
+- Operators: Wrangler secrets, KV, and Durable Object storage.
+
+A Service Binding does not move a caller across that boundary. Contract `1.2.0` is required for delegation. Bearer clients can still talk to an older additive Gateway.
+
+Profiles `quick`, `standard`, and `deep` are implemented. `allowedProfiles` is part of principal policy. The single OAuth Durable Object and the 30-second delegation replay window are accepted limits, not future work.
+
+### Not implemented
+
+Client ID Metadata Documents, OIDC, a separate authorization Worker, public plugin distribution, automated production deploy, upstream-provider OAuth refresh, a search history database, and a product web UI. `apps/web` and `packages/db` are starter-kit packages and are not on the search path.
+
+[OAuth flows](oauth.md) · [Gateway architecture](gateway/architecture.md) · [Configuration](configuration.md) · [Security](security.md)
+
+# Search architecture
 
 
 `@workspace/core` owns request/result schemas, provider scheduling, cross-provider deduplication, filtering, explainable ranking, and usage accounting. The host registers search adapters from `@workspace/providers` (or custom implementations of `SearchProvider`) and optional query expanders from `@workspace/llm`. The engine runs standalone without a database, web server, or mandatory LLM.
@@ -10,7 +88,7 @@ In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. G
 ```text
 apps/cli        → @workspace/agent-runtime, @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
 apps/mcp        → @workspace/agent-runtime, @workspace/core, @workspace/gateway-contracts, @modelcontextprotocol/server
-apps/mcp-worker → poros-mcp (runtime-neutral server), @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server, hono
+apps/mcp-worker → poros-mcp (runtime-neutral server), @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server, @cloudflare/workers-oauth-provider, hono
 @workspace/agent-runtime → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
 apps/gateway    → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-contracts
 ```
@@ -61,7 +139,7 @@ Core stays independent of specific provider IDs, HTTP transports, credentials, m
 - **Resource bounds & execution surfaces**: `searchRequestSchema` and `executionPolicySchema` enforce Core upper bounds (`EXECUTION_LIMITS`: query length ≤ 512, filter terms ≤ 128 chars / ≤ 25 items, providers ≤ 32, concurrency ≤ 32, `maxResults` ≤ 500, `maxCandidates` ≤ 5000, `providerPageSize` ≤ 250, `requestBudget` ≤ 50, `totalRequestBudget` ≤ 200, `maxPlannedUnitsPerProvider` ≤ 50, `maxTotalPlannedUnits` ≤ 200, `retries` ≤ 5, weights ≤ `1_000_000`, HTTP responses ≤ 4 MiB default). Poros preserves an explicit boundary across execution surfaces while sharing `executeAssembledSearch` / `assembleSearchRuntime`:
   - **Trusted local CLI (`apps/cli`)**: Defaults to Direct mode and enforces Core `EXECUTION_LIMITS` without hosted MCP clamping or hosted response-byte truncation.
   - **Local stdio MCP (`apps/mcp`)** and **Hosted remote MCP (`apps/mcp-worker`)**: Default to Gateway mode (remote is Gateway-only) and enforce `DEFAULT_AGENT_HOST_BOUNDS` (`HOSTED_EXECUTION_BOUNDS`: `maxProviders: 8`, `maxRequestBudget: 5`, `maxTotalRequestBudget: 25`, `maxRetries: 2`, `maxTimeoutMs: 10_000`, `maxDeadlineMs: 30_000`, `maxProviderPageSize: 50`), intersected with per-principal Gateway `/v1/capabilities` limits and a single non-resetting request lifecycle deadline (`createRequestLifecycle`).
-  - **Known budget limitation & future extension point**: Running all 5–7 per-scope web discovery scopes (or combining multiple scopes with LLM query expansion, which can multiply planned units up to 3×) can exceed the default hosted `maxRequestBudget: 5`, causing remaining units to stop cleanly with `stopReason: "budget"`. `AgentHostBounds` / `ExecutionPolicyBounds` provide the clean boundary for future named execution profiles or per-principal policy tiers without changing Core scheduling or Gateway quota contracts.
+  - **Known budget limitation**: Running all 5–7 per-scope web discovery scopes (or combining multiple scopes with LLM query expansion, which can multiply planned units up to 3×) can exceed the default hosted `maxRequestBudget: 5`, causing remaining units to stop cleanly with `stopReason: "budget"`. Named profiles `quick`, `standard`, and `deep` select bounds inside that model. They do not remove the hosted ceilings or the Gateway quota.
 
 ## Optional query expansion
 
