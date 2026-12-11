@@ -8,7 +8,7 @@ import {
   AuthorizationError,
   authorizationErrorRedirect,
 } from "@cloudflare/workers-oauth-provider";
-import { html } from "hono/html";
+import { html, raw } from "hono/html";
 import type { Hono } from "hono";
 import {
   createGatewayBearerAuthenticator,
@@ -49,6 +49,130 @@ export function presentedResourceMatches(requestUrl: string, resource: string) {
       canonical.hostname === "localhost" ||
       canonical.hostname === "[::1]")
   );
+}
+
+const CONSENT_PAGE_CSP =
+  "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+// Parameters the authorization server adds or replaces on the registered URI.
+const OAUTH_RESPONSE_PARAMS = new Set([
+  "code",
+  "state",
+  "iss",
+  "error",
+  "error_description",
+  "error_uri",
+]);
+
+/**
+ * The callback must be the client's exact registered redirect URI, plus OAuth
+ * response parameters. Origin, path, and any other registered query must match.
+ */
+function hasControlCharacter(value: string) {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function redirectMatchesRegistration(
+  redirectTo: string,
+  redirectUri: string,
+) {
+  if (
+    redirectTo.length > 4096 ||
+    redirectUri.length > 2048 ||
+    hasControlCharacter(redirectTo)
+  )
+    return false;
+  let target: URL;
+  let registered: URL;
+  try {
+    target = new URL(redirectTo);
+    registered = new URL(redirectUri);
+  } catch {
+    return false;
+  }
+  if (target.username || target.password || target.hash) return false;
+  if (target.protocol !== "https:" || registered.protocol !== "https:")
+    return false;
+  if (
+    target.origin !== registered.origin ||
+    target.pathname !== registered.pathname
+  )
+    return false;
+  for (const [key, value] of registered.searchParams) {
+    if (OAUTH_RESPONSE_PARAMS.has(key)) continue;
+    if (target.searchParams.get(key) !== value) return false;
+  }
+  return true;
+}
+
+/** JSON text that cannot close the surrounding script element. */
+export function serializeInlineScript(value: string) {
+  return JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+function callbackNonce() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+}
+
+function completionDocument(redirectTo: string, nonce: string) {
+  const target = serializeInlineScript(redirectTo);
+  return html`<!doctype html>
+    <html lang="en">
+      <meta charset="utf-8" />
+      <meta name="viewport" content="width=device-width,initial-scale=1" />
+      <title>Return to the application</title>
+      <main>
+        <h1>Returning to the application</h1>
+        <p><a href="${redirectTo}" rel="noreferrer">Continue</a></p>
+      </main>
+      <script nonce="${nonce}">
+        location.replace(${raw(target)});
+      </script>
+    </html>`;
+}
+
+async function callbackNavigation(
+  redirectTo: string,
+  redirectUri: string,
+  headers: Headers,
+) {
+  if (!redirectMatchesRegistration(redirectTo, redirectUri)) {
+    return Response.json(
+      { error: "invalid_request" },
+      { status: 400, headers: { "cache-control": "no-store" } },
+    );
+  }
+  const nonce = callbackNonce();
+  headers.delete("location");
+  headers.delete("content-length");
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set(
+    "content-security-policy",
+    `default-src 'none'; script-src 'nonce-${nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+  );
+  return new Response(String(await completionDocument(redirectTo, nonce)), {
+    status: 200,
+    headers,
+  });
 }
 
 export function challenge(
@@ -304,13 +428,11 @@ export function registerOAuth(
             headers.set("content-type", "text/html; charset=utf-8");
             headers.set("cache-control", "no-store");
             // same-origin keeps native form POSTs from sending Origin: null
-            // (no-referrer does). Cross-origin redirects below still use
-            // no-referrer so authorization parameters do not leak in Referer.
+            // (no-referrer does). The POST answer is a same-origin completion
+            // document, so Chrome's form-action checks never follow the
+            // client's callback chain. That document uses no-referrer.
             headers.set("referrer-policy", "same-origin");
-            headers.set(
-              "content-security-policy",
-              `default-src 'none'; form-action 'self' ${new URL(auth.redirectUri).origin}; frame-ancestors 'none'; base-uri 'none'`,
-            );
+            headers.set("content-security-policy", CONSENT_PAGE_CSP);
             return new Response(
               String(
                 await html`<!doctype html>
@@ -366,24 +488,21 @@ export function registerOAuth(
           const decision = form.get("decision");
           if (decision !== "approve" && decision !== "deny")
             return c.json({ error: "invalid_request" }, 400);
-          const consent =
-            decision === "approve"
-              ? await api.approveConsent(req, handle)
-              : await api.denyConsent(req, handle);
-          if (
-            !(await coordinator(env).claim(
-              "consent:" + (await digest(handle)),
-              3600,
-            ))
-          )
-            return c.json({ error: "invalid_request" }, 400);
-          if ("redirectTo" in consent) {
-            consent.headers.set("referrer-policy", "no-referrer");
-            return new Response(null, {
-              status: 303,
-              headers: consent.headers,
-            });
+          const claimConsent = async () =>
+            coordinator(env).claim("consent:" + (await digest(handle)), 3600);
+          if (decision === "deny") {
+            const denied = await api.denyConsent(req, handle);
+            if (!(await claimConsent()))
+              return c.json({ error: "invalid_request" }, 400);
+            return callbackNavigation(
+              denied.redirectTo,
+              denied.request.redirectUri,
+              denied.headers,
+            );
           }
+          const consent = await api.approveConsent(req, handle);
+          if (!(await claimConsent()))
+            return c.json({ error: "invalid_request" }, 400);
           const credential = form.get("credential") ?? "";
           if (!/^[!-~]{8,512}$/.test(credential))
             return c.json({ error: "access_denied" }, 403);
@@ -409,11 +528,20 @@ export function registerOAuth(
             revokeExistingGrants: false,
           });
           const code = new URL(completed.redirectTo).searchParams.get("code");
-          if (!code) throw new Error("Authorization code unavailable");
+          if (
+            !code ||
+            !redirectMatchesRegistration(
+              completed.redirectTo,
+              consent.request.redirectUri,
+            )
+          )
+            throw new Error("Authorization code unavailable");
           await coordinator(env).registerCode(await digest(code));
-          consent.headers.set("location", completed.redirectTo);
-          consent.headers.set("referrer-policy", "no-referrer");
-          return new Response(null, { status: 303, headers: consent.headers });
+          return callbackNavigation(
+            completed.redirectTo,
+            consent.request.redirectUri,
+            consent.headers,
+          );
         }
         if (
           url.pathname === "/oauth/register" &&
@@ -443,12 +571,20 @@ export function registerOAuth(
         return new Response(result.body, { status: result.status, headers });
       } catch (error) {
         if (error instanceof AuthorizationError) {
+          if (req.method === "POST" && error.redirectTo && error.redirectUri)
+            return callbackNavigation(
+              error.redirectTo,
+              error.redirectUri,
+              new Headers({ "cache-control": "no-store" }),
+            );
+          // GET failures are ordinary navigations. form-action does not apply.
           if (error.redirectTo)
             return new Response(null, {
               status: 303,
               headers: {
                 location: error.redirectTo,
                 "referrer-policy": "no-referrer",
+                "cache-control": "no-store",
               },
             });
           return c.json({ error: "invalid_request" }, 400);

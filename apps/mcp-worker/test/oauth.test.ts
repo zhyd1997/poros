@@ -7,7 +7,11 @@ import { describe, expect, it } from "vitest";
 import { createMcpWorkerApp } from "../src/app.js";
 import type { McpWorkerBindings } from "../src/types.js";
 import { coordinator, digest } from "../src/oauth-provider.js";
-import { presentedResourceMatches } from "../src/oauth.js";
+import {
+  presentedResourceMatches,
+  redirectMatchesRegistration,
+  serializeInlineScript,
+} from "../src/oauth.js";
 
 const origin = "https://poros.example";
 const redirect = "https://agent.example/callback";
@@ -44,9 +48,11 @@ const bindings: McpWorkerBindings = {
           contractVersion: "1.2.0",
         });
       const header = req.headers.get("authorization");
-      expect(
-        header === "Bearer " + proof || header?.startsWith("Poros-Delegation "),
-      ).toBe(true);
+      if (
+        header !== "Bearer " + proof &&
+        !header?.startsWith("Poros-Delegation ")
+      )
+        return Response.json({ error: "unauthorized" }, { status: 401 });
       return Response.json(caps);
     },
   },
@@ -66,6 +72,76 @@ const post = (
     body: new URLSearchParams(fields),
     headers: headers ?? {},
   });
+function completionUrl(body: string) {
+  const href = body.match(/<a href="([^"]*)"/)?.[1];
+  if (!href) throw new Error("missing continue link");
+  return new URL(
+    href
+      .replaceAll("&amp;", "&")
+      .replaceAll("&quot;", '"')
+      .replaceAll("&#39;", "'")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">"),
+  );
+}
+
+function expectCompletion(response: Response, body: string) {
+  expect(response.status).toBe(200);
+  expect(response.headers.get("location")).toBeNull();
+  expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("content-type")).toContain("text/html");
+  const csp = response.headers.get("content-security-policy") ?? "";
+  const nonce = csp.match(/script-src 'nonce-([A-Za-z0-9_-]+)'/)?.[1];
+  expect(nonce).toBeTruthy();
+  expect(csp).toContain("form-action 'none'");
+  expect(csp).not.toContain("unsafe-inline");
+  expect(csp).not.toContain(redirect);
+  expect(body).toContain(`nonce="${nonce}"`);
+  expect(body.match(/<script/g)).toHaveLength(1);
+  expect(body).not.toContain(proof);
+  return completionUrl(body);
+}
+
+describe("callback navigation", () => {
+  it("accepts only the exact registered redirect with OAuth response parameters", () => {
+    const registered = "https://agent.example/callback?audience=poros";
+    expect(
+      redirectMatchesRegistration(
+        "https://agent.example/callback?audience=poros&code=abc&state=s&iss=https%3A%2F%2Fporos.example",
+        registered,
+      ),
+    ).toBe(true);
+    expect(
+      redirectMatchesRegistration(
+        "https://agent.example/callback?error=access_denied&state=s&iss=https%3A%2F%2Fporos.example&audience=poros",
+        registered,
+      ),
+    ).toBe(true);
+    for (const rejected of [
+      "https://agent.example/callback?code=abc",
+      "https://agent.example/callback/extra?audience=poros&code=abc",
+      "https://agent.example.evil/callback?audience=poros&code=abc",
+      "https://user:secret@agent.example/callback?audience=poros",
+      "https://agent.example/callback?audience=poros&code=abc#frag",
+      "http://agent.example/callback?audience=poros&code=abc",
+      "https://agent.example/callback?audience=other&code=abc",
+      "javascript:alert(1)",
+      "https://agent.example/callback?audience=poros&code=abc\r\nLocation: https://evil.example",
+    ])
+      expect(redirectMatchesRegistration(rejected, registered)).toBe(false);
+  });
+
+  it("serializes script text without closing the element", () => {
+    const source =
+      "https://agent.example/callback?state=</script><script>&\u2028";
+    const literal = serializeInlineScript(source);
+    expect(literal).not.toContain("<");
+    expect(literal).not.toContain(">");
+    expect(JSON.parse(literal)).toBe(source);
+  });
+});
+
 describe("presented resource", () => {
   it("requires the canonical public resource and allows loopback path matching", () => {
     expect(
@@ -210,21 +286,70 @@ describe("OAuth connection", () => {
     const redirectError = await call("/authorize?" + invalid);
     expect(redirectError.status).toBe(400);
     expect(redirectError.headers.has("location")).toBe(false);
+    const plain = new URLSearchParams(query);
+    plain.set("code_challenge_method", "plain");
+    const plainPage = await call("/authorize?" + plain);
+    expect(plainPage.status).toBe(303);
+    expect(plainPage.headers.get("cache-control")).toBe("no-store");
+    expect(
+      new URL(plainPage.headers.get("location")!).searchParams.get("error"),
+    ).toBe("invalid_request");
     const denyPage = await call("/authorize?" + query);
     expect(denyPage.headers.get("referrer-policy")).toBe("same-origin");
-    const denyHandle = (await denyPage.text()).match(
-      /name="handle"\s+value="([^"]+)"/,
-    )?.[1];
+    expect(denyPage.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    );
+    const denyHtml = await denyPage.text();
+    expect(denyHtml).not.toContain(redirect);
+    const denyHandle = denyHtml.match(/name="handle"\s+value="([^"]+)"/)?.[1];
     const denied = await post(
       "/authorize",
       { decision: "deny", handle: denyHandle! },
       { origin, cookie: denyPage.headers.get("set-cookie")!.split(";")[0]! },
     );
-    expect(denied.status).toBe(303);
-    expect(denied.headers.get("referrer-policy")).toBe("no-referrer");
-    expect(
-      new URL(denied.headers.get("location")!).searchParams.get("error"),
-    ).toBe("access_denied");
+    const deniedHtml = await denied.text();
+    const deniedCallback = expectCompletion(denied, deniedHtml);
+    expect(deniedCallback.searchParams.get("error")).toBe("access_denied");
+    expect(deniedCallback.searchParams.get("state")).toBe("client-state");
+    expect(deniedCallback.origin + deniedCallback.pathname).toBe(redirect);
+    const hostileQuery = new URLSearchParams(query);
+    hostileQuery.set("state", "</script><script>alert(1)</script>&");
+    const hostilePage = await call("/authorize?" + hostileQuery);
+    const hostileHandle = (await hostilePage.text()).match(
+      /name="handle"\s+value="([^"]+)"/,
+    )?.[1];
+    const hostileDenied = await post(
+      "/authorize",
+      { decision: "deny", handle: hostileHandle! },
+      {
+        origin,
+        cookie: hostilePage.headers.get("set-cookie")!.split(";")[0]!,
+      },
+    );
+    const hostileHtml = await hostileDenied.text();
+    const hostileCallback = expectCompletion(hostileDenied, hostileHtml);
+    expect(hostileCallback.searchParams.get("state")).toBe(
+      "</script><script>alert(1)</script>&",
+    );
+    expect(hostileHtml).not.toContain("</script><script>");
+    const badPage = await call("/authorize?" + query);
+    const badHandle = (await badPage.text()).match(
+      /name="handle"\s+value="([^"]+)"/,
+    )?.[1];
+    const badCredential = "not-the-proof";
+    const rejectedCredential = await post(
+      "/authorize",
+      {
+        handle: badHandle!,
+        decision: "approve",
+        credential: badCredential,
+      },
+      { origin, cookie: badPage.headers.get("set-cookie")!.split(";")[0]! },
+    );
+    expect(rejectedCredential.status).toBe(401);
+    const rejectedBody = await rejectedCredential.text();
+    expect(rejectedBody).not.toContain(badCredential);
+    expect(rejectedCredential.headers.get("location")).toBeNull();
     const page = await call("/authorize?" + query);
     expect(page.headers.get("referrer-policy")).toBe("same-origin");
     const handle = (await page.text()).match(
@@ -259,9 +384,9 @@ describe("OAuth connection", () => {
       { handle: handle!, decision: "approve", credential: proof },
       { origin, cookie },
     );
-    expect(approved.status).toBe(303);
-    expect(approved.headers.get("referrer-policy")).toBe("no-referrer");
-    const callback = new URL(approved.headers.get("location")!);
+    const approvedHtml = await approved.text();
+    const callback = expectCompletion(approved, approvedHtml);
+    expect(approvedHtml).not.toContain(proof);
     expect(callback.searchParams.get("iss")).toBe(origin);
     expect(callback.searchParams.get("state")).toBe("client-state");
     const exchange = {
@@ -397,5 +522,51 @@ describe("OAuth connection", () => {
     ).toBe(200);
     expect((await use(tokens.access_token)).status).toBe(401);
     expect((await use(next.access_token)).status).toBe(401);
+  });
+});
+
+describe("bearer mode", () => {
+  it("keeps OAuth routes disabled and accepts the Gateway bearer token", async () => {
+    const bearer = { ...bindings, MCP_AUTH_MODE: "bearer" };
+    for (const path of [
+      "/authorize",
+      "/oauth/token",
+      "/.well-known/oauth-authorization-server",
+    ]) {
+      const hidden = await app.request(
+        origin + path,
+        { method: "GET" },
+        bearer,
+        createExecutionContext(),
+      );
+      expect(hidden.status).toBe(404);
+    }
+    const initialized = await app.request(
+      origin + "/mcp",
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + proof,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "fixture", version: "1" },
+          },
+        }),
+      },
+      bearer,
+      createExecutionContext(),
+    );
+    expect(initialized.status).toBe(200);
+    const body = await initialized.text();
+    expect(body).toContain("poros");
+    expect(body).not.toContain(proof);
   });
 });

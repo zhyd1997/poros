@@ -4,7 +4,10 @@
  *
  * Chrome with Referrer-Policy: no-referrer sends Origin: null on native HTML
  * form POSTs. Consent HTML must use same-origin so Approve/Deny keep a real
- * Origin while cross-origin redirects still use no-referrer.
+ * Origin. The POST response is a same-origin completion page: Chrome applies
+ * form-action to every hop of a form POST redirect chain and reports the
+ * violation against the original action URL, so a 303 into a multi-hop
+ * callback never finishes. location.replace is a new navigation.
  *
  * Usage:
  *   node scripts/oauth-consent-browser.mjs
@@ -43,7 +46,9 @@ function resolveChromePath() {
     process.env.CHROMIUM_PATH;
   if (configured) {
     if (!executableExists(configured)) {
-      throw new Error(`Configured Chrome path is not executable: ${configured}`);
+      throw new Error(
+        `Configured Chrome path is not executable: ${configured}`,
+      );
     }
     return configured;
   }
@@ -193,9 +198,7 @@ async function withChromePage(run) {
   const spawnFailure = new Promise((_, reject) => {
     chrome.once("error", (error) => {
       reject(
-        new Error(
-          `Failed to launch Chrome at ${chromePath}: ${error.message}`,
-        ),
+        new Error(`Failed to launch Chrome at ${chromePath}: ${error.message}`),
       );
     });
     chrome.once("exit", (code, signal) => {
@@ -223,10 +226,8 @@ async function withChromePage(run) {
     const cdp = await Cdp.connect(pageTarget.webSocketDebuggerUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    await cdp.send("Log.enable");
     await cdp.send("Network.enable");
-    await cdp.send("Fetch.enable", {
-      patterns: [{ urlPattern: "*", requestStage: "Response" }],
-    });
     try {
       return await run(cdp);
     } finally {
@@ -252,7 +253,8 @@ function headerValue(headers, name) {
   const wanted = name.toLowerCase();
   if (Array.isArray(headers)) {
     for (const entry of headers) {
-      if (String(entry.name).toLowerCase() === wanted) return String(entry.value);
+      if (String(entry.name).toLowerCase() === wanted)
+        return String(entry.value);
     }
     return undefined;
   }
@@ -262,75 +264,225 @@ function headerValue(headers, name) {
   return undefined;
 }
 
-async function browserSubmit(url, { credential, decision }) {
+function decodeHtmlAttribute(value) {
+  return value
+    .replaceAll("&amp;", "&")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">");
+}
+
+function scriptLiteral(value) {
+  return JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+async function traceConsent(
+  url,
+  { credential, decision, until, timeoutMs = 8000 },
+) {
   return withChromePage(async (cdp) => {
-    const loaded = cdp.once("Page.loadEventFired");
-    const continueFetch = cdp.on("Fetch.requestPaused", (params) => {
-      void cdp
-        .send("Fetch.continueResponse", { requestId: params.requestId })
-        .catch(() => {});
+    const violations = [];
+    const documents = [];
+    let completionHref = "";
+    let authorizeStatus = 0;
+    let authorizeCsp = "";
+    const state = () => ({
+      violations,
+      documents,
+      completionHref,
+      authorizeStatus,
     });
+    let finish = () => {};
+    const done = new Promise((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      finish = () => {
+        clearTimeout(timer);
+        setTimeout(resolve, 1500);
+      };
+    });
+    const consider = () => {
+      if (until && until(state())) finish();
+    };
+    cdp.on("Log.entryAdded", (params) => {
+      const text = String(params?.entry?.text ?? "").trim();
+      if (/content security policy|form-action|sending form data/i.test(text)) {
+        violations.push(text);
+        consider();
+      }
+    });
+    cdp.on("Network.requestWillBeSent", (params) => {
+      if (params?.type !== "Document") return;
+      const requestUrl = String(params?.request?.url ?? "");
+      if (!/^https?:/.test(requestUrl)) return;
+      documents.push({
+        url: requestUrl,
+        method: String(params?.request?.method ?? ""),
+        referrer: headerValue(params?.request?.headers, "referer") ?? null,
+      });
+      consider();
+    });
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: "*", requestStage: "Response" }],
+    });
+    cdp.on("Fetch.requestPaused", (params) => {
+      void (async () => {
+        try {
+          const status = params?.responseStatusCode ?? 0;
+          const requestUrl = String(params?.request?.url ?? "");
+          if (requestUrl.includes("/authorize") && status) {
+            authorizeStatus = status;
+            authorizeCsp =
+              headerValue(params?.responseHeaders, "content-security-policy") ??
+              "";
+          }
+          if (
+            params?.request?.method === "POST" &&
+            requestUrl.includes("/authorize") &&
+            status === 200
+          ) {
+            const body = await cdp.send("Fetch.getResponseBody", {
+              requestId: params.requestId,
+            });
+            const text = body.base64Encoded
+              ? Buffer.from(body.body, "base64").toString("utf8")
+              : String(body.body ?? "");
+            const href = text.match(/<a href="([^"]*)"/)?.[1];
+            if (href) completionHref = decodeHtmlAttribute(href);
+          }
+        } catch {
+          // The response body is only needed for the completion link.
+        }
+        await cdp
+          .send("Fetch.continueResponse", { requestId: params.requestId })
+          .catch(() => {});
+        consider();
+      })();
+    });
+    const loaded = cdp.once("Page.loadEventFired");
     await cdp.send("Page.navigate", { url });
     await loaded;
     const fill = credential
       ? `const input = document.querySelector('input[name="credential"]');
          if (input) input.value = ${JSON.stringify(credential)};`
       : "";
-    // Capture the consent POST redirect Location via Fetch.requestPaused. Chrome
-    // no longer always exposes Location on Network.responseReceived, and the
-    // external callback host may be unreachable in this environment.
-    const redirectSeen = new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("Timed out waiting for consent redirect")),
-        8000,
-      );
-      const off = cdp.on("Fetch.requestPaused", (params) => {
-        const status = params?.responseStatusCode;
-        const location = headerValue(params?.responseHeaders, "location");
-        const requestUrl = String(params?.request?.url ?? "");
-        if (
-          status >= 300 &&
-          status < 400 &&
-          location &&
-          requestUrl.includes("/authorize")
-        ) {
-          clearTimeout(timer);
-          off();
-          resolve(location);
-        }
-      });
-    });
-    await cdp.send("Runtime.evaluate", {
+    const clicked = await cdp.send("Runtime.evaluate", {
       expression: `${fill}
         const button = document.querySelector('button[name="decision"][value=${JSON.stringify(decision)}]');
-        if (!button) throw new Error('decision button missing');
-        button.click();`,
-      awaitPromise: false,
+        if (!button) "missing";
+        else { button.click(); "clicked"; }`,
+      returnByValue: true,
     });
-    try {
-      const href = await redirectSeen;
-      return { body: "", href };
-    } finally {
-      continueFetch();
+    if (clicked.result?.value === "missing") {
+      throw new Error("decision button missing");
     }
+    await done;
+    return {
+      violations,
+      documents,
+      completionHref,
+      authorizeStatus,
+      authorizeCsp,
+    };
   });
+}
+
+async function browserSubmit(url, options) {
+  const traced = await traceConsent(url, {
+    ...options,
+    until: (state) =>
+      Boolean(state.completionHref) || state.violations.length > 0,
+  });
+  if (traced.violations.length) {
+    throw new Error(traced.violations.join("\n"));
+  }
+  if (!traced.completionHref) {
+    throw new Error("Timed out waiting for the same-origin completion page");
+  }
+  return { body: "", href: traced.completionHref, ...traced };
+}
+
+function closeServer(server) {
+  return new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function completionPage(redirectTo) {
+  const nonce = randomBytes(16).toString("base64url");
+  return {
+    nonce,
+    html: `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Return to the application</title>
+<main><p><a href="${redirectTo.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">Continue</a></p></main>
+<script nonce="${nonce}">location.replace(${scriptLiteral(redirectTo)})</script>
+</html>`,
+  };
 }
 
 function startProbeServer() {
   const posts = [];
+  const traffic = [];
   const handles = new Map();
+  const note = (role, req, body = "") => {
+    traffic.push({
+      role,
+      method: req.method,
+      url: req.url,
+      origin: req.headers.origin ?? null,
+      referer: req.headers.referer ?? null,
+      credential:
+        body.includes("synthetic-principal-proof") ||
+        req.url.includes("synthetic-principal-proof"),
+    });
+  };
+  let relay;
+  let direct;
   const server = createServer(async (req, res) => {
     const origin = `http://127.0.0.1:${server.address().port}`;
+    const relayCallback = `http://127.0.0.1:${relay.address().port}/callback`;
+    const directCallback = `http://127.0.0.1:${direct.address().port}/land`;
     const url = new URL(req.url, origin);
     if (req.method === "GET" && url.pathname === "/authorize") {
+      const destination =
+        url.searchParams.get("destination") === "relay" ? "relay" : "direct";
+      const flow =
+        url.searchParams.get("flow") === "legacy" ? "legacy" : "completion";
+      const callback = destination === "relay" ? relayCallback : directCallback;
+      const requested = url.searchParams.get("redirect_uri");
+      if (requested && requested !== callback) {
+        res.writeHead(400, {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        res.end("invalid_request");
+        return;
+      }
       const handle = randomBytes(16).toString("hex");
-      handles.set(handle, true);
+      handles.set(handle, { callback, flow });
+      const formAction = "form-action 'self'";
+      const legacyAction =
+        flow === "legacy"
+          ? `${formAction} http://127.0.0.1:${relay.address().port}`
+          : formAction;
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
         "referrer-policy": "same-origin",
-        "content-security-policy":
-          "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "content-security-policy": `default-src 'none'; ${legacyAction}; frame-ancestors 'none'; base-uri 'none'`,
       });
       res.end(`<!doctype html>
 <html lang="en"><body>
@@ -349,9 +501,8 @@ function startProbeServer() {
       return;
     }
     if (req.method === "POST" && url.pathname === "/authorize") {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = Buffer.concat(chunks).toString("utf8");
+      const body = await readBody(req);
+      note("authorize", req, body);
       const form = new URLSearchParams(body);
       const requestOrigin = req.headers.origin ?? "<missing>";
       posts.push({
@@ -365,12 +516,11 @@ function startProbeServer() {
         ? new URL(requestOrigin).origin.toLowerCase()
         : null;
       if (!normalized || normalized !== origin.toLowerCase()) {
-        res.writeHead(403, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            error: { code: "ORIGIN_NOT_ALLOWED" },
-          }),
-        );
+        res.writeHead(403, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        res.end(JSON.stringify({ error: { code: "ORIGIN_NOT_ALLOWED" } }));
         return;
       }
       if (
@@ -378,53 +528,110 @@ function startProbeServer() {
           "application/x-www-form-urlencoded",
         )
       ) {
-        res.writeHead(403, { "content-type": "application/json" });
+        res.writeHead(403, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
         res.end(JSON.stringify({ error: "invalid_request" }));
         return;
       }
       const decision = form.get("decision");
       const handle = form.get("handle") ?? "";
-      if (!handles.has(handle) || (decision !== "approve" && decision !== "deny")) {
-        res.writeHead(400, { "content-type": "application/json" });
+      const saved = handles.get(handle);
+      if (!saved || (decision !== "approve" && decision !== "deny")) {
+        res.writeHead(400, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
         res.end(JSON.stringify({ error: "invalid_request" }));
         return;
       }
       handles.delete(handle);
-      if (decision === "deny") {
+      if (
+        decision === "approve" &&
+        (form.get("credential") ?? "") !== "synthetic-principal-proof"
+      ) {
+        res.writeHead(403, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        res.end(JSON.stringify({ error: "access_denied" }));
+        return;
+      }
+      const location =
+        decision === "deny"
+          ? `${saved.callback}?error=access_denied&state=client-state`
+          : `${saved.callback}?code=browser-fixture&state=client-state`;
+      if (saved.flow === "legacy") {
         res.writeHead(303, {
-          location: "https://agent.example/callback?error=access_denied",
+          location,
           "referrer-policy": "no-referrer",
+          "cache-control": "no-store",
         });
         res.end();
         return;
       }
-      const credential = form.get("credential") ?? "";
-      if (credential !== "synthetic-principal-proof") {
-        res.writeHead(403, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "access_denied" }));
-        return;
-      }
-      res.writeHead(303, {
-        location:
-          "https://agent.example/callback?code=browser-fixture&state=client-state",
+      const page = completionPage(location);
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
         "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${page.nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
       });
-      res.end();
+      res.end(page.html);
       return;
     }
     res.writeHead(404);
     res.end();
   });
-  return new Promise((resolve) => {
+  const relayServer = createServer(async (req, res) => {
+    note("relay", req);
+    const target = new URL(req.url, `http://127.0.0.1:${relay.address().port}`);
+    const next = new URL(`http://127.0.0.1:${direct.address().port}/done`);
+    next.search = target.search;
+    res.writeHead(302, {
+      location: next.href,
+      "referrer-policy": "no-referrer",
+      "cache-control": "no-store",
+    });
+    res.end();
+  });
+  const directServer = createServer(async (req, res) => {
+    note("direct", req);
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+    });
+    res.end("<!doctype html><title>callback</title><p>arrived</p>");
+  });
+  return new Promise((resolve, reject) => {
     server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      resolve({
-        origin: `http://127.0.0.1:${port}`,
-        posts,
-        close: () =>
-          new Promise((r, j) => server.close((e) => (e ? j(e) : r()))),
+      relayServer.listen(0, "127.0.0.1", () => {
+        directServer.listen(0, "127.0.0.1", () => {
+          relay = relayServer;
+          direct = directServer;
+          resolve({
+            origin: `http://127.0.0.1:${server.address().port}`,
+            relayOrigin: `http://127.0.0.1:${relayServer.address().port}`,
+            directOrigin: `http://127.0.0.1:${directServer.address().port}`,
+            posts,
+            traffic,
+            close: async () => {
+              await Promise.all([
+                closeServer(server),
+                closeServer(relayServer),
+                closeServer(directServer),
+              ]);
+            },
+          });
+        });
       });
     });
+    server.on("error", reject);
+    relayServer.on("error", reject);
+    directServer.on("error", reject);
   });
 }
 
@@ -449,27 +656,57 @@ async function rejectProgrammatic(authorizeUrl, fields, requestOrigin) {
   return response;
 }
 
+function since(probe, mark) {
+  return probe.traffic.slice(mark);
+}
+
 async function runProbeSuite() {
   const probe = await startProbeServer();
+  const proof = "synthetic-principal-proof";
   try {
+    const consent = await fetch(`${probe.origin}/authorize`);
+    assert.equal(consent.headers.get("referrer-policy"), "same-origin");
+    assert.equal(
+      consent.headers.get("content-security-policy"),
+      "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    );
+    assert.match(await consent.text(), /action="\/authorize"/);
+
     const denied = await browserSubmit(`${probe.origin}/authorize`, {
       decision: "deny",
     });
     assert.match(denied.href, /error=access_denied/);
+    assert.match(denied.href, /state=client-state/);
+    assert.equal(new URL(denied.href).origin, probe.directOrigin);
+    assert.equal(denied.authorizeStatus, 200);
+    assert.match(denied.authorizeCsp, /form-action 'none'/);
+    assert.match(denied.authorizeCsp, /script-src 'nonce-[A-Za-z0-9_-]+'/);
+    assert.equal(/unsafe-inline/.test(denied.authorizeCsp), false);
     assert.equal(probe.posts.at(-1)?.origin, probe.origin);
     assert.notEqual(probe.posts.at(-1)?.origin, "null");
+    assert.equal(probe.posts.at(-1)?.credential, "");
 
     const approved = await browserSubmit(`${probe.origin}/authorize`, {
       decision: "approve",
-      credential: "synthetic-principal-proof",
+      credential: proof,
     });
     assert.match(approved.href, /code=browser-fixture/);
+    assert.match(approved.href, /state=client-state/);
+    assert.equal(new URL(approved.href).origin, probe.directOrigin);
     assert.equal(probe.posts.at(-1)?.origin, probe.origin);
-    assert.equal(probe.posts.at(-1)?.credential, "synthetic-principal-proof");
+    assert.equal(probe.posts.at(-1)?.credential, proof);
+    const direct = probe.traffic.find(
+      (hit) => hit.role === "direct" && hit.url.startsWith("/land?code="),
+    );
+    assert.ok(direct, "direct callback was not requested");
+    assert.equal(direct.method, "GET");
+    assert.equal(direct.credential, false);
+    assert.equal(direct.referer, null);
+    assert.equal(direct.origin, null);
 
     const nullOrigin = await rejectProgrammatic(
       `${probe.origin}/authorize`,
-      { decision: "approve", credential: "synthetic-principal-proof" },
+      { decision: "approve", credential: proof },
       "null",
     );
     assert.equal(nullOrigin.status, 403);
@@ -477,14 +714,127 @@ async function runProbeSuite() {
 
     const crossOrigin = await rejectProgrammatic(
       `${probe.origin}/authorize`,
-      { decision: "approve", credential: "synthetic-principal-proof" },
+      { decision: "approve", credential: proof },
       "https://other.example",
     );
     assert.equal(crossOrigin.status, 403);
     assert.equal((await crossOrigin.json()).error.code, "ORIGIN_NOT_ALLOWED");
 
+    const invalidMark = probe.traffic.length;
+    await withChromePage(async (cdp) => {
+      const loaded = cdp.once("Page.loadEventFired");
+      await cdp.send("Page.navigate", {
+        url: `${probe.origin}/authorize?redirect_uri=${encodeURIComponent("https://evil.example/phish")}`,
+      });
+      await loaded;
+      const inspected = await cdp.send("Runtime.evaluate", {
+        expression:
+          '({ text: document.body ? document.body.innerText : "", button: Boolean(document.querySelector("button")) })',
+        returnByValue: true,
+      });
+      assert.equal(inspected.result.value.button, false);
+      assert.match(inspected.result.value.text, /invalid_request/);
+    });
+    assert.equal(
+      since(probe, invalidMark).some((hit) => hit.role !== "authorize"),
+      false,
+    );
+
+    const badMark = probe.traffic.length;
+    const badCredential = await traceConsent(`${probe.origin}/authorize`, {
+      decision: "approve",
+      credential: "wrong-proof-value",
+      until: (state) => state.authorizeStatus === 403,
+      timeoutMs: 5000,
+    });
+    assert.equal(badCredential.violations.length, 0);
+    assert.equal(badCredential.completionHref, "");
+    const badHits = since(probe, badMark);
+    assert.ok(
+      badHits.some((hit) => hit.role === "authorize" && hit.method === "POST"),
+    );
+    assert.equal(
+      badHits.some((hit) => hit.role !== "authorize"),
+      false,
+    );
+    assert.equal(
+      badHits.some((hit) => hit.url.includes("wrong-proof-value")),
+      false,
+    );
+
+    const hopMark = probe.traffic.length;
+    const hopped = await browserSubmit(
+      `${probe.origin}/authorize?destination=relay`,
+      { decision: "approve", credential: proof },
+    );
+    assert.equal(new URL(hopped.href).origin, probe.relayOrigin);
+    assert.match(hopped.href, /code=browser-fixture/);
+    assert.match(hopped.href, /state=client-state/);
+    const hops = since(probe, hopMark);
+    const relayHit = hops.find((hit) => hit.role === "relay");
+    const doneHit = hops.find(
+      (hit) => hit.role === "direct" && hit.url.startsWith("/done"),
+    );
+    assert.ok(relayHit && doneHit, "multi-hop callback did not finish");
+    assert.equal(relayHit.method, "GET");
+    assert.equal(relayHit.credential, false);
+    assert.equal(relayHit.referer, null);
+    assert.equal(doneHit.method, "GET");
+    assert.equal(doneHit.credential, false);
+    assert.equal(doneHit.referer, null);
+    assert.match(doneHit.url, /code=browser-fixture/);
+    assert.match(doneHit.url, /state=client-state/);
+    assert.equal(
+      hops
+        .filter((hit) => hit.credential)
+        .map((hit) => hit.role)
+        .join(),
+      "authorize",
+    );
+
+    const legacyMark = probe.traffic.length;
+    const legacy = await traceConsent(
+      `${probe.origin}/authorize?flow=legacy&destination=relay`,
+      {
+        decision: "approve",
+        credential: proof,
+        until: (state) => state.violations.length > 0,
+        timeoutMs: 5000,
+      },
+    );
+    assert.ok(
+      legacy.violations.some((text) =>
+        /Sending form data to 'http:\/\/127\.0\.0\.1:\d+\/authorize'/.test(
+          text,
+        ),
+      ),
+      `expected Chrome to cite /authorize, got ${legacy.violations.join(" | ")}`,
+    );
+    assert.ok(legacy.violations.some((text) => text.includes("form-action")));
+    const legacyHits = since(probe, legacyMark);
+    assert.ok(
+      legacyHits.some(
+        (hit) =>
+          hit.role === "authorize" && hit.method === "POST" && hit.credential,
+      ),
+    );
+    assert.ok(
+      legacyHits.some(
+        (hit) =>
+          hit.role === "relay" && hit.method === "GET" && !hit.credential,
+      ),
+    );
+    assert.equal(
+      legacyHits.some((hit) => hit.url.startsWith("/done")),
+      false,
+    );
+    assert.equal(
+      legacy.documents.some((doc) => doc.url.includes("/done")),
+      false,
+    );
+
     console.log(
-      "PASS: browser consent Approve/Deny send same-origin Origin; null and cross-origin remain rejected",
+      "PASS: same-origin consent POST, direct and multi-hop callbacks, legacy form-action block, invalid credential and redirect, origin checks",
     );
   } finally {
     await probe.close();
@@ -501,7 +851,10 @@ async function runAgainstWorker() {
   const clientId = process.env.POROS_OAUTH_CLIENT_ID;
   const redirectUri =
     process.env.POROS_OAUTH_REDIRECT_URI ?? "https://agent.example/callback";
-  assert.ok(origin && token && clientId, "Worker mode requires origin, token, client id");
+  assert.ok(
+    origin && token && clientId,
+    "Worker mode requires origin, token, client id",
+  );
 
   const verifier = "v".repeat(48);
   const query = new URLSearchParams({
@@ -515,12 +868,35 @@ async function runAgainstWorker() {
     code_challenge: await pkceChallenge(verifier),
   });
 
+  const plain = new URLSearchParams(query);
+  plain.set("code_challenge_method", "plain");
+  const plainResponse = await fetch(`${origin}/authorize?${plain}`, {
+    redirect: "manual",
+  });
+  assert.equal(plainResponse.status, 303);
+  assert.equal(
+    new URL(plainResponse.headers.get("location")).searchParams.get("error"),
+    "invalid_request",
+  );
+  const invalidRedirect = new URLSearchParams(query);
+  invalidRedirect.set("redirect_uri", "https://evil.example/callback");
+  assert.equal(
+    (await fetch(`${origin}/authorize?${invalidRedirect}`)).status,
+    400,
+  );
+
   const denyPage = await fetch(`${origin}/authorize?${query}`);
   assert.equal(denyPage.headers.get("referrer-policy"), "same-origin");
+  assert.match(
+    denyPage.headers.get("content-security-policy") ?? "",
+    /form-action 'self'/,
+  );
   const denied = await browserSubmit(`${origin}/authorize?${query}`, {
     decision: "deny",
   });
+  assert.equal(denied.authorizeStatus, 200);
   assert.match(denied.href, /error=access_denied/);
+  assert.equal(new URL(denied.href).origin, new URL(redirectUri).origin);
 
   const approvePage = await fetch(`${origin}/authorize?${query}`);
   assert.equal(approvePage.headers.get("referrer-policy"), "same-origin");
@@ -528,7 +904,12 @@ async function runAgainstWorker() {
     decision: "approve",
     credential: token,
   });
+  assert.equal(approved.authorizeStatus, 200);
+  assert.match(approved.authorizeCsp, /form-action 'none'/);
   assert.match(approved.href, /[?&]code=/);
+  assert.equal(new URL(approved.href).origin, new URL(redirectUri).origin);
+  assert.equal(new URL(approved.href).pathname, new URL(redirectUri).pathname);
+  assert.equal(approved.href.includes(token), false);
 
   const nullOrigin = await rejectProgrammatic(
     `${origin}/authorize?${query}`,
@@ -549,14 +930,12 @@ async function runAgainstWorker() {
   );
 }
 
-export {
-  browserSubmit,
-  rejectProgrammatic,
-  runProbeSuite,
-  runAgainstWorker,
-};
+export { browserSubmit, rejectProgrammatic, runProbeSuite, runAgainstWorker };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   const mode = process.env.POROS_MCP_ORIGIN ? "worker" : "probe";
   try {
     if (mode === "worker") await runAgainstWorker();

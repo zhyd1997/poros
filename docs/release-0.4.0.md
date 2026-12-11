@@ -186,6 +186,42 @@ pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
 
 Then repeat ChatGPT OAuth consent with an existing Gateway principal token.
 
+## Hotfix: CSP form-action on callback redirect chains (v0.4.0)
+
+### Confirmed root cause
+
+Chrome enforces `form-action` on every hop after a form POST and reports the violation against the original action. Consent HTML allowed `'self'` and the registered callback origin. `POST /authorize` succeeded and returned `303` to that callback. When the callback is a relay that redirects to another origin, Chrome cancels the chain before the client receives the code. The console says sending form data to `/authorize` violates `form-action 'self' <relay-origin>`. Direct callbacks such as the verified ChatGPT redirect have no second hop.
+
+A headless Chrome 157 probe reproduced it: the credential POST was same-origin, the relay GET carried the code without the credential or a `Referer`, and the next origin was never requested. The same probe’s same-origin completion page reached the final hop with no CSP violation.
+
+### Code change
+
+- `POST /authorize` for Approve and Deny returns a same-origin completion document. `location.replace` opens the exact registered redirect URI. The consent form’s `form-action` is `'self'`. The completion document uses a nonce script, `form-action 'none'`, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`.
+- Redirect targets must match the stored registered URI. The Gateway credential stays in the POST body.
+- GET PKCE failures remain `303`. Bearer mode still hides the OAuth routes. Origin checks still reject null and unrelated origins.
+
+### Verification
+
+Host: Node v22.24.0, pnpm 12.26.0, Google Chrome 157.0.8103.50 headless. Date: 2026-12-11. No production deploy. No live Google client. No paid upstream calls.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @workspace/mcp-worker typecheck` | Passed |
+| `pnpm --filter @workspace/mcp-worker lint` | 0 warnings |
+| `pnpm --filter @workspace/mcp-worker test` | 5 files, 19 tests passed |
+| `pnpm --filter @workspace/mcp-worker test:oauth-browser` | Passed, including the legacy multi-hop block and the completion-page chain |
+| `pnpm --filter @workspace/mcp-worker test:e2e` | Passed, including Chrome consent against the local hybrid Worker and signed OAuth search |
+
+### Operator deploy
+
+Deploy only the MCP Worker. No secret or binding changes. Do not automate production deploy from this tree.
+
+```sh
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
+```
+
+Repeat ChatGPT OAuth consent with an existing Gateway principal token. A live Google client still needs its own successful connection before that client is called compatible. [Operator notes](oauth.md)
+
 ## Suggested pull request
 
 Title: `feat: add OAuth-authenticated MCP connections and bounded search profiles`
