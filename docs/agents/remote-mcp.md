@@ -84,7 +84,7 @@ Upstream Search Providers
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/health` | Public | Liveness (`status`, `service`, `version` from `POROS_VERSION`, currently `0.4.0`, plus optional `contractVersion`, `appVersion`, `gitSha`, `buildId`, `workerVersionId`). |
+| `GET` | `/health` | Public | Liveness (`status`, `service`, `version` from `POROS_VERSION`, currently `0.4.1`, plus optional `contractVersion`, `appVersion`, `gitSha`, `buildId`, `workerVersionId`). |
 | `POST` | `/mcp` | Bearer principal token, or OAuth access token when that mode is enabled | Stateless Streamable HTTP MCP for `2026-07-28` and `2025`-era clients. |
 | `GET` / `DELETE` | `/mcp` | Same as `POST` when the route is reached | `405 Method Not Allowed` (`Allow: POST`). |
 | `GET` | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | Public. 404 in Bearer mode | Protected-resource metadata. `resource` is `<issuer>/mcp`. |

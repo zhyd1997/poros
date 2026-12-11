@@ -8,3 +8,8 @@ allowBuilds:
   prisma: true
   sharp: true
   workerd: true
+permissions:
+  "@cloudflare/workers-oauth-provider":
+    skills: true
+  dotenv:
+    skills: true

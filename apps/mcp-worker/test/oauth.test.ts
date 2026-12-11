@@ -12,6 +12,7 @@ import {
   redirectMatchesRegistration,
   serializeInlineScript,
 } from "../src/oauth.js";
+import { OAUTH_UI_CSS, oauthUiStyleHash } from "../src/ui/styles.js";
 
 const origin = "https://poros.example";
 const redirect = "https://agent.example/callback";
@@ -73,7 +74,7 @@ const post = (
     headers: headers ?? {},
   });
 function completionUrl(body: string) {
-  const href = body.match(/<a href="([^"]*)"/)?.[1];
+  const href = body.match(/<a[^>]*\shref="([^"]*)"/)?.[1];
   if (!href) throw new Error("missing continue link");
   return new URL(
     href
@@ -85,7 +86,7 @@ function completionUrl(body: string) {
   );
 }
 
-function expectCompletion(response: Response, body: string) {
+async function expectCompletion(response: Response, body: string) {
   expect(response.status).toBe(200);
   expect(response.headers.get("location")).toBeNull();
   expect(response.headers.get("referrer-policy")).toBe("no-referrer");
@@ -93,13 +94,16 @@ function expectCompletion(response: Response, body: string) {
   expect(response.headers.get("content-type")).toContain("text/html");
   const csp = response.headers.get("content-security-policy") ?? "";
   const nonce = csp.match(/script-src 'nonce-([A-Za-z0-9_-]+)'/)?.[1];
+  const styleHash = await oauthUiStyleHash();
   expect(nonce).toBeTruthy();
+  expect(csp).toContain(`style-src '${styleHash}'`);
   expect(csp).toContain("form-action 'none'");
   expect(csp).not.toContain("unsafe-inline");
   expect(csp).not.toContain(redirect);
   expect(body).toContain(`nonce="${nonce}"`);
   expect(body.match(/<script/g)).toHaveLength(1);
   expect(body).not.toContain(proof);
+  expect(body).toMatch(/Authorization approved|Authorization cancelled/);
   return completionUrl(body);
 }
 
@@ -126,10 +130,58 @@ describe("callback navigation", () => {
       "https://agent.example/callback?audience=poros&code=abc#frag",
       "http://agent.example/callback?audience=poros&code=abc",
       "https://agent.example/callback?audience=other&code=abc",
+      "https://agent.example/callback?audience=poros&code=abc&extra=1",
+      "https://agent.example/callback?audience=poros&code=abc&error=access_denied",
+      "https://agent.example/callback?audience=poros&code=a&code=b",
+      "https://agent.example/callback?audience=poros&state=1&state=2&code=abc",
       "javascript:alert(1)",
       "https://agent.example/callback?audience=poros&code=abc\r\nLocation: https://evil.example",
     ])
       expect(redirectMatchesRegistration(rejected, registered)).toBe(false);
+  });
+
+  it("compares registered non-OAuth query parameters as a multiset", () => {
+    const registered =
+      "https://agent.example/callback?audience=poros&tag=a&tag=b";
+    expect(
+      redirectMatchesRegistration(
+        "https://agent.example/callback?tag=b&audience=poros&tag=a&code=abc&state=s",
+        registered,
+      ),
+    ).toBe(true);
+    expect(
+      redirectMatchesRegistration(
+        "https://agent.example/callback?audience=poros&tag=a&code=abc&state=s",
+        registered,
+      ),
+    ).toBe(false);
+    expect(
+      redirectMatchesRegistration(
+        "https://agent.example/callback?audience=poros&tag=a&tag=a&code=abc&state=s",
+        registered,
+      ),
+    ).toBe(false);
+    expect(
+      redirectMatchesRegistration(
+        "https://agent.example/callback?audience=poros&tag=a&tag=b&tag=c&code=abc",
+        registered,
+      ),
+    ).toBe(false);
+  });
+
+  it("rejects malformed registered redirect URIs", () => {
+    expect(
+      redirectMatchesRegistration(
+        "https://agent.example/callback?code=abc",
+        "https://user:secret@agent.example/callback",
+      ),
+    ).toBe(false);
+    expect(
+      redirectMatchesRegistration(
+        "https://agent.example/callback?code=abc",
+        "https://agent.example/callback#frag",
+      ),
+    ).toBe(false);
   });
 
   it("serializes script text without closing the element", () => {
@@ -296,11 +348,25 @@ describe("OAuth connection", () => {
     ).toBe("invalid_request");
     const denyPage = await call("/authorize?" + query);
     expect(denyPage.headers.get("referrer-policy")).toBe("same-origin");
+    const styleHash = await oauthUiStyleHash();
     expect(denyPage.headers.get("content-security-policy")).toBe(
-      "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      `default-src 'none'; style-src '${styleHash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
     );
     const denyHtml = await denyPage.text();
     expect(denyHtml).not.toContain(redirect);
+    expect(denyHtml).toContain("Poros Access Token");
+    expect(denyHtml).toContain("Connect to Poros");
+    expect(denyHtml).toContain("poros:read");
+    expect(denyHtml).toContain("poros:search");
+    expect(denyHtml).toContain("offline_access");
+    expect(denyHtml).toContain('value="approve"');
+    expect(denyHtml).toContain('value="deny"');
+    expect(denyHtml).toContain("formnovalidate");
+    expect(denyHtml).toContain('rel="noreferrer noopener"');
+    expect(denyHtml).toContain('referrerpolicy="no-referrer"');
+    const styleContent = denyHtml.match(/<style>([\s\S]*?)<\/style>/)?.[1];
+    expect(styleContent).toBe(OAUTH_UI_CSS);
+    expect(styleHash.startsWith("sha256-")).toBe(true);
     const denyHandle = denyHtml.match(/name="handle"\s+value="([^"]+)"/)?.[1];
     const denied = await post(
       "/authorize",
@@ -308,7 +374,8 @@ describe("OAuth connection", () => {
       { origin, cookie: denyPage.headers.get("set-cookie")!.split(";")[0]! },
     );
     const deniedHtml = await denied.text();
-    const deniedCallback = expectCompletion(denied, deniedHtml);
+    const deniedCallback = await expectCompletion(denied, deniedHtml);
+    expect(deniedHtml).toContain("Authorization cancelled");
     expect(deniedCallback.searchParams.get("error")).toBe("access_denied");
     expect(deniedCallback.searchParams.get("state")).toBe("client-state");
     expect(deniedCallback.origin + deniedCallback.pathname).toBe(redirect);
@@ -327,7 +394,7 @@ describe("OAuth connection", () => {
       },
     );
     const hostileHtml = await hostileDenied.text();
-    const hostileCallback = expectCompletion(hostileDenied, hostileHtml);
+    const hostileCallback = await expectCompletion(hostileDenied, hostileHtml);
     expect(hostileCallback.searchParams.get("state")).toBe(
       "</script><script>alert(1)</script>&",
     );
@@ -350,6 +417,33 @@ describe("OAuth connection", () => {
     const rejectedBody = await rejectedCredential.text();
     expect(rejectedBody).not.toContain(badCredential);
     expect(rejectedCredential.headers.get("location")).toBeNull();
+    expect(JSON.parse(rejectedBody)).toEqual({ error: "access_denied" });
+    const htmlFailPage = await call("/authorize?" + query);
+    const htmlFailHandle = (await htmlFailPage.text()).match(
+      /name="handle"\s+value="([^"]+)"/,
+    )?.[1];
+    const rejectedHtmlResponse = await post(
+      "/authorize",
+      {
+        handle: htmlFailHandle!,
+        decision: "approve",
+        credential: badCredential,
+      },
+      {
+        origin,
+        cookie: htmlFailPage.headers.get("set-cookie")!.split(";")[0]!,
+        accept: "text/html",
+      },
+    );
+    expect(rejectedHtmlResponse.status).toBe(401);
+    expect(rejectedHtmlResponse.headers.get("content-type")).toContain(
+      "text/html",
+    );
+    const rejectedHtmlBody = await rejectedHtmlResponse.text();
+    expect(rejectedHtmlBody).toContain("Access token rejected");
+    expect(rejectedHtmlBody).toContain("restart the connection");
+    expect(rejectedHtmlBody).not.toContain(badCredential);
+    expect(rejectedHtmlBody).not.toContain("stack");
     const page = await call("/authorize?" + query);
     expect(page.headers.get("referrer-policy")).toBe("same-origin");
     const handle = (await page.text()).match(
@@ -385,7 +479,8 @@ describe("OAuth connection", () => {
       { origin, cookie },
     );
     const approvedHtml = await approved.text();
-    const callback = expectCompletion(approved, approvedHtml);
+    const callback = await expectCompletion(approved, approvedHtml);
+    expect(approvedHtml).toContain("Authorization approved");
     expect(approvedHtml).not.toContain(proof);
     expect(callback.searchParams.get("iss")).toBe(origin);
     expect(callback.searchParams.get("state")).toBe("client-state");

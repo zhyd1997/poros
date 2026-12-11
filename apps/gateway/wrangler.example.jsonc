@@ -78,7 +78,7 @@
     "GATEWAY_DEFAULT_PROVIDER_DAILY_QUOTA": "5000",
     "GATEWAY_PROVIDER_DAILY_QUOTAS_JSON": "{\"exa\":1000,\"firecrawl\":500,\"serpapi\":500}",
     "GATEWAY_OPERATION_QUOTA_UNITS_JSON": "{\"search\":1,\"expand\":2}",
-    "POROS_VERSION": "0.4.0",
+    "POROS_VERSION": "0.4.1",
     "POROS_SERVICE": "poros-gateway",
     // Optional opt-in LLM expansion policy (disabled when omitted):
     // "GATEWAY_LLM_POLICY_JSON": "{\"enabled\":true,\"baseUrl\":\"https://api.openai.com/v1\",\"allowedModels\":[\"gpt-4o-mini\"]}"

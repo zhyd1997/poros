@@ -1,0 +1,134 @@
+import { html } from "hono/html";
+import {
+  displayClientName,
+  displayHostname,
+  docsFooter,
+  oauthDocument,
+} from "./layout.js";
+
+const SCOPE_COPY: Record<string, { label: string; description: string }> = {
+  "poros:read": {
+    label: "poros:read",
+    description: "Discover Poros tools and search capabilities.",
+  },
+  "poros:search": {
+    label: "poros:search",
+    description:
+      "Search job opportunities using your allocated provider quota.",
+  },
+  offline_access: {
+    label: "offline_access",
+    description:
+      "Maintain the connection by refreshing authorization without reconnecting manually.",
+  },
+};
+
+export type ConsentPageInput = {
+  handle: string;
+  clientName: string;
+  redirectHost: string;
+  scopes: string[];
+};
+
+function permissionItems(scopes: string[]) {
+  const requested = scopes.filter((scope) => SCOPE_COPY[scope]);
+  return requested.map((scope) => {
+    const copy = SCOPE_COPY[scope]!;
+    return html`<li>
+      <span class="perm-label">${copy.label}</span>
+      <span class="perm-desc">${copy.description}</span>
+    </li>`;
+  });
+}
+
+export function consentDocument(input: ConsentPageInput) {
+  const name = displayClientName(input.clientName);
+  const host = displayHostname(input.redirectHost);
+  const permissions = permissionItems(input.scopes);
+  const showsSearch = input.scopes.includes("poros:search");
+
+  return oauthDocument({
+    title: "Connect to Poros",
+    body: html`
+      <p class="eyebrow">Authorization</p>
+      <h1>Connect to Poros</h1>
+      <p class="lead">Connect your AI agent to global job opportunities.</p>
+
+      <section class="section" aria-labelledby="client-heading">
+        <h2 id="client-heading" class="section-title">Requesting client</h2>
+        <ul class="meta-list">
+          <li>
+            <span class="meta-label">Client name</span>
+            <span class="meta-value client-name">${name}</span>
+          </li>
+          <li>
+            <span class="meta-label">Callback host</span>
+            <span class="meta-value">${host}</span>
+          </li>
+        </ul>
+        <p class="note">
+          This client is requesting access to Poros. Dynamically registered
+          client names are self-reported and are not verified identities.
+        </p>
+      </section>
+
+      <section class="section" aria-labelledby="permissions-heading">
+        <h2 id="permissions-heading" class="section-title">
+          Requested permissions
+        </h2>
+        <ul class="perm-list">
+          ${permissions}
+        </ul>
+        ${
+          showsSearch
+            ? html`<p class="note">
+                Search operations may consume your allocated provider quota.
+              </p>`
+            : null
+        }
+      </section>
+
+      <form method="post" action="/authorize" autocomplete="off">
+        <input type="hidden" name="handle" value="${input.handle}" />
+        <label class="field" for="credential">
+          <span class="field-label">Poros Access Token</span>
+          <span class="field-help" id="credential-help"
+            >Enter the access token provided by your Poros administrator.</span
+          >
+          <input
+            id="credential"
+            type="password"
+            name="credential"
+            maxlength="512"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            required
+            aria-describedby="credential-help"
+          />
+        </label>
+        <div class="actions">
+          <button
+            class="btn btn-primary"
+            type="submit"
+            name="decision"
+            value="approve"
+          >
+            Authorize
+          </button>
+          <button
+            class="btn btn-secondary"
+            type="submit"
+            name="decision"
+            value="deny"
+            formnovalidate
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+      ${docsFooter()}
+    `,
+  });
+}

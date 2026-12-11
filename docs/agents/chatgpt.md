@@ -18,8 +18,8 @@ The principal token is not the MCP `Authorization` header in OAuth mode. ChatGPT
 
 1. In the custom MCP connection UI, enter the canonical HTTPS URL ending in `/mcp`.
 2. Select OAuth. Leave Dynamic Client Registration enabled. Poros exposes `POST /oauth/register`. The client must register the exact HTTPS redirect URI the host will use. Registration can be reused. It does not create a principal or spend quota.
-3. Approve the browser consent on the Poros origin. The page shows the client name, callback host, and requested scopes. Enter the Gateway principal token in the password field.
-4. Approve `poros:read` for discovery, `poros:search` for execution, and `offline_access` if the client should refresh. Deny returns the client without a code.
+3. Approve the browser consent on the Poros origin. The page shows the client name, callback host, and requested scopes. Enter the **Poros Access Token** (your Gateway principal token) in the password field.
+4. Choose Authorize for `poros:read` discovery, `poros:search` execution, and `offline_access` when the client should refresh. Cancel returns the client without a code.
 5. After the client connects, call `poros_get_capabilities` and `poros_list_providers` before `poros_search`.
 
 Protected-resource metadata lists `poros:read`. The authorization server also supports `poros:search` and `offline_access`. Request those scopes in the authorization request. A token with only `poros:read` can initialize and still fail `poros_search` with HTTP 403.
@@ -50,7 +50,7 @@ Set `POROS_OAUTH_ACCESS_TOKEN` only when you also want authenticated tool discov
 | Consent returns `403 ORIGIN_NOT_ALLOWED` | [ORIGIN_NOT_ALLOWED](../troubleshooting.md#origin_not_allowed). Deploy the consent page that uses `Referrer-Policy: same-origin` |
 | The browser stays on the consent page and the console says sending form data to `/authorize` violates `form-action` | [form-action callback chain](../troubleshooting.md#form-action-callback-chain). Deploy the completion-page build, then start consent again |
 | Discovery 404 | MCP is still in Bearer mode |
-| Consent `access_denied` | The Gateway principal token is unknown, disabled, expired, or revoked |
+| Consent “Access token rejected” / `access_denied` | The Poros Access Token is unknown, disabled, expired, or revoked. Restart from ChatGPT after correcting it |
 | Tools list works, search returns 403 | The grant is missing `poros:search`, or the principal cannot call that provider |
 | HTTP 409 `PROTOCOL_INCOMPATIBLE` | The Gateway is older than contract `1.2.0` |
 

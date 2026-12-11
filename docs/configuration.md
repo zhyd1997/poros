@@ -59,7 +59,7 @@ Required means the current process fails closed without it. “OAuth” means re
 | `RL_MCP_PREAUTH` | MCP Worker | rate limit | Yes, except `/health` | Missing binding fails closed with HTTP 500. Checked-in production template is 300 per 60 seconds, namespace `4001` | No |
 | `RL_MCP_UNAUTHENTICATED` | MCP Worker | rate limit | Yes, except `/health` | Unauthenticated and OAuth-route limit. Template is 30 per 60 seconds, namespace `4002` | No |
 | `RL_MCP_PRINCIPAL` | MCP Worker | rate limit | Yes, for authenticated traffic | Per-principal burst limit. Template is 60 per 60 seconds, namespace `4003` | No |
-| `POROS_VERSION` | MCP Worker | var | No | Reported application version. This release sets `0.4.0` | No |
+| `POROS_VERSION` | MCP Worker | var | No | Reported application version. This release sets `0.4.1` | No |
 | `POROS_GIT_SHA` | MCP Worker | var | No | Optional build identity | No |
 | `POROS_BUILD_ID` | MCP Worker | var | No | Optional build identity | No |
 | `POROS_SERVICE` | MCP Worker | var | No | Service name. Template uses `poros-mcp` | No |
@@ -91,7 +91,7 @@ Required means the current process fails closed without it. “OAuth” means re
 | `SECRET_SERPAPI_API_KEY` | Gateway | Secrets Store | When `serpapi` is used | Secret name `POROS_SERPAPI_API_KEY` | Yes |
 | `SECRET_THEIRSTACK_API_KEY` | Gateway | Secrets Store | When `theirstack` is used | Secret name `POROS_THEIRSTACK_API_KEY` | Yes |
 | `SECRET_OPENAI_API_KEY` | Gateway | Secrets Store | Only if LLM expansion is enabled | Secret name `POROS_OPENAI_API_KEY` | Yes |
-| `POROS_VERSION` | Gateway | var | No | Reported application version. This release sets `0.4.0` | No |
+| `POROS_VERSION` | Gateway | var | No | Reported application version. This release sets `0.4.1` | No |
 | `POROS_GIT_SHA` | Gateway | var | No | Optional build identity | No |
 | `POROS_BUILD_ID` | Gateway | var | No | Optional build identity | No |
 | `POROS_SERVICE` | Gateway | var | No | Service name. Template uses `poros-gateway` | No |

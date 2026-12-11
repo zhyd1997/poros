@@ -11,7 +11,7 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.4.1-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -390,7 +390,7 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 
 ## 路线图
 
-**当前状态（`v0.4.0`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、远程 MCP Worker 上的可选 OAuth 2.1、Agent Skill、响应投影与字节预算、执行配置、时间核验与离线基准测试。自动化生产部署 CI 仍由运营方控制。运营方报告 2026-12-11 已完成一次生产 ChatGPT OAuth 连接和一次真实搜索。该报告不把其他托管客户端标为已验证。
+**当前状态（`v0.4.1`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、远程 MCP Worker 上的可选 OAuth 2.1、Agent Skill、响应投影与字节预算、执行配置、时间核验与离线基准测试。自动化生产部署 CI 仍由运营方控制。运营方报告 2026-12-11 已完成一次生产 ChatGPT OAuth 连接和一次真实搜索。该报告不把其他托管客户端标为已验证。
 
 **已完成里程碑**（见 [`docs/roadmap.md`](docs/roadmap.md)）：
 

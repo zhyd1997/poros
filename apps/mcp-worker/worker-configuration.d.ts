@@ -14,7 +14,7 @@ interface __BaseEnv_CloudflareBindings {
   MCP_MAX_REQUEST_BODY_BYTES: "65536";
   MCP_MAX_RESPONSE_BODY_BYTES: "2097152";
   MCP_REQUEST_DEADLINE_MS: "30000";
-  POROS_VERSION: "0.4.0";
+  POROS_VERSION: "0.4.1";
   POROS_SERVICE: "poros-mcp";
   GATEWAY?: Fetcher /* poros-gateway-production */;
   OAUTH_KV?: KVNamespace;
@@ -39,7 +39,7 @@ declare namespace Cloudflare {
     MCP_MAX_REQUEST_BODY_BYTES: "65536";
     MCP_MAX_RESPONSE_BODY_BYTES: "2097152";
     MCP_REQUEST_DEADLINE_MS: "30000";
-    POROS_VERSION: "0.4.0";
+    POROS_VERSION: "0.4.1";
     POROS_SERVICE: "poros-mcp";
     GATEWAY: Fetcher /* poros-gateway-production */;
   }

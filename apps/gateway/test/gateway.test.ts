@@ -99,7 +99,7 @@ describe("Poros Trusted Provider Gateway Worker", () => {
       status: "ok",
       apiVersion: "v1",
       service: "poros-gateway",
-      appVersion: "0.4.0",
+      appVersion: "0.4.1",
       contractVersion: "1.2.0",
     });
     if (healthBody.workerVersionId !== undefined) {

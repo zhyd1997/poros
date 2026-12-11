@@ -1,8 +1,46 @@
 # Changelog
 
-Poros records release notes in this file and keeps the evidence report in `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. This repository has no published git tag for `0.4.0`. Publishing a tag or a GitHub Release is a separate operator step.
+Poros records release notes in this file and keeps the evidence report in `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. This repository has no published git tag for `0.4.0` or `0.4.1`. Publishing a tag or a GitHub Release is a separate operator step.
 
-Application packages that implement search, MCP, and the Gateway are `0.4.0`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1` because they are starter-kit workspaces, not the search product.
+Application packages that implement search, MCP, and the Gateway are `0.4.1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1` because they are starter-kit workspaces, not the search product.
+
+## 0.4.1
+
+Gateway contract remains `1.2.0`. Based on `0.4.0` (`549d10e`) with OAuth authorization UI polish and stricter callback validation.
+
+### Added
+
+- Branded, accessible consent, completion, and browser-facing authorization error pages under `apps/mcp-worker/src/ui/`, using Hono HTML, native CSS, semantic markup, light/dark system preference, and mobile layouts.
+- Human-readable permission copy for requested scopes only (`poros:read`, `poros:search`, `offline_access`), including a quota notice when search is requested.
+- HTML error pages for invalid access tokens, consumed or expired authorization sessions, and temporary authorization unavailability when the browser prefers `text/html`. Machine-facing OAuth endpoints keep JSON errors.
+
+### Changed
+
+- Consent credential label is **Poros Access Token**, with helper text for administrator-issued tokens. The form field name remains `credential`.
+- Consent and completion pages load a hashed stylesheet through CSP `style-src 'sha256-…'` without `unsafe-inline` or external assets.
+- Callback validation (`redirectMatchesRegistration`) now compares registered non-OAuth query parameters with exact multiset semantics, rejects unexpected non-OAuth parameters, and rejects ambiguous OAuth response parameter combinations.
+
+### Security
+
+- Same-origin consent completion architecture from `0.4.0` is preserved: consent `Referrer-Policy: same-origin`, completion `no-referrer`, nonce-authorized `location.replace`, `Cache-Control: no-store`, and `form-action` restrictions.
+- External documentation links use `rel="noreferrer noopener"` and `referrerpolicy="no-referrer"`.
+- No Gateway protocol contract change. Bearer, OAuth, and Hybrid modes are unchanged.
+
+### Deployment
+
+- Deploy only the MCP Worker for the UI and callback-validation changes. No secret, binding, or Gateway change is required.
+- Do not deploy automatically from this tree. Operators must run production deploy explicitly after offline checks.
+
+```sh
+pnpm --filter @workspace/mcp-worker typecheck
+pnpm --filter @workspace/mcp-worker lint
+pnpm --filter @workspace/mcp-worker test
+pnpm --filter @workspace/mcp-worker test:oauth-browser
+pnpm --filter @workspace/mcp-worker test:e2e
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
+```
+
+Restart in-flight consent attempts after deploy. Enter the Poros Access Token on the new consent page.
 
 ## 0.4.0
 

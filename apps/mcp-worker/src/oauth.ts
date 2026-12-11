@@ -8,7 +8,6 @@ import {
   AuthorizationError,
   authorizationErrorRedirect,
 } from "@cloudflare/workers-oauth-provider";
-import { html, raw } from "hono/html";
 import type { Hono } from "hono";
 import {
   createGatewayBearerAuthenticator,
@@ -34,6 +33,17 @@ import type {
   McpWorkerBindings,
   McpWorkerRuntimeDeps,
 } from "./types.js";
+import {
+  completionDocument,
+  completionOutcomeFromRedirect,
+} from "./ui/completion.js";
+import { consentDocument } from "./ui/consent.js";
+import {
+  oauthErrorDocument,
+  prefersHtml,
+  type OAuthUiErrorKind,
+} from "./ui/error.js";
+import { oauthUiStyleHash } from "./ui/styles.js";
 
 // Wrangler serves the public issuer on a proxy and rewrites request.url to the
 // internal runtime address. Loopback issuers therefore match `/mcp` exactly.
@@ -50,9 +60,6 @@ export function presentedResourceMatches(requestUrl: string, resource: string) {
       canonical.hostname === "[::1]")
   );
 }
-
-const CONSENT_PAGE_CSP =
-  "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 // Parameters the authorization server adds or replaces on the registered URI.
 const OAUTH_RESPONSE_PARAMS = new Set([
@@ -76,6 +83,26 @@ function hasControlCharacter(value: string) {
   return false;
 }
 
+function nonOauthParamSignature(params: URLSearchParams) {
+  const pairs: string[] = [];
+  for (const [key, value] of params) {
+    if (OAUTH_RESPONSE_PARAMS.has(key)) continue;
+    pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+  }
+  pairs.sort();
+  return pairs.join("&");
+}
+
+function oauthResponseParamsAreConsistent(params: URLSearchParams) {
+  const codes = params.getAll("code");
+  const errors = params.getAll("error");
+  if (codes.length > 0 && errors.length > 0) return false;
+  for (const key of OAUTH_RESPONSE_PARAMS) {
+    if (params.getAll(key).length > 1) return false;
+  }
+  return true;
+}
+
 export function redirectMatchesRegistration(
   redirectTo: string,
   redirectUri: string,
@@ -83,7 +110,8 @@ export function redirectMatchesRegistration(
   if (
     redirectTo.length > 4096 ||
     redirectUri.length > 2048 ||
-    hasControlCharacter(redirectTo)
+    hasControlCharacter(redirectTo) ||
+    hasControlCharacter(redirectUri)
   )
     return false;
   let target: URL;
@@ -95,6 +123,8 @@ export function redirectMatchesRegistration(
     return false;
   }
   if (target.username || target.password || target.hash) return false;
+  if (registered.username || registered.password || registered.hash)
+    return false;
   if (target.protocol !== "https:" || registered.protocol !== "https:")
     return false;
   if (
@@ -102,10 +132,12 @@ export function redirectMatchesRegistration(
     target.pathname !== registered.pathname
   )
     return false;
-  for (const [key, value] of registered.searchParams) {
-    if (OAUTH_RESPONSE_PARAMS.has(key)) continue;
-    if (target.searchParams.get(key) !== value) return false;
-  }
+  if (
+    nonOauthParamSignature(target.searchParams) !==
+    nonOauthParamSignature(registered.searchParams)
+  )
+    return false;
+  if (!oauthResponseParamsAreConsistent(target.searchParams)) return false;
   return true;
 }
 
@@ -129,21 +161,52 @@ function callbackNonce() {
     .replaceAll("=", "");
 }
 
-function completionDocument(redirectTo: string, nonce: string) {
-  const target = serializeInlineScript(redirectTo);
-  return html`<!doctype html>
-    <html lang="en">
-      <meta charset="utf-8" />
-      <meta name="viewport" content="width=device-width,initial-scale=1" />
-      <title>Return to the application</title>
-      <main>
-        <h1>Returning to the application</h1>
-        <p><a href="${redirectTo}" rel="noreferrer">Continue</a></p>
-      </main>
-      <script nonce="${nonce}">
-        location.replace(${raw(target)});
-      </script>
-    </html>`;
+async function consentPageCsp() {
+  const styleHash = await oauthUiStyleHash();
+  return `default-src 'none'; style-src '${styleHash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+}
+
+async function completionPageCsp(nonce: string) {
+  const styleHash = await oauthUiStyleHash();
+  return `default-src 'none'; style-src '${styleHash}'; script-src 'nonce-${nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`;
+}
+
+async function errorPageCsp() {
+  const styleHash = await oauthUiStyleHash();
+  return `default-src 'none'; style-src '${styleHash}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`;
+}
+
+async function htmlErrorResponse(
+  kind: OAuthUiErrorKind,
+  status: number,
+  requestId?: string,
+) {
+  const headers = new Headers({
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "referrer-policy": "same-origin",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "content-security-policy": await errorPageCsp(),
+  });
+  return new Response(String(await oauthErrorDocument({ kind, requestId })), {
+    status,
+    headers,
+  });
+}
+
+async function authorizeFailure(
+  request: Request,
+  kind: OAuthUiErrorKind,
+  status: number,
+  jsonBody: Record<string, unknown>,
+  requestId?: string,
+) {
+  if (prefersHtml(request)) return htmlErrorResponse(kind, status, requestId);
+  return Response.json(jsonBody, {
+    status,
+    headers: { "cache-control": "no-store" },
+  });
 }
 
 async function callbackNavigation(
@@ -158,6 +221,7 @@ async function callbackNavigation(
     );
   }
   const nonce = callbackNonce();
+  const outcome = completionOutcomeFromRedirect(redirectTo);
   headers.delete("location");
   headers.delete("content-length");
   headers.set("content-type", "text/html; charset=utf-8");
@@ -165,14 +229,21 @@ async function callbackNavigation(
   headers.set("referrer-policy", "no-referrer");
   headers.set("x-content-type-options", "nosniff");
   headers.set("x-frame-options", "DENY");
-  headers.set(
-    "content-security-policy",
-    `default-src 'none'; script-src 'nonce-${nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+  headers.set("content-security-policy", await completionPageCsp(nonce));
+  return new Response(
+    String(
+      await completionDocument(
+        redirectTo,
+        nonce,
+        outcome,
+        serializeInlineScript(redirectTo),
+      ),
+    ),
+    {
+      status: 200,
+      headers,
+    },
   );
-  return new Response(String(await completionDocument(redirectTo, nonce)), {
-    status: 200,
-    headers,
-  });
 }
 
 export function challenge(
@@ -362,11 +433,16 @@ export function registerOAuth(
           env.RL_MCP_UNAUTHENTICATED,
           "oauth:" + url.pathname + ":" + extractTrustedCallerKey(c.req.raw),
         );
-        if (rate.outcome !== "allowed")
-          return c.json(
-            { error: "temporarily_unavailable" },
-            rate.outcome === "rate-limited" ? 429 : 503,
-          );
+        if (rate.outcome !== "allowed") {
+          const status = rate.outcome === "rate-limited" ? 429 : 503;
+          if (url.pathname === "/authorize" && prefersHtml(c.req.raw))
+            return htmlErrorResponse(
+              "temporarily_unavailable",
+              status,
+              c.get("requestId"),
+            );
+          return c.json({ error: "temporarily_unavailable" }, status);
+        }
       }
       const server = oauthServer(env);
       const api = server.getOAuthApi(env);
@@ -432,46 +508,17 @@ export function registerOAuth(
             // document, so Chrome's form-action checks never follow the
             // client's callback chain. That document uses no-referrer.
             headers.set("referrer-policy", "same-origin");
-            headers.set("content-security-policy", CONSENT_PAGE_CSP);
+            headers.set("x-content-type-options", "nosniff");
+            headers.set("x-frame-options", "DENY");
+            headers.set("content-security-policy", await consentPageCsp());
             return new Response(
               String(
-                await html`<!doctype html>
-                  <html lang="en">
-                    <meta charset="utf-8" />
-                    <meta
-                      name="viewport"
-                      content="width=device-width,initial-scale=1"
-                    />
-                    <title>Authorize Poros</title>
-                    <main>
-                      <h1>Connect to Poros</h1>
-                      <p>
-                        ${info.clientName} requests access. You will return to
-                        ${info.redirectHost}.
-                      </p>
-                      <p>Permissions: ${auth.scope.join(", ")}.</p>
-                      <p>
-                        Search permission allows this client to use your
-                        principal’s provider quota. Offline access allows it to
-                        refresh its connection.
-                      </p>
-                      <form method="post" action="/authorize">
-                        <input
-                          type="hidden"
-                          name="handle"
-                          value="${handle}"
-                        /><label
-                          >Gateway principal token
-                          <input
-                            type="password"
-                            name="credential"
-                            maxlength="512"
-                            autocomplete="off" /></label
-                        ><button name="decision" value="approve">Approve</button
-                        ><button name="decision" value="deny">Deny</button>
-                      </form>
-                    </main>
-                  </html>`,
+                await consentDocument({
+                  handle,
+                  clientName: info.clientName,
+                  redirectHost: info.redirectHost,
+                  scopes: auth.scope,
+                }),
               ),
               { headers },
             );
@@ -487,13 +534,25 @@ export function registerOAuth(
           const handle = form.get("handle") ?? "";
           const decision = form.get("decision");
           if (decision !== "approve" && decision !== "deny")
-            return c.json({ error: "invalid_request" }, 400);
+            return authorizeFailure(
+              req,
+              "invalid_request",
+              400,
+              { error: "invalid_request" },
+              c.get("requestId"),
+            );
           const claimConsent = async () =>
             coordinator(env).claim("consent:" + (await digest(handle)), 3600);
           if (decision === "deny") {
             const denied = await api.denyConsent(req, handle);
             if (!(await claimConsent()))
-              return c.json({ error: "invalid_request" }, 400);
+              return authorizeFailure(
+                req,
+                "session_consumed",
+                400,
+                { error: "invalid_request" },
+                c.get("requestId"),
+              );
             return callbackNavigation(
               denied.redirectTo,
               denied.request.redirectUri,
@@ -502,10 +561,22 @@ export function registerOAuth(
           }
           const consent = await api.approveConsent(req, handle);
           if (!(await claimConsent()))
-            return c.json({ error: "invalid_request" }, 400);
+            return authorizeFailure(
+              req,
+              "session_consumed",
+              400,
+              { error: "invalid_request" },
+              c.get("requestId"),
+            );
           const credential = form.get("credential") ?? "";
           if (!/^[!-~]{8,512}$/.test(credential))
-            return c.json({ error: "access_denied" }, 403);
+            return authorizeFailure(
+              req,
+              "access_denied",
+              403,
+              { error: "access_denied" },
+              c.get("requestId"),
+            );
           const proof = await createGatewayBearerAuthenticator().authenticate(
             new Request(origin, {
               headers: { authorization: "Bearer " + credential },
@@ -517,7 +588,13 @@ export function registerOAuth(
             { env, correlationId: c.get("requestId") },
           );
           if (!proof.ok)
-            return c.json({ error: "access_denied" }, proof.status);
+            return authorizeFailure(
+              req,
+              "access_denied",
+              proof.status,
+              { error: "access_denied" },
+              c.get("requestId"),
+            );
           const principalId = proof.caller.principalId;
           const completed = await api.completeAuthorization({
             request: consent.request,
@@ -587,8 +664,20 @@ export function registerOAuth(
                 "cache-control": "no-store",
               },
             });
+          if (url.pathname === "/authorize" && prefersHtml(req))
+            return htmlErrorResponse(
+              "invalid_request",
+              400,
+              c.get("requestId"),
+            );
           return c.json({ error: "invalid_request" }, 400);
         }
+        if (url.pathname === "/authorize" && prefersHtml(req))
+          return htmlErrorResponse(
+            "temporarily_unavailable",
+            503,
+            c.get("requestId"),
+          );
         return c.json({ error: "temporarily_unavailable" }, 503);
       }
     },
