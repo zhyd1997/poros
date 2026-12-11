@@ -7,7 +7,7 @@ export const OAUTH_UI_CSS = /* css */ `:root {
   --poros-surface: #ffffff;
   --poros-text: #171717;
   --poros-muted: #5c5c5c;
-  --poros-subtle: #8a8a8a;
+  --poros-subtle: #626262;
   --poros-border: #e4e4e1;
   --poros-border-strong: #d0d0cb;
   --poros-focus: #171717;
@@ -31,7 +31,7 @@ export const OAUTH_UI_CSS = /* css */ `:root {
     --poros-surface: #171717;
     --poros-text: #f5f5f4;
     --poros-muted: #a3a3a3;
-    --poros-subtle: #737373;
+    --poros-subtle: #a3a3a3;
     --poros-border: #2a2a2a;
     --poros-border-strong: #3f3f3f;
     --poros-focus: #f5f5f4;
@@ -193,9 +193,19 @@ h1 {
   overflow-wrap: anywhere;
 }
 
-.client-name {
+.client-name,
+.callback-host {
   font-family: var(--poros-mono);
   font-size: 12.5px;
+  unicode-bidi: isolate;
+}
+
+.perm-scope {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--poros-mono);
+  font-size: 11.5px;
+  color: var(--poros-subtle);
 }
 
 .note {
@@ -362,6 +372,13 @@ h1 {
   font-size: 12px;
   color: var(--poros-muted);
   word-break: break-all;
+}
+
+@media (max-width: 479px) {
+  .field input[type="password"],
+  .field input[type="text"] {
+    font-size: 16px;
+  }
 }
 
 @media (min-width: 480px) {

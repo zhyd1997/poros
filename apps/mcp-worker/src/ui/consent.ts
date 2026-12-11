@@ -8,16 +8,16 @@ import {
 
 const SCOPE_COPY: Record<string, { label: string; description: string }> = {
   "poros:read": {
-    label: "poros:read",
+    label: "Discover Poros tools",
     description: "Discover Poros tools and search capabilities.",
   },
   "poros:search": {
-    label: "poros:search",
+    label: "Search job opportunities",
     description:
       "Search job opportunities using your allocated provider quota.",
   },
   offline_access: {
-    label: "offline_access",
+    label: "Maintain connection",
     description:
       "Maintain the connection by refreshing authorization without reconnecting manually.",
   },
@@ -37,6 +37,7 @@ function permissionItems(scopes: string[]) {
     return html`<li>
       <span class="perm-label">${copy.label}</span>
       <span class="perm-desc">${copy.description}</span>
+      <span class="perm-scope">${scope}</span>
     </li>`;
   });
 }
@@ -59,11 +60,11 @@ export function consentDocument(input: ConsentPageInput) {
         <ul class="meta-list">
           <li>
             <span class="meta-label">Client name</span>
-            <span class="meta-value client-name">${name}</span>
+            <span class="meta-value client-name" dir="auto">${name}</span>
           </li>
           <li>
             <span class="meta-label">Callback host</span>
-            <span class="meta-value">${host}</span>
+            <span class="meta-value callback-host">${host}</span>
           </li>
         </ul>
         <p class="note">
