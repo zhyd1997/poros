@@ -177,9 +177,22 @@ export interface ExecuteAssembledSearchParams {
 export async function executeAssembledSearch(
   params: ExecuteAssembledSearchParams,
 ): Promise<SearchResult> {
+  // Retrieval timestamps follow the injected clock. Wall-clock milliseconds
+  // otherwise make identical observations collapse differently on each run.
+  const clock = params.clock;
+  const assembly =
+    params.assembly && clock && !params.assembly.providerDeps?.now
+      ? {
+          ...params.assembly,
+          providerDeps: {
+            ...params.assembly.providerDeps,
+            now: () => new Date(clock.now()),
+          },
+        }
+      : params.assembly;
   const assembled =
     params.assembled ??
-    (params.assembly ? assembleSearchRuntime(params.assembly) : undefined);
+    (assembly ? assembleSearchRuntime(assembly) : undefined);
   if (!assembled) {
     throw new AgentRuntimeError({
       code: "CONFIGURATION_ERROR",
