@@ -84,17 +84,21 @@ function freePort() {
   });
 }
 
-async function waitForJson(url, attempts = 50) {
+async function waitForJson(url, attempts = 100) {
+  let lastError;
   for (let i = 0; i < attempts; i++) {
     try {
       const response = await fetch(url);
       if (response.ok) return response.json();
-    } catch {
-      // Chrome may still be starting.
+      lastError = new Error(`HTTP ${response.status}`);
+    } catch (error) {
+      lastError = error;
     }
     await delay(100);
   }
-  throw new Error(`Timed out waiting for ${url}`);
+  throw new Error(
+    `Timed out waiting for ${url}${lastError ? `: ${lastError.message}` : ""}`,
+  );
 }
 
 class Cdp {
@@ -164,24 +168,40 @@ async function withChromePage(run) {
   const chromePath = resolveChromePath();
   const debugPort = await freePort();
   const userDataDir = mkdtempSync(join(tmpdir(), "poros-oauth-chrome-"));
+  let stderr = "";
   const chrome = spawn(
     chromePath,
     [
       "--headless=new",
       "--disable-gpu",
       "--no-sandbox",
+      "--disable-setuid-sandbox",
       "--disable-dev-shm-usage",
+      "--remote-allow-origins=*",
+      `--remote-debugging-address=127.0.0.1`,
       `--remote-debugging-port=${debugPort}`,
       `--user-data-dir=${userDataDir}`,
       "about:blank",
     ],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "ignore", "pipe"] },
   );
+  chrome.stderr.setEncoding("utf8");
+  chrome.stderr.on("data", (chunk) => {
+    stderr += chunk;
+    if (stderr.length > 8000) stderr = stderr.slice(-8000);
+  });
   const spawnFailure = new Promise((_, reject) => {
     chrome.once("error", (error) => {
       reject(
         new Error(
           `Failed to launch Chrome at ${chromePath}: ${error.message}`,
+        ),
+      );
+    });
+    chrome.once("exit", (code, signal) => {
+      reject(
+        new Error(
+          `Chrome exited before DevTools became ready (code=${code}, signal=${signal})${stderr ? `\n${stderr}` : ""}`,
         ),
       );
     });
@@ -191,7 +211,11 @@ async function withChromePage(run) {
       waitForJson(`http://127.0.0.1:${debugPort}/json/version`),
       spawnFailure,
     ]);
-    const targets = await waitForJson(`http://127.0.0.1:${debugPort}/json/list`);
+    // Once DevTools is up, an intentional later exit should not reject the suite.
+    chrome.removeAllListeners("exit");
+    const targets = await waitForJson(
+      `http://127.0.0.1:${debugPort}/json/list`,
+    );
     const pageTarget =
       targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl) ??
       targets.find((t) => t.webSocketDebuggerUrl);
@@ -208,6 +232,11 @@ async function withChromePage(run) {
     } finally {
       cdp.close();
     }
+  } catch (error) {
+    if (stderr) {
+      error.message = `${error.message}\nChrome stderr:\n${stderr}`;
+    }
+    throw error;
   } finally {
     chrome.kill("SIGKILL");
     try {
