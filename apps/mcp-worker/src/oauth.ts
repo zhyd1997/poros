@@ -40,6 +40,7 @@ import {
 import { consentDocument } from "./ui/consent.js";
 import {
   oauthErrorDocument,
+  oauthUiErrorFromAuthFailure,
   prefersHtml,
   type OAuthUiErrorKind,
 } from "./ui/error.js";
@@ -590,7 +591,7 @@ export function registerOAuth(
           if (!proof.ok)
             return authorizeFailure(
               req,
-              "access_denied",
+              oauthUiErrorFromAuthFailure(proof),
               proof.status,
               { error: "access_denied" },
               c.get("requestId"),

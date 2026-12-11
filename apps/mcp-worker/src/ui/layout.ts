@@ -60,6 +60,8 @@ export function docsFooter() {
   </footer>`;
 }
 
+const BIDI_CONTROLS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
 function stripControlCharacters(value: string) {
   let cleaned = "";
   for (let index = 0; index < value.length; index += 1) {
@@ -67,18 +69,19 @@ function stripControlCharacters(value: string) {
     if (code <= 0x1f || code === 0x7f) continue;
     cleaned += value[index];
   }
-  return cleaned.trim();
+  return cleaned.replace(BIDI_CONTROLS, "").trim();
 }
 
-/** Truncate self-reported client metadata for safe display. */
+/** Sanitize self-reported client metadata for safe display. */
 export function displayClientName(name: string) {
   const cleaned = stripControlCharacters(name);
   if (!cleaned) return "Unnamed OAuth client";
   return cleaned.length > 80 ? cleaned.slice(0, 77) + "…" : cleaned;
 }
 
+/** Show the full callback hostname; CSS wraps long values safely. */
 export function displayHostname(host: string) {
   const cleaned = stripControlCharacters(host);
   if (!cleaned) return "unknown host";
-  return cleaned.length > 80 ? cleaned.slice(0, 77) + "…" : cleaned;
+  return cleaned;
 }

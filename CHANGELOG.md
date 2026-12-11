@@ -11,20 +11,26 @@ Gateway contract remains `1.2.0`. Based on `0.4.0` (`549d10e`) with OAuth author
 ### Added
 
 - Branded, accessible consent, completion, and browser-facing authorization error pages under `apps/mcp-worker/src/ui/`, using Hono HTML, native CSS, semantic markup, light/dark system preference, and mobile layouts.
-- Human-readable permission copy for requested scopes only (`poros:read`, `poros:search`, `offline_access`), including a quota notice when search is requested.
-- HTML error pages for invalid access tokens, consumed or expired authorization sessions, and temporary authorization unavailability when the browser prefers `text/html`. Machine-facing OAuth endpoints keep JSON errors.
+- Human-readable permission labels for requested scopes only (`Discover Poros tools`, `Search job opportunities`, `Maintain connection`), with technical scope identifiers as secondary metadata and a quota notice when search is requested.
+- HTML error pages for invalid access tokens, authorization denial, interruption, configuration incompatibility, rate limits, temporary unavailability, verification timeouts, and consumed or expired authorization sessions when the browser prefers `text/html`. Machine-facing OAuth endpoints keep JSON errors.
 
 ### Changed
 
 - Consent credential label is **Poros Access Token**, with helper text for administrator-issued tokens. The form field name remains `credential`.
 - Consent and completion pages load a hashed stylesheet through CSP `style-src 'sha256-…'` without `unsafe-inline` or external assets.
 - Callback validation (`redirectMatchesRegistration`) now compares registered non-OAuth query parameters with exact multiset semantics, rejects unexpected non-OAuth parameters, and rejects ambiguous OAuth response parameter combinations.
+- Browser-facing consent errors classify by authenticator code and HTTP status instead of treating every Gateway verification failure as an invalid token.
+- Accept negotiation for HTML vs JSON uses Hono `accepts()` (quality weights, `q=0`, wildcards, specificity) and keeps JSON as the conservative default.
+- OAuth UI secondary text colors meet WCAG AA contrast on card surfaces; credential inputs use 16px font size on narrow viewports.
+- Callback hostnames render in full without truncation; self-reported client names strip Unicode bidirectional controls.
+- OAuth browser regression screenshots render production UI templates and write optional copies only when `POROS_OAUTH_ARTIFACT_DIR` is set.
 
 ### Security
 
 - Same-origin consent completion architecture from `0.4.0` is preserved: consent `Referrer-Policy: same-origin`, completion `no-referrer`, nonce-authorized `location.replace`, `Cache-Control: no-store`, and `form-action` restrictions.
 - External documentation links use `rel="noreferrer noopener"` and `referrerpolicy="no-referrer"`.
 - No Gateway protocol contract change. Bearer, OAuth, and Hybrid modes are unchanged.
+- Unavailable or timed-out Gateway verification no longer advises replacing a valid Poros Access Token.
 
 ### Deployment
 

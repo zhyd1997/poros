@@ -89,7 +89,7 @@ curl -sS "https://mcp.example.com/.well-known/oauth-authorization-server"
 
 ## Invalid Poros Access Token
 
-**Symptoms.** Consent returns an HTML error page titled “Access token rejected” when the browser prefers `text/html`, or HTTP 401/403 JSON `access_denied` for non-HTML clients. Bearer MCP returns HTTP 401 `AUTHENTICATION_FAILED`. Gateway logs `gateway.auth.failed` or `gateway.auth.misconfigured`.
+**Symptoms.** Consent returns an HTML error page titled “Access token rejected” (or “Authorization denied”) when the browser prefers `text/html` and the authenticator reports an authentication or authorization failure, or HTTP 401/403 JSON `access_denied` for non-HTML clients. Temporary Gateway outages and timeouts use different HTML titles and tell the user to retry with the same token. Bearer MCP returns HTTP 401 `AUTHENTICATION_FAILED`. Gateway logs `gateway.auth.failed` or `gateway.auth.misconfigured`.
 
 **Possible causes.**
 

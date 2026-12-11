@@ -19,6 +19,13 @@
  *
  * When POROS_MCP_ORIGIN is unset, boots a local probe that mirrors Worker
  * consent Referrer-Policy and Origin checks (Approve/Deny + rejections).
+ *
+ * Production consent, completion, and error HTML are rendered from
+ * `scripts/oauth-ui-entry.ts` (same templates as the Worker). Run via
+ * `pnpm --filter @workspace/mcp-worker test:oauth-browser`, which registers
+ * the TypeScript resolve hooks. A minimal legacy authorize flow still uses
+ * the probe server only to widen form-action for the multi-hop CSP regression;
+ * page bodies remain production templates.
  */
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -29,7 +36,6 @@ import {
   constants,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -37,37 +43,24 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  completionDocument,
+  consentDocument,
+  oauthErrorDocument,
+  prefersHtml,
+  OAUTH_UI_CSS,
+  oauthUiStyleHash as computeOauthUiStyleHash,
+} from "./oauth-ui-entry.ts";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
-const stylesSource = readFileSync(
-  join(scriptDir, "../src/ui/styles.ts"),
-  "utf8",
-);
-const oauthUiCss = stylesSource.match(
-  /export const OAUTH_UI_CSS = \/\* css \*\/ `([\s\S]*?)`;/,
-)?.[1];
-if (!oauthUiCss) throw new Error("Unable to load OAuth UI CSS for browser probe");
-const oauthUiStyleHash =
-  "sha256-" + createHash("sha256").update(oauthUiCss).digest("base64");
-const porosMarkSvg = `<span class="brand-mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" role="img" aria-hidden="true" focusable="false">
-  <rect width="28" height="28" rx="7" fill="currentColor" opacity="0.08"/>
-  <path fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d="M8.2 9.2h11.6M11.2 9.2v10.1c0 1.35-.7 2.35-2.1 2.35M16.8 9.2v10.1c0 1.35.7 2.35 2.1 2.35"/>
-</svg></span>`;
-const docsFooterHtml = `<footer class="footer">
-    <p>
-      Authorization runs on the Poros origin. Tokens stay in this form and are
-      not sent to the requesting application.
-    </p>
-    <p class="footer-links">
-      <a href="https://github.com/zhyd1997/poros/blob/main/docs/oauth.md" rel="noreferrer noopener" referrerpolicy="no-referrer">OAuth documentation</a>
-      ·
-      <a href="https://github.com/zhyd1997/poros" rel="noreferrer noopener" referrerpolicy="no-referrer">GitHub</a>
-    </p>
-  </footer>`;
+assert.equal(typeof OAUTH_UI_CSS, "string");
+const oauthUiStyleHash = await computeOauthUiStyleHash();
 
 const screenshotDir =
   process.env.POROS_OAUTH_SCREENSHOT_DIR ||
   join(scriptDir, "../../../.artifacts/oauth-ui");
+/** Optional extra export directory (for example cloud-agent PR artifacts). */
+const artifactExportDir = process.env.POROS_OAUTH_ARTIFACT_DIR || "";
 
 function executableExists(path) {
   try {
@@ -458,115 +451,34 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function escapeAttr(value) {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+async function renderConsentPage(handle, clientName = "Synthetic Agent", scopes) {
+  return String(
+    await consentDocument({
+      handle,
+      clientName,
+      redirectHost: "127.0.0.1",
+      scopes: scopes ?? ["poros:read", "poros:search"],
+    }),
+  );
 }
 
-function completionPage(redirectTo, outcome = "approved") {
+async function renderCompletionPage(redirectTo, outcome = "approved") {
   const nonce = randomBytes(16).toString("base64url");
-  const approved = outcome === "approved";
-  const title = approved ? "Authorization approved" : "Authorization cancelled";
   return {
     nonce,
-    html: `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>${title}</title>
-<style>${oauthUiCss}</style>
-<script nonce="${nonce}">location.replace(${scriptLiteral(redirectTo)})</script>
-</head>
-<body>
-<div class="page"><div class="shell"><div class="card">
-<div class="brand">${porosMarkSvg}<span class="brand-wordmark">Poros</span></div>
-<p class="status ${approved ? "status-ok" : "status-warn"}" role="status">${approved ? "Approved" : "Cancelled"}</p>
-<h1>${title}</h1>
-<p class="lead">Returning you to the requesting application…</p>
-<p><a class="btn btn-primary" href="${escapeAttr(redirectTo)}" rel="noreferrer">Continue</a></p>
-</div></div></div>
-</body>
-</html>`,
+    html: String(
+      await completionDocument(
+        redirectTo,
+        nonce,
+        outcome,
+        scriptLiteral(redirectTo),
+      ),
+    ),
   };
 }
 
-function errorPage() {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>Access token rejected</title>
-<style>${oauthUiCss}</style>
-</head>
-<body>
-<div class="page"><div class="shell"><div class="card">
-<div class="brand">${porosMarkSvg}<span class="brand-wordmark">Poros</span></div>
-<p class="status status-warn" role="alert">Authorization error</p>
-<h1>Access token rejected</h1>
-<p class="lead">The Poros Access Token could not be verified, or it is not allowed to authorize this connection.</p>
-<p>Confirm the token with your Poros administrator, then restart the connection from the requesting application. Do not reuse this authorization page.</p>
-${docsFooterHtml}
-</div></div></div>
-</body>
-</html>`;
-}
-
-function consentPageHtml(handle, clientName = "Synthetic Agent") {
-  const longName = escapeAttr(clientName);
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>Connect to Poros</title>
-<style>${oauthUiCss}</style>
-</head>
-<body>
-<div class="page"><div class="shell"><div class="card">
-<div class="brand">${porosMarkSvg}<span class="brand-wordmark">Poros</span></div>
-<p class="eyebrow">Authorization</p>
-<h1>Connect to Poros</h1>
-<p class="lead">Connect your AI agent to global job opportunities.</p>
-<section class="section">
-<h2 class="section-title">Requesting client</h2>
-<ul class="meta-list">
-<li><span class="meta-label">Client name</span><span class="meta-value client-name">${longName}</span></li>
-<li><span class="meta-label">Callback host</span><span class="meta-value">127.0.0.1</span></li>
-</ul>
-<p class="note">This client is requesting access to Poros. Dynamically registered client names are self-reported and are not verified identities.</p>
-</section>
-<section class="section">
-<h2 class="section-title">Requested permissions</h2>
-<ul class="perm-list">
-<li><span class="perm-label">poros:read</span><span class="perm-desc">Discover Poros tools and search capabilities.</span></li>
-<li><span class="perm-label">poros:search</span><span class="perm-desc">Search job opportunities using your allocated provider quota.</span></li>
-</ul>
-<p class="note">Search operations may consume your allocated provider quota.</p>
-</section>
-<form method="post" action="/authorize" autocomplete="off">
-<input type="hidden" name="handle" value="${handle}"/>
-<label class="field" for="credential">
-<span class="field-label">Poros Access Token</span>
-<span class="field-help" id="credential-help">Enter the access token provided by your Poros administrator.</span>
-<input id="credential" type="password" name="credential" maxlength="512" autocomplete="off" required aria-describedby="credential-help"/>
-</label>
-<div class="actions">
-<button class="btn btn-primary" type="submit" name="decision" value="approve">Authorize</button>
-<button class="btn btn-secondary" type="submit" name="decision" value="deny" formnovalidate>Cancel</button>
-</div>
-</form>
-${docsFooterHtml}
-</div></div></div>
-</body>
-</html>`;
+async function renderErrorPage(kind = "access_denied") {
+  return String(await oauthErrorDocument({ kind }));
 }
 
 function startProbeServer() {
@@ -599,35 +511,49 @@ function startProbeServer() {
         "content-security-policy": `default-src 'none'; style-src '${oauthUiStyleHash}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
       });
       res.end(
-        consentPageHtml(
+        await renderConsentPage(
           "screenshot-handle",
           url.searchParams.get("client_name") || "Synthetic Agent",
+          ["poros:read", "poros:search", "offline_access"],
         ),
       );
       return;
     }
-    if (req.method === "GET" && url.pathname === "/screenshot/completion") {
-      const page = completionPage(
+    if (
+      req.method === "GET" &&
+      (url.pathname === "/screenshot/completion" ||
+        url.pathname === "/screenshot/completion-live")
+    ) {
+      const page = await renderCompletionPage(
         "https://agent.example/callback?code=fixture&state=s",
         "approved",
       );
-      // Strip the auto-navigation script for a stable screenshot.
-      const html = page.html.replace(/<script[\s\S]*?<\/script>/, "");
+      // Stable screenshots omit auto-navigation; the live route keeps it for
+      // no-JS Continue fallback coverage.
+      const html =
+        url.pathname === "/screenshot/completion"
+          ? page.html.replace(/<script[\s\S]*?<\/script>/, "")
+          : page.html;
+      const scriptDirective =
+        url.pathname === "/screenshot/completion-live"
+          ? ` script-src 'nonce-${page.nonce}';`
+          : "";
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
-        "content-security-policy": `default-src 'none'; style-src '${oauthUiStyleHash}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+        "content-security-policy": `default-src 'none'; style-src '${oauthUiStyleHash}';${scriptDirective} form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
       });
       res.end(html);
       return;
     }
     if (req.method === "GET" && url.pathname === "/screenshot/error") {
+      const kind = url.searchParams.get("kind") || "access_denied";
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
         "content-security-policy": `default-src 'none'; style-src '${oauthUiStyleHash}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
       });
-      res.end(errorPage());
+      res.end(await renderErrorPage(kind));
       return;
     }
     if (req.method === "GET" && url.pathname === "/authorize") {
@@ -650,6 +576,8 @@ function startProbeServer() {
         url.searchParams.get("client_name") || "Synthetic Agent";
       handles.set(handle, { callback, flow });
       const formAction = "form-action 'self'";
+      // Legacy mode widens form-action so Chrome can start a multi-hop POST
+      // redirect chain; production never does this. Page HTML stays production.
       const legacyAction =
         flow === "legacy"
           ? `${formAction} http://127.0.0.1:${relay.address().port}`
@@ -661,7 +589,7 @@ function startProbeServer() {
         "x-content-type-options": "nosniff",
         "content-security-policy": `default-src 'none'; style-src '${oauthUiStyleHash}'; ${legacyAction}; frame-ancestors 'none'; base-uri 'none'`,
       });
-      res.end(consentPageHtml(handle, clientName));
+      res.end(await renderConsentPage(handle, clientName));
       return;
     }
     if (req.method === "POST" && url.pathname === "/authorize") {
@@ -715,23 +643,21 @@ function startProbeServer() {
         decision === "approve" &&
         (form.get("credential") ?? "") !== "synthetic-principal-proof"
       ) {
-        const accept = req.headers.accept ?? "";
-        const wantsHtml =
-          accept.includes("text/html") &&
-          (!accept.includes("application/json") ||
-            accept.indexOf("text/html") <= accept.indexOf("application/json"));
-        if (wantsHtml) {
-          res.writeHead(403, {
+        const acceptRequest = new Request(`${origin}/authorize`, {
+          headers: { accept: req.headers.accept ?? "" },
+        });
+        if (prefersHtml(acceptRequest)) {
+          res.writeHead(401, {
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store",
             "referrer-policy": "same-origin",
             "x-content-type-options": "nosniff",
             "content-security-policy": `default-src 'none'; style-src '${oauthUiStyleHash}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
           });
-          res.end(errorPage());
+          res.end(await renderErrorPage("access_denied"));
           return;
         }
-        res.writeHead(403, {
+        res.writeHead(401, {
           "content-type": "application/json",
           "cache-control": "no-store",
         });
@@ -751,7 +677,7 @@ function startProbeServer() {
         res.end();
         return;
       }
-      const page = completionPage(
+      const page = await renderCompletionPage(
         location,
         decision === "deny" ? "denied" : "approved",
       );
@@ -932,11 +858,12 @@ async function runProbeSuite() {
     const badCredential = await traceConsent(`${probe.origin}/authorize`, {
       decision: "approve",
       credential: "wrong-proof-value",
-      until: (state) => state.authorizeStatus === 403,
+      until: (state) => state.authorizeStatus === 401,
       timeoutMs: 5000,
     });
     assert.equal(badCredential.violations.length, 0);
     assert.equal(badCredential.completionHref, "");
+    assert.equal(badCredential.authorizeStatus, 401);
     const badHits = since(probe, badMark);
     assert.ok(
       badHits.some((hit) => hit.role === "authorize" && hit.method === "POST"),
@@ -1022,13 +949,15 @@ async function runProbeSuite() {
     );
 
     const hostileName =
-      '<img src=x onerror=alert(1)>' + "X".repeat(120);
-    const hostileConsent = await fetch(
+      '<img src=x onerror=alert(1)>' + "\u202E" + "X".repeat(120);
+    const longHostConsent = await fetch(
       `${probe.origin}/authorize?client_name=${encodeURIComponent(hostileName)}`,
     );
-    const hostileHtml = await hostileConsent.text();
+    const hostileHtml = await longHostConsent.text();
     assert.equal(hostileHtml.includes("<img src=x"), false);
     assert.match(hostileHtml, /&lt;img src=x/);
+    assert.match(hostileHtml, /Discover Poros tools/);
+    assert.match(hostileHtml, /not verified identities/);
 
     await withChromePage(async (cdp) => {
       const violations = [];
@@ -1047,7 +976,9 @@ async function runProbeSuite() {
           scrollWidth: document.documentElement.scrollWidth,
           clientWidth: document.documentElement.clientWidth,
           label: document.querySelector('label[for="credential"], .field-label')?.textContent || "",
-          cancelWorks: Boolean(document.querySelector('button[value="deny"][formnovalidate]'))
+          cancelWorks: Boolean(document.querySelector('button[value="deny"][formnovalidate]')),
+          inputFontSize: getComputedStyle(document.querySelector('#credential')).fontSize,
+          permLabel: document.querySelector('.perm-label')?.textContent || ""
         })`,
         returnByValue: true,
       });
@@ -1055,6 +986,7 @@ async function runProbeSuite() {
       assert.ok(metrics.result.value.scrollWidth <= metrics.result.value.clientWidth + 1);
       assert.match(metrics.result.value.label, /Poros Access Token/);
       assert.equal(metrics.result.value.cancelWorks, true);
+      assert.match(metrics.result.value.permLabel, /Discover Poros tools/);
 
       await cdp.send("Emulation.setEmulatedMedia", {
         media: "screen",
@@ -1069,13 +1001,42 @@ async function runProbeSuite() {
       });
       await delay(100);
       const mobile = await cdp.send("Runtime.evaluate", {
-        expression:
-          "({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth })",
+        expression: `({
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          inputFontSize: getComputedStyle(document.querySelector('#credential')).fontSize
+        })`,
         returnByValue: true,
       });
       assert.ok(
         mobile.result.value.scrollWidth <= mobile.result.value.clientWidth + 1,
       );
+      assert.equal(mobile.result.value.inputFontSize, "16px");
+    });
+
+    // Manual Continue fallback with JavaScript disabled.
+    await withChromePage(async (cdp) => {
+      await cdp.send("Emulation.setScriptExecutionDisabled", { value: true });
+      const loaded = cdp.once("Page.loadEventFired");
+      await cdp.send("Page.navigate", {
+        url: `${probe.origin}/screenshot/completion-live`,
+      });
+      await loaded;
+      await delay(200);
+      const inspected = await cdp.send("Runtime.evaluate", {
+        expression: `({
+          href: document.querySelector('a.btn-primary')?.getAttribute('href') || "",
+          text: document.querySelector('a.btn-primary')?.textContent?.trim() || "",
+          hrefStillLocal: location.origin === ${JSON.stringify(probe.origin)}
+        })`,
+        returnByValue: true,
+      });
+      assert.equal(
+        inspected.result.value.href,
+        "https://agent.example/callback?code=fixture&state=s",
+      );
+      assert.match(inspected.result.value.text, /Continue/i);
+      assert.equal(inspected.result.value.hrefStillLocal, true);
     });
 
     // Cancel without filling the required credential field.
@@ -1087,15 +1048,21 @@ async function runProbeSuite() {
     await captureOauthScreenshots(probe.origin);
 
     console.log(
-      "PASS: same-origin consent POST, direct and multi-hop callbacks, legacy form-action block, invalid credential and redirect, origin checks, UI/CSP screenshots",
+      "PASS: same-origin consent POST, direct and multi-hop callbacks, legacy form-action block, invalid credential and redirect, origin checks, production UI/CSP screenshots",
     );
   } finally {
     await probe.close();
   }
 }
 
+function writeScreenshot(path, bytes) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, bytes);
+}
+
 async function captureOauthScreenshots(origin) {
   mkdirSync(screenshotDir, { recursive: true });
+  if (artifactExportDir) mkdirSync(artifactExportDir, { recursive: true });
   const shots = [
     {
       name: "consent-desktop-light",
@@ -1131,7 +1098,15 @@ async function captureOauthScreenshots(origin) {
     },
     {
       name: "error-access-denied",
-      url: `${origin}/screenshot/error`,
+      url: `${origin}/screenshot/error?kind=access_denied`,
+      width: 1280,
+      height: 900,
+      scheme: "light",
+      mobile: false,
+    },
+    {
+      name: "error-temporarily-unavailable",
+      url: `${origin}/screenshot/error?kind=temporarily_unavailable`,
       width: 1280,
       height: 900,
       scheme: "light",
@@ -1158,18 +1133,18 @@ async function captureOauthScreenshots(origin) {
         format: "png",
         fromSurface: true,
       });
-      const target = join(screenshotDir, `${shot.name}.png`);
-      writeFileSync(target, Buffer.from(image.data, "base64"));
-      // Sanitized copies for PR artifacts (no credentials present in fixtures).
-      const artifactDir = "/opt/cursor/artifacts/oauth-ui-screenshots";
-      mkdirSync(artifactDir, { recursive: true });
-      writeFileSync(
-        join(artifactDir, `${shot.name}.png`),
-        Buffer.from(image.data, "base64"),
-      );
+      const bytes = Buffer.from(image.data, "base64");
+      writeScreenshot(join(screenshotDir, `${shot.name}.png`), bytes);
+      // Optional export for CI/cloud agents. Failures are not swallowed.
+      if (artifactExportDir) {
+        writeScreenshot(join(artifactExportDir, `${shot.name}.png`), bytes);
+      }
     });
   }
   console.log(`Wrote OAuth UI screenshots to ${screenshotDir}`);
+  if (artifactExportDir) {
+    console.log(`Also exported screenshots to ${artifactExportDir}`);
+  }
 }
 
 async function pkceChallenge(verifier) {
