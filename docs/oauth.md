@@ -6,6 +6,8 @@ The MCP Worker serves one canonical resource, the issuer origin followed by `/mc
 
 1. A client discovers `/.well-known/oauth-protected-resource/mcp` from the HTTP challenge, obtains the issuer metadata and registers its exact HTTPS callbacks at `/oauth/register`. The same connection can reuse its assigned client ID. Registration alone creates no principal or quota. DCR is the compatibility choice for this release. CIMD, arbitrary metadata fetching, OIDC claims and public plugin distribution are deferred. [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 2. The browser opens `/authorize` with S256 PKCE. It displays the self-reported client name, callback host and requested scopes. The user may deny, or approve using their existing Gateway credential on the canonical Poros origin. The Worker verifies ownership through the read-only Gateway capabilities call and discards the credential. A shared principal represents shared entitlement. Give individual users separate principals when individual attribution matters. Never reassign a principal ID to a different owner.
+
+   Consent HTML uses `Referrer-Policy: same-origin`. Native form POSTs therefore send a real same-origin `Origin` header that passes strict CSRF checks. `no-referrer` on that page would make Chrome send `Origin: null`, which Poros rejects with `403 ORIGIN_NOT_ALLOWED`. Cross-origin redirects after Approve or Deny still use `Referrer-Policy: no-referrer` so authorization parameters do not appear in a client `Referer`. Null and unrelated origins remain rejected. Do not allow null or wildcard origins.
 3. The Agent exchanges its single-use code at `/oauth/token`. Poros enforces a five-minute code lifetime. `poros:read` permits MCP initialization, provider and tool discovery, and validation. `poros:search` additionally permits bounded execution, including expansion when Gateway policy permits it. Request `offline_access` to receive a refresh token. Use the same token endpoint with the RFC 7009 revocation form to revoke an access token or revoke a grant using its refresh token.
 4. MCP verifies the access token for the canonical resource, checks its expiry and scopes, then signs each internal request with ECDSA P-256/SHA-256. A public issuer accepts the token only when the request origin and path are exactly that resource. A loopback issuer also accepts `/mcp` when local Wrangler rewrites the request onto its internal address. The claims bind issuer, Gateway audience, principal ID, key ID, method, provider path, operation body digest and expiration. The internal credential expires within 30 seconds and the remaining MCP deadline. Gateway verifies it using a local public key ring. Every execution reloads the current principal policy and passes through the existing provider authorization, rate limiting, quota reservation and secret resolution. Keep HTTP access logs and tracing configured to exclude authorization headers, bodies and OAuth query strings. A stolen delegation can be replayed for the same request during its brief lifetime. TLS or a Service Binding protects that hop.
 
@@ -79,6 +81,20 @@ Run from the repository root. Use the real environment configuration from your o
    pnpm --filter @workspace/mcp-worker smoke:oauth
    pnpm smoke:mcp-production
    ```
+
+## Consent Origin hotfix (v0.4.0)
+
+Production ChatGPT browser consent failed after submitting the Gateway principal token with `403 ORIGIN_NOT_ALLOWED`. Chrome sends `Origin: null` for native HTML form POSTs when the consent document uses `Referrer-Policy: no-referrer`. Poros keeps strict same-origin validation and does not accept null or wildcard origins.
+
+Deploy the MCP Worker build that sets consent HTML to `Referrer-Policy: same-origin` while leaving Authorize/Deny redirects on `no-referrer`. No credential rotation, Gateway change, or binding change is required. Do not deploy automatically from this tree; an operator must run the production deploy explicitly.
+
+Offline checks:
+
+```sh
+pnpm --filter @workspace/mcp-worker test
+pnpm --filter @workspace/mcp-worker test:oauth-browser
+pnpm --filter @workspace/mcp-worker test:e2e
+```
 
 ## Rotation and rollback
 

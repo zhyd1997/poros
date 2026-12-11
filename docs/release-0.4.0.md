@@ -95,7 +95,7 @@ The e2e script prints the expected production-binding warning, then:
 
 `PASS: CLI Direct == CLI Gateway == Stdio MCP == Remote MCP (HTTP & Service Binding) -> Local Gateway Worker (Auth, Authz, DO Quota, Smoke Script, Mock Fixture) parity verified.`
 
-Offline OAuth coverage includes discovery, unsafe registration, denial, cross-origin consent rejection, PKCE mismatch, parallel code redemption, initialization, an incompatible Gateway contract (`409`), refresh rotation, scope failure (`403`), and revocation. A public token presented to a different origin is rejected. Loopback issuers accept `/mcp` on another host so the Wrangler proxy can call the worker.
+Offline OAuth coverage includes discovery, unsafe registration, denial, cross-origin consent rejection, null-origin consent rejection, consent `Referrer-Policy: same-origin`, PKCE mismatch, parallel code redemption, initialization, an incompatible Gateway contract (`409`), refresh rotation, scope failure (`403`), and revocation. A public token presented to a different origin is rejected. Loopback issuers accept `/mcp` on another host so the Wrangler proxy can call the worker. Real Chrome consent Approve/Deny coverage lives in `pnpm --filter @workspace/mcp-worker test:oauth-browser` and the MCP Worker e2e path.
 
 `/private` signed-out redirect and signed-in fixture view were recorded in the implementation session. This completion pass did not repeat that check. `apps/web` authentication code was not modified.
 
@@ -134,7 +134,7 @@ Rollback starts by setting `MCP_AUTH_MODE=bearer` and confirming legacy traffic.
 
 | Item | Class |
 | --- | --- |
-| Live ChatGPT and ChatGPT Work account flows | Operator verification |
+| Live ChatGPT and ChatGPT Work account flows | Operator verification after the consent Origin hotfix below |
 | Production KV, Durable Object, signing keys, and hybrid enablement | Operator verification. Not done in this tree. |
 | Wrangler warning that production does not inherit local OAuth bindings | Expected until rollout step 3 |
 | CIMD, OIDC, and public plugin distribution | Deferred |
@@ -144,6 +144,47 @@ Rollback starts by setting `MCP_AUTH_MODE=bearer` and confirming legacy traffic.
 | DCR kept for ChatGPT while the current MCP spec deprecates it | Accepted compatibility choice |
 
 No offline release blocker remains in the commands above.
+
+## Hotfix: browser consent Origin null (v0.4.0)
+
+### Confirmed root cause
+
+Consent HTML previously set `Referrer-Policy: no-referrer`. A real headless Chrome form POST under that policy sends `Origin: null` and omits `Referer`. Request hygiene rejects any present Origin that is not the canonical issuer (`403 ORIGIN_NOT_ALLOWED`), and `/authorize` also requires an exact same-origin `Origin`. The Gateway principal token never reached entitlement verification.
+
+Under `Referrer-Policy: same-origin`, Chrome sends the real consent origin on the native form POST. Cross-origin Approve/Deny redirects keep `no-referrer` so authorization parameters do not leak through `Referer`.
+
+### Code change
+
+- `apps/mcp-worker/src/oauth.ts`: consent HTML `Referrer-Policy` is `same-origin`; deny and approve redirects to the client remain `no-referrer`.
+- Strict Origin validation is unchanged. Null and unrelated origins still fail closed.
+- Bearer, OAuth, and Hybrid authentication paths are unchanged. Gateway delegation, principal policy, quotas, and Service Binding behavior are unchanged.
+
+### Verification
+
+Host for this hotfix pass: Node v22.24.0, pnpm 12.26.0, Google Chrome headless. Date: 2026-12-11. No production deploy. No paid upstream calls.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @workspace/mcp-worker typecheck` | Passed |
+| `pnpm --filter @workspace/mcp-worker lint` | 0 warnings |
+| `pnpm --filter @workspace/mcp-worker test` | 5 files, 16 tests passed |
+| `pnpm --filter @workspace/mcp-worker test:oauth-browser` | Passed (Approve/Deny same-origin Origin; null and cross-origin rejected) |
+| `pnpm --filter @workspace/mcp-worker test:e2e` | Passed, including Chrome consent against the local hybrid Worker and signed OAuth search |
+
+CI installs Chrome via `browser-actions/setup-chrome` and sets `CHROME_PATH` before the browser and e2e steps.
+
+- Unit coverage asserts consent page policy, deny/approve redirect policy, and `ORIGIN_NOT_ALLOWED` for `Origin: null` and cross-origin consent POSTs.
+- Browser coverage drives real Chrome Approve and Deny submissions and confirms a same-origin `Origin` while programmatic null/cross-origin POSTs remain rejected.
+
+### Operator deploy
+
+Deploy only the MCP Worker. No secret or binding changes. Do not automate production deploy from this tree.
+
+```sh
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
+```
+
+Then repeat ChatGPT OAuth consent with an existing Gateway principal token.
 
 ## Suggested pull request
 

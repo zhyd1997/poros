@@ -172,7 +172,18 @@ jobs:
             }
           '
 
+      - name: Install Chrome for OAuth consent browser regression
+        uses: browser-actions/setup-chrome@v2
+        id: setup-chrome
+        with:
+          chrome-version: stable
+          install-dependencies: true
+
       - name: Run offline end-to-end MCP (stdio + HTTP Worker) to local Gateway Worker parity check
-        run: pnpm --filter @workspace/mcp-worker test:e2e
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          pnpm --filter @workspace/mcp-worker test:oauth-browser
+          pnpm --filter @workspace/mcp-worker test:e2e
 
 
