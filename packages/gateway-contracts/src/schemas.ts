@@ -1,3 +1,4 @@
+import { executionProfileSchema } from "@workspace/core";
 import {
   HOSTED_EXECUTION_BOUNDS,
   filterSchema,
@@ -145,6 +146,7 @@ export type GatewayProviderCapability = z.infer<
 export const capabilitiesResponseSchema = z.strictObject({
   apiVersion: z.literal(GATEWAY_API_VERSION),
   principalId: z.string().trim().min(1).max(128),
+  allowedProfiles: executionProfileSchema.array().max(3).optional(),
   providers: z.array(gatewayProviderCapabilitySchema),
   limits: z.strictObject({
     maxRequestBodyBytes: z.int().positive(),

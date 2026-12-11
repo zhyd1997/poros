@@ -1,3 +1,4 @@
+import { executionProfileSchema, type ExecutionProfile } from "@workspace/core";
 import {
   GATEWAY_LIMITS,
   gatewayOperationSchema,
@@ -24,6 +25,7 @@ export const principalPolicySchema = z.strictObject({
   tokenSha256: sha256HexSchema,
   expiresAt: isoTimestampSchema.nullable().optional(),
   revokedAt: isoTimestampSchema.nullable().optional(),
+  allowedProfiles: executionProfileSchema.array().max(3).optional(),
   allowedProviders: z.array(gatewayProviderIdSchema).max(64),
   allowedOperations: z.array(gatewayOperationSchema).min(1).max(8),
   rateLimitTier: z.enum(["standard", "restricted"]).default("standard"),
@@ -55,6 +57,7 @@ export type PrincipalsConfig = z.infer<typeof principalsConfigSchema>;
 
 export interface AuthenticatedPrincipal {
   readonly id: string;
+  readonly allowedProfiles?: readonly ExecutionProfile[];
   readonly allowedProviders: readonly string[];
   readonly allowedOperations: readonly GatewayOperation[];
   readonly rateLimitTier: "standard" | "restricted";
@@ -181,6 +184,14 @@ export async function verifyBearerToken(
   if (!matched || matchCount !== 1) {
     return { ok: false, reason: "invalid-token" };
   }
+  return authorizePrincipal(matched, now);
+}
+
+export function authorizePrincipal(
+  matched: PrincipalPolicy | undefined,
+  now: Date,
+): AuthVerificationResult {
+  if (!matched) return { ok: false, reason: "invalid-token" };
   if (!matched.enabled) {
     return { ok: false, reason: "disabled" };
   }
@@ -196,6 +207,7 @@ export async function verifyBearerToken(
     ok: true,
     principal: {
       id: matched.id,
+      allowedProfiles: matched.allowedProfiles ?? ["quick", "standard"],
       allowedProviders: [...new Set(matched.allowedProviders)],
       allowedOperations: [...new Set(matched.allowedOperations)],
       rateLimitTier: matched.rateLimitTier,

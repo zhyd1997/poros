@@ -1,3 +1,4 @@
+import { modeAuthenticator, registerOAuth, challenge } from "./oauth.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import {
   POROS_VERSION,
@@ -9,7 +10,6 @@ import {
 import { Hono, type Context } from "hono";
 import { createPorosMcpServer } from "poros-mcp";
 import {
-  createGatewayBearerAuthenticator,
   type McpAuthResult,
   type McpAuthTransportContext,
   type McpRequestAuthenticator,
@@ -143,13 +143,14 @@ async function runBoundedAuth(
 }
 
 export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
-  const authenticator =
-    options.authenticator ?? createGatewayBearerAuthenticator();
+  const authenticator = options.authenticator ?? modeAuthenticator();
   const makeMcpHandler = options.createMcpHandlerFn ?? createMcpHandler;
   const responseMode = options.responseMode ?? "auto";
   const app = new Hono<McpWorkerAppEnv>();
 
   app.use("*", createRequestHygieneMiddleware(options));
+
+  registerOAuth(app, options);
 
   app.get("/health", (c) => {
     const identity = resolveMcpIdentity(c.env);
@@ -338,6 +339,34 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         return lifecycleAbortResponse(c, lifecycle, "request_body", options);
       }
 
+      if (caller.scopes && !caller.scopes.includes("poros:search")) {
+        let payload;
+        try {
+          payload = JSON.parse(new TextDecoder().decode(bodyResult.bytes));
+        } catch {
+          /* SDK handles malformed JSON. */
+        }
+        const messages = Array.isArray(payload) ? payload : [payload];
+        if (
+          messages.some(
+            (m) =>
+              m?.method === "tools/call" && m?.params?.name === "poros_search",
+          )
+        )
+          return jsonMcpError(c, {
+            status: 403,
+            code: "AUTHORIZATION_FAILED",
+            message: "Search permission required.",
+            event: "mcp.oauth.scope",
+            wwwAuthenticate: challenge(
+              c.env,
+              "poros:read poros:search",
+              "insufficient_scope",
+            ),
+            deps: options,
+          });
+      }
+
       // 5. Resolve the exact same Gateway transport for AgentRuntime execution.
       let gatewayTransport: ResolvedGatewayTransport;
       try {
@@ -416,13 +445,13 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         },
         allowInsecureLocalhost: gatewayTransport.allowInsecureLocalhost,
         gatewayDeps: {
-          fetch: gatewayTransport.fetch,
+          fetch: caller.delegatedFetch ?? gatewayTransport.fetch,
           correlationId: c.get("requestId"),
           ...(options.now ? { now: () => options.now!().getTime() } : {}),
         },
         authMetadata: {
           required: true,
-          scheme: "bearer-token",
+          scheme: caller.scopes ? "oauth" : "bearer-token",
           credentialSource: "http-authorization-header",
         },
         version: POROS_VERSION,
@@ -432,6 +461,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
       const mcpHandler = makeMcpHandler(
         () =>
           createPorosMcpServer({
+            oauthEnabled: !!caller.scopes,
             runtime,
             getCallContext: () => ({
               gatewayToken: caller.token,
@@ -494,7 +524,10 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         // 7. Incrementally consume & verify bounded response stream (byte ceiling + cross-chunk secret guard).
         consumed = await consumeBoundedMcpResponse(mcpResponse, {
           maxBytes: config.maxResponseBodyBytes,
-          secrets: [caller.token],
+          secrets: [
+            caller.token,
+            c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? "",
+          ],
           signal: lifecycle.signal,
         });
       } finally {

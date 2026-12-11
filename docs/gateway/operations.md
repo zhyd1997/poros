@@ -1,5 +1,8 @@
 # Poros Gateway Operations & Deployment Guide
 
+In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
+
+
 This guide covers local development, Cloudflare resource provisioning, Secrets Store configuration, token management, deployment, rotation, and rollback for `apps/gateway`.
 
 > Never commit real Secrets Store IDs, `.dev.vars`, plaintext Gateway tokens, or upstream provider API keys to version control.

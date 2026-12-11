@@ -1,5 +1,8 @@
 # Remote Streamable HTTP MCP Clients (`apps/mcp-worker`)
 
+In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
+
+
 **Verification Status**:
 - **Verified (offline)**: `@modelcontextprotocol/client` (`2025`-era and `2026-07-28` protocol negotiation), JSON and SSE framing, HTTP and Cloudflare Service Binding transports, sanitized structured diagnostics, and local multi-Worker Wrangler E2E + smoke verification (`pnpm --filter @workspace/mcp-worker test` and `test:e2e`).
 - **Verified (production initialization, v0.3.1)**: `GET /health` (HTTP 200) on both Gateway and MCP Worker, `GET /v1/capabilities` with valid Bearer token (HTTP 200), and `POST /mcp` `initialize` (HTTP 200 valid SSE JSON-RPC response) after enabling `global_fetch_strictly_public`.

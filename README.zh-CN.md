@@ -11,7 +11,7 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997/poros?variant=verified)](https://m8ven.ai/mcp/zhyd1997/poros?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.4-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -285,10 +285,10 @@ Poros 支持两种传输：
 | OpenAI Codex | 协议兼容 | 协议兼容 | Skill 目录 | **协议兼容** |
 | Grok Bot / Grok Build | 有条件（CLI） | 有条件（生产 `initialize` 已验证） | `.grok/skills/poros/` | **有条件** |
 | Google Antigravity | 协议兼容 | 有条件（若支持 Bearer） | Skills 目录 | **协议兼容** |
-| ChatGPT / ChatGPT Work（UI 连接器） | 不支持 | **不支持**（需要 OAuth 2.1） | 有条件插件 | **不支持**（OAuth 计划中） |
+| ChatGPT / ChatGPT Work | 不适用 | OAuth 与动态客户端注册 | 自定义 MCP 连接 | 协议兼容，待实际账户验证 |
 | OpenAI Responses API（MCP 工具） | 不适用 | 有条件（Bearer） | 不适用 | **有条件** |
 
-**当前认证方式：** 远程 MCP 使用作用域 **Bearer** Gateway Token。尚未实现 OAuth 2.1、OIDC 或 Dynamic Client Registration，因此 ChatGPT UI 的自定义远程 MCP 连接器暂不可用，直至 `McpRequestAuthenticator` 接入 OAuth。详见 [`docs/agents/chatgpt.md`](docs/agents/chatgpt.md)。
+远程 MCP 默认使用 Bearer。部署方可启用 OAuth 或混合认证，并按 Gateway 主体限制 quick、standard 和 deep 搜索配置。ChatGPT 与 ChatGPT Work 的实际账户验证仍待完成。[配置与回滚](docs/oauth.md)
 
 ---
 
@@ -369,17 +369,18 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 
 ## 路线图
 
-**当前状态（`v0.3.4`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、Agent Skill、响应投影/字节预算、时间核验、部署身份/合同兼容性、关联诊断与离线基准测试。自动化生产部署 CI 仍由运营方控制，尚未默认启用。
+**当前状态（`v0.4.0`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、Agent Skill、响应投影/字节预算、时间核验、部署身份/合同兼容性、关联诊断与离线基准测试。自动化生产部署 CI 仍由运营方控制，尚未默认启用。
 
 **已完成里程碑**（见 [`docs/roadmap.md`](docs/roadmap.md)）：
 
 - Phase 1.x — Core 引擎、Providers、CLI
 - Phase 2.x — Trusted Provider Gateway 与安全加固
 - Phase 3.x — Agent Runtime、MCP 传输、生产可靠性、面向 Agent 的响应、工程加固（`v0.3.4`）
+- Phase 4.0 — OAuth 与既有主体授权、Gateway 请求签名委托、受限搜索配置和合成数据质量基准。[发布报告](docs/release-0.4.0.md)
 
 **计划 / 延后**（无发布日期或承诺）：
 
-- 面向 ChatGPT 类远程 MCP 连接器的 OAuth 2.1 / DCR
+- ChatGPT 和 ChatGPT Work 的生产验证
 - 更多搜索 Provider（在 API 与再分发条款允许时）
 - 更深的时间核验与更广泛的 live Provider 验证
 - 扩大已验证的 Agent 宿主集成

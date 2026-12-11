@@ -1,5 +1,8 @@
 # Poros Trusted Provider Gateway Architecture (`v0.2`–`v0.3`)
 
+In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
+
+
 The Poros Trusted Provider Gateway (`apps/gateway`) isolates upstream job-search API credentials inside a Cloudflare Workers execution boundary so humans and external AI agents (via `apps/cli`, `apps/mcp`, or `apps/mcp-worker`) can run Poros without possessing upstream provider API keys.
 
 ## Design Principles

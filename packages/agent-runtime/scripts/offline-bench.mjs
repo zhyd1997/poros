@@ -6,16 +6,18 @@
  * Reports wall-clock percentiles and request/result counts. Does not invent
  * Cloudflare CPU/memory metrics that this Node harness cannot observe.
  */
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { ProviderRegistry, SearchEngine } from "@workspace/core";
+import {
+  ProviderRegistry,
+  SearchEngine,
+  executionProfiles,
+} from "@workspace/core";
 import { projectSearchResult } from "@workspace/agent-runtime";
 
 const SAMPLE_SIZE = Number(process.env.POROS_BENCH_SAMPLES ?? 30);
-const COMMIT =
-  process.env.POROS_GIT_SHA ??
-  process.env.GITHUB_SHA ??
-  "unknown";
+const COMMIT = process.env.POROS_GIT_SHA ?? process.env.GITHUB_SHA ?? "unknown";
 
 const usage = {
   requests: 1,
@@ -48,9 +50,7 @@ function job(provider, id, fields = {}) {
       {
         provider,
         postingId: String(id),
-        url:
-          fields.url ??
-          `https://boards.greenhouse.io/acme/jobs/${id}`,
+        url: fields.url ?? `https://boards.greenhouse.io/acme/jobs/${id}`,
         retrievedAt: "2026-12-07T00:00:00.000Z",
         evidence: [],
       },
@@ -279,10 +279,7 @@ async function runScenario(name, scenario) {
     samples.push(performance.now() - started);
   }
 
-  const payloadBytes = Buffer.byteLength(
-    JSON.stringify(lastResult),
-    "utf8",
-  );
+  const payloadBytes = Buffer.byteLength(JSON.stringify(lastResult), "utf8");
   return {
     scenario: name,
     latency: summarize(samples),
@@ -298,6 +295,136 @@ async function runScenario(name, scenario) {
   };
 }
 
+async function evaluateProfiles() {
+  const bytes = readFileSync(new URL("./quality-corpus.json", import.meta.url));
+  const corpus = JSON.parse(bytes);
+  const dcg = (grades) =>
+    grades.reduce(
+      (sum, grade, i) => sum + (2 ** grade - 1) / Math.log2(i + 2),
+      0,
+    );
+  const evaluations = [];
+  for (const [profile, preset] of Object.entries(executionProfiles)) {
+    const providers = Object.keys(corpus.feeds).slice(0, preset.providers);
+    const registry = new ProviderRegistry();
+    for (const id of providers) {
+      registry.register({
+        id,
+        capabilities: { pagination: false, filters: [] },
+        searchPage: async () => ({
+          opportunities: corpus.feeds[id].map(
+            ([key, title, date, availability]) => ({
+              ...job(id, key, { title }),
+              publishedAt: date + "T00:00:00Z",
+              listingAvailability: availability,
+            }),
+          ),
+          nextCursor: null,
+          errors: [],
+          usage,
+        }),
+      });
+    }
+    const engine = new SearchEngine(registry, {
+      now: () => Date.parse(corpus.asOf),
+      monotonic: () => 0,
+      random: () => 0,
+      schedule: (cb, ms) => {
+        const timer = setTimeout(cb, ms);
+        return () => clearTimeout(timer);
+      },
+    });
+    const samples = [];
+    let result, payloadBytes;
+    for (let i = 0; i < SAMPLE_SIZE; i++) {
+      const start = performance.now();
+      result = await engine.search(
+        { query: corpus.query },
+        {
+          providers,
+          policy: {
+            maxResults: preset.maxResults,
+            retries: preset.retries,
+            totalRequestBudget: preset.totalRequestBudget,
+          },
+        },
+      );
+      payloadBytes = Buffer.byteLength(
+        JSON.stringify(projectSearchResult(result, preset.projection)),
+      );
+      samples.push(performance.now() - start);
+    }
+    const ranked = result.opportunities.map(({ job }) => ({
+      job,
+      key: new URL(job.applicationUrl).pathname.split("/").at(-1),
+    }));
+    const grades = ranked.map(({ key }) => corpus.judgments[key].grade);
+    const allGrades = Object.values(corpus.judgments).map((j) => j.grade);
+    const relevant = grades.filter((g) => g > 0).length;
+    const pairs = (n) => (n * (n - 1)) / 2;
+    let predictedPairs = 0,
+      truePairs = 0;
+    for (const { job } of ranked) {
+      predictedPairs += pairs(job.sources.length);
+      for (const [i, a] of job.sources.entries())
+        for (const b of job.sources.slice(i + 1))
+          if (a.postingId === b.postingId) truePairs++;
+    }
+    const rows = providers.flatMap((p) => corpus.feeds[p]);
+    const referencePairs = Object.keys(corpus.judgments).reduce(
+      (n, k) => n + pairs(rows.filter((r) => r[0] === k).length),
+      0,
+    );
+    const ratio = (n, d) => (d ? n / d : null);
+    evaluations.push({
+      profile,
+      providers,
+      preset,
+      precision: ratio(relevant, grades.length),
+      recall: ratio(relevant, allGrades.filter((g) => g > 0).length),
+      ndcg: ratio(
+        dcg(grades),
+        dcg(allGrades.sort((a, b) => b - a).slice(0, preset.maxResults)),
+      ),
+      freshnessAccuracy: ratio(
+        ranked.filter(
+          ({ job, key }) =>
+            job.publishedAt &&
+            Date.parse(job.publishedAt) >= Date.parse(corpus.freshSince) ===
+              corpus.judgments[key].fresh,
+        ).length,
+        ranked.length,
+      ),
+      availabilityAccuracy: ratio(
+        ranked.filter(
+          ({ job, key }) =>
+            job.listingAvailability === corpus.judgments[key].availability,
+        ).length,
+        ranked.length,
+      ),
+      unknownAvailability: ranked.filter(
+        ({ job }) => job.listingAvailability === "unknown",
+      ).length,
+      duplicatePrecision: ratio(truePairs, predictedPairs),
+      duplicateRecall: ratio(truePairs, referencePairs),
+      providerCoverage:
+        new Set(ranked.flatMap(({ job }) => job.sources.map((s) => s.provider)))
+          .size / Object.keys(corpus.feeds).length,
+      payloadBytes,
+      estimatedTokens: Math.ceil(payloadBytes / 4),
+      requests: result.metadata.usage.requests,
+      fixtureCostUnits: result.metadata.usage.requests,
+      latency: summarize(samples),
+    });
+  }
+  return {
+    datasetVersion: corpus.version,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    synthetic: true,
+    evaluations,
+  };
+}
+
 async function main() {
   const results = [];
   for (const [name, scenario] of Object.entries(scenarios)) {
@@ -307,7 +434,11 @@ async function main() {
   const report = {
     kind: "poros-offline-bench",
     measured: true,
-    estimates: false,
+    estimates: [
+      "quality.evaluations.estimatedTokens",
+      "quality.evaluations.fixtureCostUnits",
+    ],
+    quality: await evaluateProfiles(),
     environment: {
       runtime: "node",
       nodeVersion: process.version,

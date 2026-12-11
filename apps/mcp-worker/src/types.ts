@@ -18,6 +18,16 @@ export interface GatewayServiceBinding {
 }
 
 export interface McpWorkerBindings {
+  MCP_AUTH_MODE?: string;
+  MCP_OAUTH_ISSUER?: string;
+  MCP_OAUTH_ACCESS_TTL?: string;
+  MCP_OAUTH_REFRESH_TTL?: string;
+  MCP_LEGACY_TOKEN_DIGESTS?: string;
+  OAUTH_KV?: KVNamespace;
+  OAUTH_STATE?: DurableObjectNamespace<import("./oauth-state.js").OAuthState>;
+  MCP_DELEGATION_PRIVATE_JWK?: string;
+  MCP_DELEGATION_KID?: string;
+  MCP_DELEGATION_AUDIENCE?: string;
   MCP_ENV?: string;
   MCP_GATEWAY_TRANSPORT?: string;
   MCP_GATEWAY_URL?: string;
@@ -42,6 +52,8 @@ export interface McpWorkerBindings {
 }
 
 export interface AuthenticatedMcpCaller {
+  readonly delegatedFetch?: typeof fetch;
+  readonly scopes?: readonly string[];
   readonly principalId: string;
   readonly token: string;
   readonly capabilities: CapabilitiesResponse;

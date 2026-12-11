@@ -1,5 +1,8 @@
 # Search architecture
 
+In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](oauth.md)
+
+
 `@workspace/core` owns request/result schemas, provider scheduling, cross-provider deduplication, filtering, explainable ranking, and usage accounting. The host registers search adapters from `@workspace/providers` (or custom implementations of `SearchProvider`) and optional query expanders from `@workspace/llm`. The engine runs standalone without a database, web server, or mandatory LLM.
 
 ## Package boundaries

@@ -1,6 +1,8 @@
+import { executionProfiles } from "@workspace/core";
 import { readFileSync } from "node:fs";
 import {
   AgentRuntimeError,
+  projectSearchResult,
   collectExecutionDiagnostics,
   collectRuntimeSecrets,
   executeAssembledSearch,
@@ -28,9 +30,9 @@ const cliVersion = (() => {
     const pkg = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     ) as { version?: string };
-    return pkg.version ?? "0.3.4";
+    return pkg.version ?? "0.4.0";
   } catch {
-    return "0.3.4";
+    return "0.4.0";
   }
 })();
 
@@ -190,7 +192,27 @@ async function main(argv: string[]) {
       );
       return 0;
     }
-    const providers = selection(values.providers, catalog);
+    let providers = selection(values.providers, catalog);
+    const preset = config.profile && executionProfiles[config.profile];
+    if (config.profile && preset) {
+      if (gatewayClient) {
+        const caps = await gatewayClient.capabilities(interrupt.signal);
+        if (!caps.allowedProfiles?.includes(config.profile))
+          throw new InputError("Profile unavailable for Gateway principal.");
+        const available = caps.providers
+          .filter((p) => p.available && p.operations.includes("search"))
+          .map((p) => p.id);
+        if (values.providers && providers.some((id) => !available.includes(id)))
+          throw new InputError("Unauthorized profile provider.");
+        providers = providers.filter((id) => available.includes(id));
+      }
+      if (
+        !providers.length ||
+        (values.providers && providers.length > preset.providers)
+      )
+        throw new InputError("Invalid profile provider selection.");
+      providers = providers.slice(0, preset.providers);
+    }
     if (executionConfig.mode === "direct") {
       for (const id of providers) {
         const entry = catalog.find((p) => p.id === id);
@@ -238,7 +260,14 @@ async function main(argv: string[]) {
         throw new InputError(`${flag} requires a positive integer.`);
       return Number(raw);
     };
-    const policy = { ...config.execution };
+    const policy = {
+      ...(preset && {
+        totalRequestBudget: preset.totalRequestBudget,
+        maxResults: preset.maxResults,
+        retries: preset.retries,
+      }),
+      ...config.execution,
+    };
     if (values.limit !== undefined)
       policy.maxResults = parsePositiveInt(values.limit, "--limit");
     if (values["max-candidates"] !== undefined)
@@ -251,6 +280,13 @@ async function main(argv: string[]) {
         values["page-size"],
         "--page-size",
       );
+    if (
+      preset &&
+      ((policy.totalRequestBudget ?? 0) > preset.totalRequestBudget ||
+        (policy.maxResults ?? 0) > preset.maxResults ||
+        (policy.retries ?? 0) > preset.retries)
+    )
+      throw new InputError("Execution overrides exceed profile bounds.");
     const llm = config.llm && {
       provider: config.llm.provider,
       model: config.llm.model,
@@ -273,7 +309,10 @@ async function main(argv: string[]) {
     if (diagnostics.responseLimitNotice) {
       console.error(diagnostics.responseLimitNotice);
     }
-    emit(result, json ? "" : searchText(result));
+    emit(
+      preset && json ? projectSearchResult(result, preset.projection) : result,
+      json ? "" : searchText(result),
+    );
     return interrupt.signal.aborted
       ? 130
       : result.metadata.status === "complete"

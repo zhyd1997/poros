@@ -1,6 +1,6 @@
 {
   "name": "@workspace/mcp-worker",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,9 +11,11 @@
     "lint": "oxlint src test scripts --max-warnings 0",
     "test": "vitest run",
     "test:e2e": "node scripts/e2e-mcp-worker.mjs",
+    "smoke:oauth": "node scripts/smoke-oauth.mjs",
     "smoke:production": "node scripts/smoke-production.mjs"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.2",
     "@modelcontextprotocol/server": "^2.4.0",
     "@workspace/agent-runtime": "workspace:*",
     "@workspace/gateway-client": "workspace:*",

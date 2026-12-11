@@ -81,3 +81,4 @@ export {
   getSearchableContent,
   matchesKeyword,
 } from "./keywords.js";
+export * from "./profiles.js";

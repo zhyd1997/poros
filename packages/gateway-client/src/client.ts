@@ -383,6 +383,8 @@ export class GatewayClient {
     const headers: Record<string, string> = {
       Accept: "application/json",
     };
+    if (path === "/v1/capabilities")
+      headers["Poros-Capability-Features"] = "profiles";
     if (init.authenticated) {
       headers.Authorization = "Bearer " + this.config.token;
     }

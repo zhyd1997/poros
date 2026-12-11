@@ -1,3 +1,4 @@
+import { issuer, ttl } from "./oauth-provider.js";
 import { GATEWAY_LIMITS } from "@workspace/gateway-contracts";
 import { SERVICE_BINDING_INTERNAL_ORIGIN } from "./transport.js";
 import type {
@@ -92,6 +93,42 @@ export function loadMcpWorkerConfig(env: McpWorkerBindings): McpWorkerConfig {
     rawEnv === "local" ? "local" : "production";
 
   const gatewayTransport = parseGatewayTransport(env.MCP_GATEWAY_TRANSPORT);
+
+  const authMode = env.MCP_AUTH_MODE ?? "bearer";
+  if (!["bearer", "oauth", "hybrid"].includes(authMode))
+    throw new Error("Invalid MCP_AUTH_MODE");
+  if (authMode !== "bearer") {
+    issuer(env);
+    ttl(env.MCP_OAUTH_ACCESS_TTL, 900, 3600);
+    ttl(env.MCP_OAUTH_REFRESH_TTL, 2592000, 2592000);
+    if (
+      !env.OAUTH_KV ||
+      !env.OAUTH_STATE ||
+      (gatewayTransport === "service-binding" && !env.GATEWAY) ||
+      !env.MCP_DELEGATION_PRIVATE_JWK ||
+      !env.MCP_DELEGATION_KID ||
+      !env.MCP_DELEGATION_AUDIENCE
+    )
+      throw new Error("Missing OAuth bindings");
+    const key = JSON.parse(env.MCP_DELEGATION_PRIVATE_JWK);
+    if (
+      key.kty !== "EC" ||
+      key.crv !== "P-256" ||
+      ![key.x, key.y, key.d].every(
+        (v) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v),
+      ) ||
+      !/^[A-Za-z0-9_-]{1,48}$/.test(env.MCP_DELEGATION_KID) ||
+      env.MCP_DELEGATION_AUDIENCE.length > 256
+    )
+      throw new Error("Invalid delegation settings");
+    if (
+      authMode === "hybrid" &&
+      !/^[0-9a-f]{64}(,[0-9a-f]{64}){0,499}$/.test(
+        env.MCP_LEGACY_TOKEN_DIGESTS ?? "",
+      )
+    )
+      throw new Error("Invalid hybrid credential digests");
+  }
 
   const allowInsecureLocalhost =
     gatewayTransport === "http" &&

@@ -1,5 +1,6 @@
 import {
   GATEWAY_LIMITS,
+  delegationBodyHash,
   containsAnySecret,
   expandExecuteResponseSchema,
   gatewayExecuteRequestSchema,
@@ -352,6 +353,24 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       });
     }
 
+    const now = deps.now ?? (() => new Date());
+    const delegation = c.get("delegation");
+    if (
+      delegation &&
+      (delegation.exp <= now().getTime() ||
+        delegation.body !==
+          (await delegationBodyHash(JSON.stringify(bodyRead.value))))
+    ) {
+      return jsonGatewayError(c, {
+        code: "AUTHENTICATION_FAILED",
+        message: "Invalid delegation.",
+        source: "gateway",
+        event: "gateway.auth.delegation_mismatch",
+        usage: { upstreamDispatched: false, requests: 0 },
+        logSink: deps.logSink,
+        now: deps.now,
+      });
+    }
     const parsedBody = gatewayExecuteRequestSchema.safeParse(bodyRead.value);
     if (!parsedBody.success) {
       return jsonGatewayError(c, {
@@ -452,7 +471,6 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
     }
 
     const fetchImpl = deps.fetch ?? fetch;
-    const now = deps.now ?? (() => new Date());
 
     // Step 9: Strictly validate provider options, cursor, execution unit, or LLM model allowlist
     // BEFORE resolving secrets or reserving authoritative quota.
@@ -550,6 +568,17 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
 
     let reservation;
     try {
+      if (delegation && delegation.exp <= now().getTime()) {
+        return jsonGatewayError(c, {
+          code: "AUTHENTICATION_FAILED",
+          message: "Delegation expired.",
+          source: "gateway",
+          event: "gateway.auth.expired",
+          usage: { upstreamDispatched: false, requests: 0 },
+          logSink: deps.logSink,
+          now: deps.now,
+        });
+      }
       reservation = await quotaService.reserve({
         reservationId: requestId,
         principalId: principal.id,
@@ -646,7 +675,17 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
       () => timeoutController.abort(),
       effectiveTimeoutMs,
     );
+    const delegationRemainingMs = delegation
+      ? delegation.exp - now().getTime()
+      : undefined;
     const executionSignal = AbortSignal.any([
+      ...(delegationRemainingMs !== undefined
+        ? [
+            delegationRemainingMs <= 0
+              ? AbortSignal.abort()
+              : AbortSignal.timeout(delegationRemainingMs),
+          ]
+        : []),
       c.req.raw.signal,
       timeoutController.signal,
     ]);

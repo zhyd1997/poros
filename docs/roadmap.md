@@ -82,9 +82,11 @@
 - **Manual ops docs**: Strengthened Gateway-then-MCP deploy ordering, identity verification, partial-failure recovery, and non-atomic rollback limitations. Automated GitHub Actions production deploy remains deferred/operator-controlled.
 - **Pending operator-controlled verification**: Live production redeploy of both Workers, Environment-gated deploy automation, and paid upstream smoke remain outside this release's automated claims.
 
-## Phase 4+ — Ecosystem & Product Surfaces (Planned)
+## Phase 4.0 — OAuth and Agent interoperability
 
-- OAuth 2.1 / OIDC workload identity behind `McpRequestAuthenticator` (enabling native ChatGPT / ChatGPT Work custom remote MCP connectors without static Bearer headers).
-- Named execution profiles (e.g., Quick / Standard / Deep) plugged into `AgentHostBounds` / `ExecutionPolicyBounds` and per-principal policy tiers.
+Operator-enabled OAuth, DCR, existing-principal consent, signed Gateway delegation, bounded execution profiles and a synthetic quality corpus. The release separates local protocol evidence from live Agent verification. [Architecture and operations](oauth.md)
+
+## Later work
+
 - Sharded quota coordinators for high volume, optional database-backed search history, saved profiles, and web search UI.
 

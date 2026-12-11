@@ -27,11 +27,15 @@ export interface GatewayVariables {
   startedAtMs: number;
   runtimeConfig: GatewayRuntimeConfig;
   principal?: AuthenticatedPrincipal;
+  delegation?: { body: string; exp: number };
   rawToken?: string;
 }
 
 export interface GatewayAppEnv {
   Bindings: CloudflareBindings & {
+    GATEWAY_DELEGATION_KEYS?: string;
+    GATEWAY_DELEGATION_ISSUER?: string;
+    GATEWAY_DELEGATION_AUDIENCE?: string;
     GATEWAY_PRINCIPALS_JSON?: string;
     GATEWAY_LLM_POLICY_JSON?: string;
     GATEWAY_PROVIDER_TIMEOUTS_JSON?: string;

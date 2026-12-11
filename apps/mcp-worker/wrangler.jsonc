@@ -4,6 +4,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-06",
   "compatibility_flags": ["global_fetch_strictly_public"],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local-oauth" }],
+  "durable_objects": { "bindings": [{ "name": "OAUTH_STATE", "class_name": "OAuthState" }] },
+  "migrations": [{ "tag": "oauth-v1", "new_sqlite_classes": ["OAuthState"] }],
   "upload_source_maps": true,
   "version_metadata": {
     "binding": "CF_VERSION_METADATA"
@@ -47,6 +50,7 @@
   ],
   "vars": {
     "MCP_ENV": "local",
+    "MCP_OAUTH_ISSUER": "https://poros.example",
     "MCP_GATEWAY_TRANSPORT": "http",
     "MCP_GATEWAY_URL": "http://127.0.0.1:8787",
     "MCP_GATEWAY_ALLOW_INSECURE_LOCAL": "true",
@@ -54,12 +58,16 @@
     "MCP_MAX_REQUEST_BODY_BYTES": "65536",
     "MCP_MAX_RESPONSE_BODY_BYTES": "2097152",
     "MCP_REQUEST_DEADLINE_MS": "30000",
-    "POROS_VERSION": "0.3.4",
+    "POROS_VERSION": "0.4.0",
     "POROS_SERVICE": "poros-mcp"
   },
   "env": {
     "production": {
       "name": "poros-mcp-worker-production",
+      // Bearer-first. Wrangler warns that OAUTH_KV, OAUTH_STATE, and
+      // MCP_OAUTH_ISSUER are not inherited. Add them only when provisioning
+      // OAuth. See docs/oauth.md.
+      "migrations": [],
       "observability": {
         "enabled": true,
         "logs": {
@@ -112,7 +120,7 @@
         "MCP_MAX_REQUEST_BODY_BYTES": "65536",
         "MCP_MAX_RESPONSE_BODY_BYTES": "2097152",
         "MCP_REQUEST_DEADLINE_MS": "30000",
-        "POROS_VERSION": "0.3.4",
+        "POROS_VERSION": "0.4.0",
         "POROS_SERVICE": "poros-mcp"
       },
       "version_metadata": {
