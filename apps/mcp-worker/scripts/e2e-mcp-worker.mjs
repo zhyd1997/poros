@@ -17,6 +17,11 @@ import {
   parseMcpRpcResponse,
   runProductionSmokeTest,
 } from "./smoke-production.mjs";
+import {
+  browserSubmit,
+  rejectProgrammatic,
+  runProbeSuite,
+} from "./oauth-consent-browser.mjs";
 
 const gatewayDir = fileURLToPath(new URL("../../gateway", import.meta.url));
 const mcpWorkerDir = fileURLToPath(new URL("..", import.meta.url));
@@ -411,6 +416,8 @@ try {
   );
 
   // Dynamic registration, interactive consent and an SDK search through the Gateway Service Binding.
+  console.log("Checking browser OAuth consent Origin behavior");
+  await runProbeSuite();
   const origin = `http://127.0.0.1:${port}`;
   const redirect = "https://agent.example/callback";
   const registration = await fetch(origin + "/oauth/register", {
@@ -435,25 +442,31 @@ try {
     code_challenge_method: "S256",
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
   });
-  const page = await fetch(origin + "/authorize?" + query);
-  const handle = (await page.text()).match(
-    /name="handle"\s+value="([^"]+)"/,
-  )?.[1];
-  assert.ok(handle);
-  const approved = await fetch(origin + "/authorize", {
-    method: "POST",
-    redirect: "manual",
-    body: new URLSearchParams({
-      decision: "approve",
-      handle,
-      credential: tokenGamma,
-    }),
-    headers: { origin, cookie: page.headers.getSetCookie()[0].split(";")[0] },
-  });
-  assert.equal(approved.status, 303);
-  const code = new URL(approved.headers.get("location")).searchParams.get(
-    "code",
+  const authorizeUrl = origin + "/authorize?" + query;
+  const consentPage = await fetch(authorizeUrl);
+  assert.equal(consentPage.headers.get("referrer-policy"), "same-origin");
+  const denied = await browserSubmit(authorizeUrl, { decision: "deny" });
+  assert.match(denied.href, /error=access_denied/);
+  const nullOrigin = await rejectProgrammatic(
+    authorizeUrl,
+    { decision: "approve", credential: tokenGamma },
+    "null",
   );
+  assert.equal(nullOrigin.status, 403);
+  assert.equal((await nullOrigin.json()).error.code, "ORIGIN_NOT_ALLOWED");
+  const crossOrigin = await rejectProgrammatic(
+    authorizeUrl,
+    { decision: "approve", credential: tokenGamma },
+    "https://other.example",
+  );
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await crossOrigin.json()).error.code, "ORIGIN_NOT_ALLOWED");
+  const approved = await browserSubmit(authorizeUrl, {
+    decision: "approve",
+    credential: tokenGamma,
+  });
+  const code = new URL(approved.href).searchParams.get("code");
+  assert.ok(code, `browser approve missing code in ${approved.href}`);
   const exchange = await fetch(origin + "/oauth/token", {
     method: "POST",
     body: new URLSearchParams({

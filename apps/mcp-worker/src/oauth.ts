@@ -303,7 +303,10 @@ export function registerOAuth(
             const { handle, headers } = await api.beginConsent(auth);
             headers.set("content-type", "text/html; charset=utf-8");
             headers.set("cache-control", "no-store");
-            headers.set("referrer-policy", "no-referrer");
+            // same-origin keeps native form POSTs from sending Origin: null
+            // (no-referrer does). Cross-origin redirects below still use
+            // no-referrer so authorization parameters do not leak in Referer.
+            headers.set("referrer-policy", "same-origin");
             headers.set(
               "content-security-policy",
               `default-src 'none'; form-action 'self' ${new URL(auth.redirectUri).origin}; frame-ancestors 'none'; base-uri 'none'`,
@@ -374,11 +377,13 @@ export function registerOAuth(
             ))
           )
             return c.json({ error: "invalid_request" }, 400);
-          if ("redirectTo" in consent)
+          if ("redirectTo" in consent) {
+            consent.headers.set("referrer-policy", "no-referrer");
             return new Response(null, {
               status: 303,
               headers: consent.headers,
             });
+          }
           const credential = form.get("credential") ?? "";
           if (!/^[!-~]{8,512}$/.test(credential))
             return c.json({ error: "access_denied" }, 403);

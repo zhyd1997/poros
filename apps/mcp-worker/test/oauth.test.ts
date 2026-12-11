@@ -211,6 +211,7 @@ describe("OAuth connection", () => {
     expect(redirectError.status).toBe(400);
     expect(redirectError.headers.has("location")).toBe(false);
     const denyPage = await call("/authorize?" + query);
+    expect(denyPage.headers.get("referrer-policy")).toBe("same-origin");
     const denyHandle = (await denyPage.text()).match(
       /name="handle"\s+value="([^"]+)"/,
     )?.[1];
@@ -220,29 +221,46 @@ describe("OAuth connection", () => {
       { origin, cookie: denyPage.headers.get("set-cookie")!.split(";")[0]! },
     );
     expect(denied.status).toBe(303);
+    expect(denied.headers.get("referrer-policy")).toBe("no-referrer");
     expect(
       new URL(denied.headers.get("location")!).searchParams.get("error"),
     ).toBe("access_denied");
     const page = await call("/authorize?" + query);
+    expect(page.headers.get("referrer-policy")).toBe("same-origin");
     const handle = (await page.text()).match(
       /name="handle"\s+value="([^"]+)"/,
     )?.[1];
     expect(handle).toBeTruthy();
+    const cookie = page.headers.get("set-cookie")!.split(";")[0]!;
+    const nullOrigin = await post(
+      "/authorize",
+      { handle: handle!, decision: "approve", credential: proof },
+      { origin: "null", cookie },
+    );
+    expect(nullOrigin.status).toBe(403);
+    expect(
+      ((await nullOrigin.json()) as { error: { code: string } }).error.code,
+    ).toBe("ORIGIN_NOT_ALLOWED");
     const unrelatedOrigin = await post(
       "/authorize",
       { handle: handle!, decision: "approve", credential: proof },
       {
         origin: "https://other.example",
-        cookie: page.headers.get("set-cookie")!.split(";")[0]!,
+        cookie,
       },
     );
     expect(unrelatedOrigin.status).toBe(403);
+    expect(
+      ((await unrelatedOrigin.json()) as { error: { code: string } }).error
+        .code,
+    ).toBe("ORIGIN_NOT_ALLOWED");
     const approved = await post(
       "/authorize",
       { handle: handle!, decision: "approve", credential: proof },
-      { origin, cookie: page.headers.get("set-cookie")!.split(";")[0]! },
+      { origin, cookie },
     );
     expect(approved.status).toBe(303);
+    expect(approved.headers.get("referrer-policy")).toBe("no-referrer");
     const callback = new URL(approved.headers.get("location")!);
     expect(callback.searchParams.get("iss")).toBe(origin);
     expect(callback.searchParams.get("state")).toBe("client-state");
