@@ -14,11 +14,36 @@
  *   node scripts/security-scan.mjs [--json] [--skip-audit]
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * Open → fstat → read on one FD to avoid TOCTOU races that CodeQL flags
+ * when existsSync/statSync checks precede a separate path-based read.
+ * @returns {string | null}
+ */
+function readTextFileSafe(abs, { maxBytes = Infinity } = {}) {
+  let fd;
+  try {
+    fd = openSync(abs, "r");
+    const stats = fstatSync(fd);
+    if (!stats.isFile() || stats.size > maxBytes) return null;
+    return readFileSync(fd, "utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close errors on already-failed opens
+      }
+    }
+  }
+}
 
 const PRODUCTION_SRC_DIRS = [
   "packages/core/src",
@@ -186,10 +211,8 @@ function scanSecrets() {
   for (const rel of files) {
     if (SECRET_SCAN_SKIP_PATH.test(rel)) continue;
     const abs = join(ROOT, rel);
-    if (!existsSync(abs) || !statSync(abs).isFile()) continue;
-    if (statSync(abs).size > 1_000_000) continue;
-    const text = readFileSync(abs, "utf8");
-    if (text.includes("\0")) continue;
+    const text = readTextFileSafe(abs, { maxBytes: 1_000_000 });
+    if (text === null || text.includes("\0")) continue;
     scanned++;
 
     for (const rule of SECRET_RULES) {
@@ -266,8 +289,8 @@ function scanStaticSecurity() {
   const patternFindings = [];
   for (const rel of srcFiles) {
     const abs = join(ROOT, rel);
-    if (!existsSync(abs)) continue;
-    const text = readFileSync(abs, "utf8");
+    const text = readTextFileSafe(abs);
+    if (text === null) continue;
     for (const rule of STATIC_SECURITY_PATTERNS) {
       const match = rule.regex.exec(text);
       if (match) {

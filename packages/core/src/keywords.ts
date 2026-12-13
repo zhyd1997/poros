@@ -237,6 +237,17 @@ export function buildJobSearchableText(job: JobOpportunity): string {
   );
 }
 
+const EDGE_PUNCTUATION = new Set([".", ":", "!", "?"]);
+
+/** Strip leading/trailing `. : ! ?` without regex (avoids ReDoS on long `!` runs). */
+function stripEdgePunctuation(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && EDGE_PUNCTUATION.has(token[start]!)) start += 1;
+  while (end > start && EDGE_PUNCTUATION.has(token[end - 1]!)) end -= 1;
+  return token.slice(start, end);
+}
+
 export function tokenizeSearchQuery(query: string): string[] {
   const norm = normalize(query);
   if (!norm) return [];
@@ -244,7 +255,7 @@ export function tokenizeSearchQuery(query: string): string[] {
     ...new Set(
       norm
         .split(/[\s,;/|()]+/)
-        .map((t) => t.replace(/^[.:!?]+|[.:!?]+$/g, ""))
+        .map((t) => stripEdgePunctuation(t))
         .filter(Boolean),
     ),
   ];
