@@ -11,7 +11,7 @@ Local searches need no database, web server, or LLM key. Cloudflare Workers powe
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.4.2-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.0-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -382,7 +382,7 @@ Poros makes no claim of third-party security audits, compliance certifications, 
 | HTTP apps | Hono v5 (`apps/gateway`, `apps/mcp-worker`) |
 | Edge runtime | Cloudflare Workers, Durable Objects, Secrets Store, Service Bindings |
 | Agent protocol | Model Context Protocol (`@modelcontextprotocol/server` v2) |
-| Tests | Node.js test runner, Vitest (Workers) |
+| Tests & Quality | Node.js test runner, Vitest (Workers), `fast-check` (PBT), Oxlint / `oxc-parser`, Istanbul & V8 coverage |
 
 The checkout also includes a Next.js web workspace and Prisma/Supabase scaffolding inherited from the starter kit (`apps/web`, `packages/db`, `packages/ui`). Those packages are **not** the production job-search SaaS surface — the functional engine is Core + providers + CLI/MCP/Gateway.
 
@@ -390,7 +390,7 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 
 ## Roadmap
 
-**Current status (`v0.4.2`):** Core search engine, ten offline-verified providers, Trusted Provider Gateway, local and remote MCP, optional OAuth 2.1 on the remote MCP Worker (scope discovery advertises read and search for clients without reliable step-up), Agent Skill, response projections and byte budgets, execution profiles, temporal verification, and offline benchmarks. Automated production deploy CI remains operator-controlled. An operator reported a production ChatGPT OAuth connection and one real search on 2026-12-11. Live Gemini reconnect after the v0.4.2 deploy remains unverified.
+**Current status (`v0.5.0`):** Engineering Quality & Maintainability release on top of the v0.4.x search/Gateway/OAuth platform — modularized Core engine (`engine/`, `scheduler/`, `verification/`, `expansion/`) and processing pipeline (`processing/`), unified coverage gates (`pnpm test:coverage`), AST complexity & cycle checks (`pnpm analyze:quality`), deterministic `fast-check` property-based testing, automated security scanning (`pnpm security:scan`, CodeQL, Dependabot) and regression tests, and a 14-scenario zero-cost concurrent load harness (`pnpm test:load`). Automated production deploy CI remains operator-controlled. An operator reported a production ChatGPT OAuth connection and one real search on 2026-12-11. Live Gemini reconnect remains unverified.
 
 **Completed milestones** (see [`docs/roadmap.md`](docs/roadmap.md)):
 
@@ -398,6 +398,7 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 - Phase 2.x — Trusted Provider Gateway, security hardening
 - Phase 3.x — Agent runtime, MCP transports, production reliability, agent-friendly responses, engineering hardening (`v0.3.4`)
 - Phase 4.0 — OAuth with existing-principal consent, signed Gateway delegation, bounded search profiles, and synthetic quality benchmarks. [Release report](docs/release-0.4.0.md)
+- Phase 5.0 — Engineering Quality & Maintainability: Core engine/processing refactoring, coverage & complexity gates, property-based testing, security scanning, and concurrent load testing (`v0.5.0`). [Quality docs](docs/quality/overview.md) · [Release report](docs/release-0.5.0.md)
 
 **Planned / deferred** (no dates or commitments):
 
@@ -417,10 +418,14 @@ Contributions are welcome via [GitHub Issues](https://github.com/zhyd1997/poros/
 pnpm install --frozen-lockfile
 pnpm --filter poros-cli... build
 pnpm test
+pnpm test:coverage
+pnpm analyze:quality
+pnpm security:scan
+pnpm test:load
 pnpm lint
 pnpm typecheck
 ```
 
-Contributor conventions: [`AGENTS.md`](AGENTS.md). Architecture and provider docs: [`docs/`](docs/).
+Contributor conventions: [`AGENTS.md`](AGENTS.md). Quality engineering docs: [`docs/quality/overview.md`](docs/quality/overview.md). Architecture and provider docs: [`docs/`](docs/).
 
 **License:** [MIT](LICENSE) © Yadong (Adam) Zhang

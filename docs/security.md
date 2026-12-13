@@ -77,6 +77,22 @@ External clients terminate at the MCP Worker. The Gateway is the only component 
 
 OAuth state is an availability dependency: one Durable Object per environment serializes code exchange and revocation. KV replication can lag. The Durable Object allowlist is what authorizes a token. Losing that object or the signing key requires clients to authorize again.
 
+## Automated security scanning and regression gates (`v0.5.0+`)
+
+Poros enforces repeatable offline and CI security checks across the workspace:
+
+- **Unified security gate (`pnpm security:scan` / `scripts/security-scan.mjs`)**:
+  - **Dependency audit**: Runs `pnpm audit` separating production from development dependencies and distinguishing Poros production packages from the untouched Starter Kit workspace (`apps/web`). Critical/high advisories in Poros production dependencies fail CI without suppressing alerts.
+  - **Static security rules**: Runs Oxlint security rules (`.oxlintrc.quality.json`) across all Poros `src/` files.
+  - **Secret scanning**: Scans tracked and source files for accidental private keys, provider API tokens, Gateway `pgw_` tokens, and high-entropy credential strings.
+- **GitHub security automation**:
+  - `.github/workflows/codeql.yml` runs CodeQL (`javascript-typescript`, `security-extended`) on pushes, pull requests, and a weekly schedule.
+  - `.github/workflows/ci.yml` runs `actions/dependency-review-action@v4` on pull requests alongside `pnpm security:scan`.
+  - `.github/dependabot.yml` opens grouped weekly security and maintenance updates for npm and GitHub Actions.
+- **Security regression suites**: `apps/gateway/test/security-regression.test.ts` and `apps/mcp-worker/test/security-regression.test.ts` exercise expired/revoked tokens, invalid or tampered delegations, oversized payloads, redirect/Origin validation, scope enforcement, and credential isolation.
+
+Full details and remediation procedures live in [docs/quality/security-scanning.md](quality/security-scanning.md). Automated security gates reduce risk but are **not** a substitute for an independent third-party security audit.
+
 ## Reporting a vulnerability
 
 Do not open a public issue that includes tokens, signing keys, or a working bypass. Contact the maintainer listed in `package.json` out of band, or use GitHub private security advisories if that feature is enabled on the repository. Describe the affected version, the trust boundary, and the impact. Leave production credentials out of the report.

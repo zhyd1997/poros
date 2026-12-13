@@ -1,0 +1,60 @@
+name: Concurrent Load Test (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Load test profile (quick or full)"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - quick
+
+permissions:
+  contents: read
+
+jobs:
+  concurrent-load-test:
+    name: Offline Concurrent Load Test (Synthetic & Local Workers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install pnpm
+        uses: pnpm/setup@v3
+        with:
+          install: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22.21.1
+          cache: "pnpm"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Poros libraries and workers
+        run: |
+          pnpm --filter poros-cli... build
+          pnpm --filter poros-mcp... build
+          pnpm --filter @workspace/gateway build
+          pnpm --filter @workspace/mcp-worker build
+
+      - name: Run concurrent load tests (zero paid API calls)
+        env:
+          POROS_LOAD_PROFILE: ${{ inputs.profile || 'full' }}
+        run: pnpm test:load
+
+      - name: Upload load test report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: poros-load-test-report
+          path: coverage/load-report.json
+          retention-days: 14

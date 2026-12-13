@@ -91,7 +91,17 @@
 - **Operator-reported production check**: ChatGPT OAuth and one real search on 2026-12-11. ChatGPT Work and other hosted clients were not part of that check. [Client matrix](agents/README.md). [Release notes](../CHANGELOG.md).
 - **Still deferred**: CIMD, OIDC, automated production deploy, and new search providers.
 
+## Phase 5.0 — Completed (`v0.5.0` — Engineering Quality & Maintainability)
+
+- **Coverage & complexity quality gates (`pnpm test:coverage`, `pnpm analyze:quality`)**: Unified Node 22 V8 LCOV + Workers Istanbul coverage runner with baseline-calibrated workspace gates and stricter high-risk module gates; `oxc-parser` AST complexity, duplication, unused-export, and cycle analyzer enforcing `0` runtime circular dependencies and strict budgets (file ≤ 400 lines, function ≤ 80 lines, cyclomatic ≤ 15, cognitive ≤ 15) on refactored core modules.
+- **Core engine & processing decomposition (`@workspace/core`)**: Decomposed `engine.ts` (1,755 → 14 lines barrel) into `engine/`, `scheduler/`, `verification/`, and `expansion/` with a shared single-page execution kernel (`scheduler/page-attempt.ts`), and decomposed `processing.ts` (1,625 → 12 lines barrel) into 12 cohesive `processing/` modules with 10 pre-refactor characterization tests and 100% public API compatibility (all 52 exports preserved).
+- **Property-based testing (`fast-check`)**: Added 11 seed-reproducible property-based tests covering scheduler invariants, deduplication idempotence, ranking determinism/immutability, and temporal boundaries — uncovering and fixing 3 real edge-case bugs (`conflicting` location re-merge, `-00:00` negative-zero offset, and invalid calendar date fallback).
+- **Automated security gates & regression tests (`pnpm security:scan`)**: Added scoped dependency auditing, secret scanning, Oxlint security checks, Dependabot, CodeQL, PR dependency review, and 7 Gateway/MCP Worker security regression tests without claiming an independent third-party audit.
+- **Concurrent load testing (`pnpm test:load`)**: Added a 14-scenario zero-cost synthetic/mock concurrency harness (Core Smoke 1 → Stress 100, failure/timeout/cancellation/budget isolation, Gateway single/multi-principal quota isolation, and MCP Worker Hybrid + OAuth validation) plus a manual `workflow_dispatch` CI workflow. [Quality Docs](quality/overview.md) · [Release report](release-0.5.0.md).
+
 ## Later work
 
 - Sharded quota coordinators for high volume, optional database-backed search history, saved profiles, and web search UI.
+- Future complexity reductions for untouched large functions outside `engine.ts`/`processing.ts` (`runtime.ts:validateRequest`, `web-discovery.ts:classifyCandidate`, `geography.ts:reconcileGeoEligibility`).
+
 

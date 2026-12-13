@@ -40,14 +40,48 @@ jobs:
       - name: Lint search libraries and CLI
         run: pnpm --filter poros-cli... lint
 
-      - name: Run offline unit, contract, and CLI subprocess tests
-        run: pnpm --filter poros-cli... test
+      - name: Run offline unit, contract, PBT, and CLI subprocess tests with coverage gates
+        run: node scripts/coverage.mjs --group search-engine
 
       - name: Offline end-to-end CLI smoke check
         run: |
           pnpm poros --version
           pnpm poros providers list --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (d.schemaVersion !== 1 || !Array.isArray(d.providers) || d.providers.length < 10) process.exit(1);'
           pnpm poros search "Frontend" --providers mock --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (d.schemaVersion !== 1 || d.metadata.status !== "complete" || d.opportunities.length !== 2) process.exit(1);'
+
+  quality-and-security:
+    name: Static Quality Analysis & Security Gates
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install pnpm
+        uses: pnpm/setup@v3
+        with:
+          install: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22.21.1
+          cache: "pnpm"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Run static complexity, coupling, and circular dependency gates
+        run: pnpm analyze:quality
+
+      - name: Run dependency audit, secret scan, and static security gates
+        run: pnpm security:scan
+
+      - name: Dependency Review (Pull Requests)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
 
   gateway:
     name: Trusted Provider Gateway (Offline)
@@ -87,11 +121,8 @@ jobs:
           pnpm --filter @workspace/gateway-client... lint
           pnpm --filter @workspace/gateway lint
 
-      - name: Run offline Gateway contract, client, and Workers Vitest suites
-        run: |
-          pnpm --filter @workspace/gateway-contracts test
-          pnpm --filter @workspace/gateway-client test
-          pnpm --filter @workspace/gateway test
+      - name: Run offline Gateway contract, client, and Workers Vitest suites with coverage gates
+        run: node scripts/coverage.mjs --group gateway
 
       - name: Run offline CLI-to-local-Worker E2E parity check
         run: pnpm --filter @workspace/gateway test:e2e
@@ -137,11 +168,8 @@ jobs:
           pnpm --filter poros-mcp lint
           pnpm --filter @workspace/mcp-worker lint
 
-      - name: Run offline Agent Runtime, stdio MCP, and Workers MCP test suites
-        run: |
-          pnpm --filter @workspace/agent-runtime test
-          pnpm --filter poros-mcp test
-          pnpm --filter @workspace/mcp-worker test
+      - name: Run offline Agent Runtime, stdio MCP, and Workers MCP suites with coverage gates
+        run: node scripts/coverage.mjs --group mcp
 
       - name: Offline stdio MCP smoke check (fixture mode)
         run: |
@@ -155,7 +183,7 @@ jobs:
               env: { ...process.env, POROS_EXECUTION_MODE: "fixture" },
               stderr: "pipe",
             });
-            const client = new Client({ name: "ci-smoke", version: "0.3.0" });
+            const client = new Client({ name: "ci-smoke", version: "0.5.0" });
             try {
               await client.connect(transport);
               const { tools } = await client.listTools();

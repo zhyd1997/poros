@@ -139,7 +139,7 @@ export function parseTimeZoneOffsetMinutes(
   if (total < MIN_TZ_OFFSET_MINUTES || total > MAX_TZ_OFFSET_MINUTES) {
     return null;
   }
-  return total;
+  return total === 0 ? 0 : total;
 }
 
 function calendarDayBounds(
@@ -450,19 +450,24 @@ export function resolveJobPublicationWindow(
   }
   if (job.publishedAt && effectivePublishedState !== "unknown") {
     const datePart = job.publishedAt.slice(0, 10);
-    const hasDateOnlyEvidence = job.sources.some((s) =>
-      s.evidence.some(
-        (e) => e.field === "publishedAt" && e.excerpt.trim() === datePart,
-      ),
-    );
-    if (hasDateOnlyEvidence && job.publishedAt.endsWith("T00:00:00Z")) {
-      const dateWin = createDateOnlyPublicationWindow(datePart);
-      if (dateWin) return { window: dateWin, state: effectivePublishedState };
+    if (
+      isValidIsoCalendarDate(datePart) &&
+      Number.isFinite(Date.parse(job.publishedAt))
+    ) {
+      const hasDateOnlyEvidence = job.sources.some((s) =>
+        s.evidence.some(
+          (e) => e.field === "publishedAt" && e.excerpt.trim() === datePart,
+        ),
+      );
+      if (hasDateOnlyEvidence && job.publishedAt.endsWith("T00:00:00Z")) {
+        const dateWin = createDateOnlyPublicationWindow(datePart);
+        if (dateWin) return { window: dateWin, state: effectivePublishedState };
+      }
+      return {
+        window: createExactPublicationWindow(job.publishedAt),
+        state: effectivePublishedState,
+      };
     }
-    return {
-      window: createExactPublicationWindow(job.publishedAt),
-      state: effectivePublishedState,
-    };
   }
   // Collect ALL relative publication evidence across sources (reconciling overlaps vs conflicts).
   const derivedWindows: PublicationWindow[] = [];
