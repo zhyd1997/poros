@@ -1,8 +1,45 @@
 # Changelog
 
-Poros records release notes in this file and keeps the evidence report in `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. This repository has no published git tag for `0.4.0`, `0.4.1`, or `0.4.2`. Publishing a tag or a GitHub Release is a separate operator step.
+Poros records release notes in this file and keeps detailed engineering reports in `docs/release-0.5.0.md` and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and `@workspace/mcp-worker` are `0.4.2`. Other search/Gateway application packages remain `0.4.1` for this MCP Worker-only compatibility patch. Gateway contract remains `1.2.0`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.0`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.0
+
+Engineering Quality & Maintainability Release. Gateway contract remains `1.2.0`. No new search providers, user-facing features, or ranking semantic changes. Full Before vs After evidence is in [`docs/release-0.5.0.md`](docs/release-0.5.0.md).
+
+### Added
+
+- **Code coverage infrastructure & CI gates (`pnpm test:coverage`)**: Unified coverage runner (`scripts/coverage.mjs`) combining Node 22 native `--experimental-test-coverage` (8 workspaces, including CLI subprocesses) and `@vitest/coverage-istanbul` (Cloudflare Workers Vitest for `apps/gateway` and `apps/mcp-worker`), with baseline-calibrated workspace gates and stricter high-risk module gates (`scripts/coverage-thresholds.json`).
+- **Static complexity & structural analysis (`pnpm analyze:quality`)**: `oxc-parser` AST analyzer (`scripts/analyze-quality.mjs`) and `.oxlintrc.quality.json` measuring cyclomatic complexity, cognitive complexity, nesting depth, function/file lengths, duplicate blocks, unused internal exports, and import-graph circular dependencies, enforcing `0` runtime cycles and strict budgets (file ≤ 400 lines, function ≤ 80 lines, cyclomatic ≤ 15, cognitive ≤ 15) on refactored core modules.
+- **Property-based testing (`fast-check`)**: 11 seed-reproducible property-based tests in `packages/core/test/pbt-*.test.mjs` (`pnpm --filter @workspace/core test:pbt`) covering scheduler budgets/concurrency/cancellation/deadlines/cursors, deduplication idempotence & URL canonicalization, ranking finiteness/determinism/immutability/tie-breaking, and temporal window/timezone/leap-year boundaries.
+- **Characterization tests**: 10 pre-refactor characterization tests (`packages/core/test/characterization-*.test.mjs`) locking down all 52 `@workspace/core` runtime exports and scheduler/processing behaviors.
+- **Automated security quality gates (`pnpm security:scan`)**: `scripts/security-scan.mjs` (scoped `pnpm audit`, secret pattern/entropy scanner, Oxlint security checks), `.github/dependabot.yml`, `.github/workflows/codeql.yml`, PR `actions/dependency-review-action@v4`, and 7 new Gateway & MCP Worker security regression suites (`apps/gateway/test/security-regression.test.ts`, `apps/mcp-worker/test/security-regression.test.ts`).
+- **Zero-cost concurrent load testing (`pnpm test:load`)**: Standalone harness (`scripts/load-test.mjs`) and manual `.github/workflows/load-test.yml` covering 14 scenarios from Core Smoke (1) through Stress (100), failure/timeout/cancellation/budget isolation, Gateway same-principal & multi-principal quota isolation, and MCP Worker Hybrid concurrent search + OAuth validation with zero paid upstream API calls.
+- **Quality engineering documentation**: `docs/quality/{overview,coverage,complexity,property-based-testing,security-scanning,load-testing}.md` and `docs/release-0.5.0.md`.
+
+### Changed
+
+- **Refactored Core Search Engine (`packages/core/src/engine.ts`)**: Decomposed the 1,755-line monolith into a 14-line backward-compatible barrel backed by focused modules under `engine/`, `scheduler/`, `verification/`, and `expansion/` (including a shared `scheduler/page-attempt.ts` execution kernel for plain and planned providers).
+- **Refactored Search Result Processing (`packages/core/src/processing.ts`)**: Decomposed the 1,625-line monolith into a 12-line backward-compatible barrel backed by 12 focused modules under `processing/` (`canonical-url`, `identity`, `compatibility`, `evidence`, `field-reconcilers`, `reconciliation`, `deduplication`, `filtering`, `ranking-criteria`, `ranking`, `pipeline`, `shared`).
+- **Extended CI (`.github/workflows/ci.yml`)**: Added `quality-and-security` job and per-group coverage gates across `search-engine`, `gateway`, and `mcp` jobs while preserving frozen-lockfile installs, Lockfile Integrity, OAuth browser regressions, E2E suites, and Worker dry-runs.
+- **Version bump**: Updated root and all 10 Poros production packages and Worker runtime identity strings to `0.5.0`.
+
+### Fixed
+
+- Prevented non-idempotent second-pass duplicate merging when `fieldStates.locations === "conflicting"` (`packages/core/src/processing/compatibility.ts`, discovered via `fast-check`).
+- Normalized `-0` to `0` in `parseTimeZoneOffsetMinutes("-00:00")` (`packages/core/src/temporal.ts`, discovered via `fast-check`).
+- Guarded `resolveJobPublicationWindow` against impossible calendar dates such as `2025-02-29T12:00:00Z` so they safely resolve to `unknown` (`packages/core/src/temporal.ts`, discovered via `fast-check`).
+
+### Security
+
+- Preserved all existing Bearer, OAuth 2.1, Hybrid, PKCE S256, DCR, Origin, delegation, rate-limit, and Durable Object quota boundaries and fail-closed defaults.
+- Added automated dependency, static, and secret scanning plus security regression tests. Automated scanning is not an independent third-party security audit.
+
+### Compatibility & Deployment
+
+- 100% backward compatible across CLI, local stdio MCP, remote Streamable HTTP MCP, Gateway contract `1.2.0`, `schemaVersion: 1`, and all 52 `@workspace/core` exports.
+- No new Cloudflare bindings, KV namespaces, Durable Objects, or Secrets Store keys required. Production deployment remains an explicit manual operator step.
 
 ## 0.4.2
 

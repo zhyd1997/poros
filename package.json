@@ -1,6 +1,6 @@
 {
   "name": "poros",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "private": true,
   "keywords": [
     "cli",
@@ -22,6 +22,10 @@
     "format": "oxfmt",
     "prepare": "husky",
     "test": "turbo test",
+    "test:coverage": "node scripts/coverage.mjs",
+    "analyze:quality": "node scripts/analyze-quality.mjs --check",
+    "security:scan": "node scripts/security-scan.mjs",
+    "test:load": "node scripts/load-test.mjs",
     "typecheck": "turbo typecheck",
     "poros": "node apps/cli/bin/poros",
     "poros-mcp": "node apps/mcp/bin/poros-mcp",
@@ -32,6 +36,7 @@
     "@workspace/typescript-config": "workspace:*",
     "husky": "^9.1.7",
     "lint-staged": "^16.2.6",
+    "oxc-parser": "^0.162.0",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
     "turbo": "2.11.13",

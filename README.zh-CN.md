@@ -11,7 +11,7 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.4.2-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.0-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -382,7 +382,7 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 | HTTP 应用 | Hono v5（`apps/gateway`、`apps/mcp-worker`） |
 | 边缘运行时 | Cloudflare Workers、Durable Objects、Secrets Store、Service Bindings |
 | Agent 协议 | Model Context Protocol（`@modelcontextprotocol/server` v2） |
-| 测试 | Node.js test runner、Vitest（Workers） |
+| 测试与质量 | Node.js test runner、Vitest（Workers）、`fast-check`（属性测试）、Oxlint / `oxc-parser`、Istanbul 与 V8 覆盖率 |
 
 仓库中还包含继承自 starter kit 的 Next.js Web 工作区与 Prisma/Supabase 脚手架（`apps/web`、`packages/db`、`packages/ui`）。这些包**不是**已完成的职位搜索 SaaS 产品面；可运行的搜索引擎是 Core + Providers + CLI/MCP/Gateway。
 
@@ -390,7 +390,7 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 
 ## 路线图
 
-**当前状态（`v0.4.2`）：** Core 搜索引擎、十个离线已验证 Provider、Trusted Provider Gateway、本地与远程 MCP、远程 MCP Worker 上的可选 OAuth 2.1（受保护资源元数据与初始挑战同时公布 read/search，兼容不可靠 step-up 的客户端）、Agent Skill、响应投影与字节预算、执行配置、时间核验与离线基准测试。自动化生产部署 CI 仍由运营方控制。运营方报告 2026-12-11 已完成一次生产 ChatGPT OAuth 连接和一次真实搜索。v0.4.2 部署后的 Gemini 重新连接尚未现场验证。
+**当前状态（`v0.5.0`）：** 在 v0.4.x 搜索/Gateway/OAuth 平台基础上的工程质量与可维护性版本 —— 模块化重构 Core 引擎（`engine/`、`scheduler/`、`verification/`、`expansion/`）与结果处理流水线（`processing/`），建立覆盖率门禁（`pnpm test:coverage`）、AST 复杂度与循环依赖检查（`pnpm analyze:quality`）、确定性 `fast-check` 属性测试、自动化安全扫描（`pnpm security:scan`、CodeQL、Dependabot）及安全回归测试，并提供 14 场景零付费成本并发负载测试（`pnpm test:load`）。自动化生产部署 CI 仍由运营方控制。运营方报告 2026-12-11 已完成一次生产 ChatGPT OAuth 连接和一次真实搜索。Gemini 重新连接尚未现场验证。
 
 **已完成里程碑**（见 [`docs/roadmap.md`](docs/roadmap.md)）：
 
@@ -398,6 +398,7 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 - Phase 2.x — Trusted Provider Gateway 与安全加固
 - Phase 3.x — Agent Runtime、MCP 传输、生产可靠性、面向 Agent 的响应、工程加固（`v0.3.4`）
 - Phase 4.0 — OAuth 与既有主体授权、Gateway 请求签名委托、受限搜索配置和合成数据质量基准。[发布报告](docs/release-0.4.0.md)
+- Phase 5.0 — 工程质量与可维护性：Core 引擎与结果处理重构、覆盖率与复杂度门禁、属性测试、安全扫描与并发负载测试（`v0.5.0`）。[质量文档](docs/quality/overview.md) · [发布报告](docs/release-0.5.0.md)
 
 **计划 / 延后**（无发布日期或承诺）：
 
@@ -417,10 +418,14 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 pnpm install --frozen-lockfile
 pnpm --filter poros-cli... build
 pnpm test
+pnpm test:coverage
+pnpm analyze:quality
+pnpm security:scan
+pnpm test:load
 pnpm lint
 pnpm typecheck
 ```
 
-贡献约定见 [`AGENTS.md`](AGENTS.md)。架构与 Provider 文档见 [`docs/`](docs/)。
+贡献约定见 [`AGENTS.md`](AGENTS.md)。质量工程文档见 [`docs/quality/overview.md`](docs/quality/overview.md)。架构与 Provider 文档见 [`docs/`](docs/)。
 
 **许可证：** [MIT](LICENSE) © Yadong (Adam) Zhang

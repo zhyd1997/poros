@@ -1,0 +1,108 @@
+{
+  "notes": "Initial regression gates calibrated against the v0.5.0 measured baseline. Long-term targets: 85% line, 80% branch, 85% function, 85% statement.",
+  "workspaces": {
+    "@workspace/core": {
+      "lines": 88,
+      "branches": 80,
+      "functions": 90
+    },
+    "@workspace/providers": {
+      "lines": 85,
+      "branches": 70,
+      "functions": 80
+    },
+    "@workspace/llm": {
+      "lines": 75,
+      "branches": 75,
+      "functions": 70
+    },
+    "@workspace/gateway-contracts": {
+      "lines": 92,
+      "branches": 85,
+      "functions": 92
+    },
+    "@workspace/gateway-client": {
+      "lines": 82,
+      "branches": 70,
+      "functions": 82
+    },
+    "@workspace/agent-runtime": {
+      "lines": 80,
+      "branches": 70,
+      "functions": 85
+    },
+    "poros-cli": {
+      "lines": 88,
+      "branches": 50,
+      "functions": 82
+    },
+    "poros-mcp": {
+      "lines": 85,
+      "branches": 65,
+      "functions": 80
+    },
+    "@workspace/gateway": {
+      "lines": 85,
+      "branches": 72,
+      "functions": 88,
+      "statements": 85
+    },
+    "@workspace/mcp-worker": {
+      "lines": 84,
+      "branches": 74,
+      "functions": 85,
+      "statements": 83
+    }
+  },
+  "highRiskModules": [
+    {
+      "name": "Core Engine & Scheduler",
+      "workspace": "@workspace/core",
+      "patterns": ["dist/engine.js", "dist/engine/", "dist/scheduler/"],
+      "min": {
+        "lines": 88,
+        "branches": 82,
+        "functions": 90
+      }
+    },
+    {
+      "name": "Gateway Auth & Authorization",
+      "workspace": "@workspace/gateway",
+      "patterns": ["src/auth/", "src/middleware/auth.ts"],
+      "min": {
+        "lines": 88,
+        "branches": 80,
+        "functions": 95,
+        "statements": 87
+      }
+    },
+    {
+      "name": "Gateway Rate Limit & Quota",
+      "workspace": "@workspace/gateway",
+      "patterns": ["src/middleware/rate-limit.ts", "src/quota/"],
+      "min": {
+        "lines": 90,
+        "branches": 75,
+        "functions": 95,
+        "statements": 90
+      }
+    },
+    {
+      "name": "MCP Worker Auth, OAuth & Security Middleware",
+      "workspace": "@workspace/mcp-worker",
+      "patterns": [
+        "src/auth.ts",
+        "src/oauth.ts",
+        "src/oauth-provider.ts",
+        "src/oauth-state.ts",
+        "src/middleware/security.ts"
+      ],
+      "min": {
+        "lines": 85,
+        "branches": 75,
+        "functions": 88,
+        "statements": 84
+      }
+    }
+  ]
+}

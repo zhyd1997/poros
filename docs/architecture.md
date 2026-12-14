@@ -1,6 +1,6 @@
 # Architecture
 
-This page separates the system that is implemented in v0.4.0 from the search-engine behavior inside `@workspace/core`. Proposals that are not in the tree are listed at the end of the system section. Search schemas and ranking below are implemented.
+This page separates the system that is implemented in v0.5.0 from the search-engine behavior inside `@workspace/core`. Proposals that are not in the tree are listed at the end of the system section. Search schemas and ranking below are implemented.
 
 ## System architecture (implemented)
 
@@ -94,6 +94,24 @@ apps/gateway    → @workspace/core, @workspace/providers, @workspace/llm, @work
 ```
 
 Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, MCP transports, the Gateway runtime, and the web/database workspaces. `@workspace/agent-runtime` stays runtime-agnostic (zero Node.js APIs or MCP SDK imports) and shares execution configuration, host bounds, validation, and provider assembly across CLI, stdio MCP, and remote Streamable HTTP MCP. `ProviderExecutor` (`createDirectProviderExecutor` / `createExecutorBackedProvider`) separates direct and Gateway execution cleanly without duplicating provider adapters. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts discover and validate adapters without hardcoded branching. See [Gateway Architecture](gateway/architecture.md) and [External Agent Integrations](agents/README.md).
+
+### Core internal modules (`packages/core/src/`, `v0.5.0+`)
+
+Since `v0.5.0`, the core orchestration engine and result processing pipeline are decomposed into focused, acyclic modules while preserving backward-compatible re-export barrels (`engine.ts`, `processing.ts`, and `index.ts`):
+
+```text
+packages/core/src/
+├── engine/         # search-engine.ts (orchestrator), search-context.ts, search-clock.ts
+├── scheduler/      # concurrency-limiter.ts, retry-policy.ts, page-attempt.ts,
+│                   # provider-collector.ts, planned-scopes.ts, execution-summary.ts, planned-collector.ts
+├── verification/   # types.ts, publication.ts (bounded public-page publication verifier)
+├── expansion/      # query-expansion.ts (optional bounded LLM query expansion)
+└── processing/     # canonical-url.ts, identity.ts, compatibility.ts, evidence.ts,
+                    # field-reconcilers.ts, reconciliation.ts, deduplication.ts,
+                    # filtering.ts, ranking-criteria.ts, ranking.ts, pipeline.ts, shared.ts
+```
+
+Quality engineering gates (coverage, static complexity, property-based testing, security scanning, and concurrent load testing) are documented under [`docs/quality/overview.md`](quality/overview.md).
 
 ## Request, opportunity, and result schemas
 
