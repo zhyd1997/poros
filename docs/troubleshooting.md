@@ -134,7 +134,7 @@ pnpm --filter @workspace/gateway exec wrangler secret list --env production
 - Issuer, audience, HTTP method, path, or raw request body hash does not match the signed claims.
 - The delegation expired, or clock skew between the MCP Worker and Gateway pushed `exp` beyond the Gateway’s 30-second verification ceiling (MCP mints delegations at 25 seconds by default to tolerate up to 5 seconds of forward clock skew).
 - The OAuth path calls `GET /v1/capabilities` or `POST /v1/providers/<id>/execute` only. Other paths fail verification.
-- Check MCP Worker structured logs for `mcp.oauth.error`, `mcp.oauth.rate_limited`, `mcp.oauth.unauthorized`, and `mcp.oauth.insufficient_scope`.
+- Check MCP Worker structured logs for `mcp.oauth.delegation_rejected` (Gateway delegation 401), `mcp.oauth.unauthorized` (with `oauthReason` for access-token 401), `mcp.oauth.storage_unavailable` / `mcp.oauth.unavailable` (DO/KV 503), `mcp.oauth.refresh_replay_revoked`, `mcp.oauth.refresh_concurrent_conflict`, `mcp.oauth.token.*`, `mcp.oauth.error`, `mcp.oauth.rate_limited`, and `mcp.oauth.insufficient_scope`.
 
 **Checks.** Confirm Gateway health reports contract `1.2.0`. Confirm the key id in MCP vars exists in the public ring. Offline coverage of a signed delegation is `pnpm --filter @workspace/mcp-worker test:e2e`. That command uses local Workers and the mock provider. It does not call production.
 
