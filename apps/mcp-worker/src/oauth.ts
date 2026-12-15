@@ -28,6 +28,8 @@ import {
 } from "./oauth-provider.js";
 import {
   checkEdgeRateLimit,
+  classifyRoute,
+  emitMcpLog,
   extractTrustedCallerKey,
 } from "./middleware/security.js";
 import { readBoundedRequestBody } from "./stream.js";
@@ -173,10 +175,50 @@ async function errorPageCsp() {
   return `default-src 'none'; style-src '${styleHash}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`;
 }
 
+function isFormUrlEncoded(contentType: string | null) {
+  return (
+    contentType?.split(";", 1)[0]?.trim().toLowerCase() ===
+    "application/x-www-form-urlencoded"
+  );
+}
+
+function constantTimeDigestMatch(
+  candidate: string,
+  allowedCsv: string,
+): boolean {
+  let matched = false;
+  for (const raw of allowedCsv.split(",")) {
+    const entry = raw.trim();
+    if (entry.length !== candidate.length) continue;
+    let diff = 0;
+    for (let i = 0; i < candidate.length; i += 1) {
+      diff |= candidate.charCodeAt(i) ^ entry.charCodeAt(i);
+    }
+    if (diff === 0) matched = true;
+  }
+  return matched;
+}
+
+function copySetCookieHeaders(source: Headers, target: Headers) {
+  const cookies =
+    typeof source.getSetCookie === "function"
+      ? source.getSetCookie()
+      : source.has("set-cookie")
+        ? [source.get("set-cookie")!]
+        : [];
+  for (const cookie of cookies) {
+    target.append("set-cookie", cookie);
+  }
+}
+
 async function htmlErrorResponse(
   kind: OAuthUiErrorKind,
   status: number,
   requestId?: string,
+  options?: {
+    readonly retryAfterSeconds?: number;
+    readonly cookieSource?: Headers;
+  },
 ) {
   const headers = new Headers({
     "content-type": "text/html; charset=utf-8",
@@ -186,6 +228,12 @@ async function htmlErrorResponse(
     "x-frame-options": "DENY",
     "content-security-policy": await errorPageCsp(),
   });
+  if (options?.retryAfterSeconds !== undefined) {
+    headers.set("retry-after", String(options.retryAfterSeconds));
+  }
+  if (options?.cookieSource) {
+    copySetCookieHeaders(options.cookieSource, headers);
+  }
   return new Response(String(await oauthErrorDocument({ kind, requestId })), {
     status,
     headers,
@@ -198,11 +246,15 @@ async function authorizeFailure(
   status: number,
   jsonBody: Record<string, unknown>,
   requestId?: string,
+  cookieSource?: Headers,
 ) {
-  if (prefersHtml(request)) return htmlErrorResponse(kind, status, requestId);
+  if (prefersHtml(request))
+    return htmlErrorResponse(kind, status, requestId, { cookieSource });
+  const headers = new Headers({ "cache-control": "no-store" });
+  if (cookieSource) copySetCookieHeaders(cookieSource, headers);
   return Response.json(jsonBody, {
     status,
-    headers: { "cache-control": "no-store" },
+    headers,
   });
 }
 
@@ -271,9 +323,10 @@ export function modeAuthenticator(): McpRequestAuthenticator {
       if (
         "token" in extracted &&
         env.MCP_AUTH_MODE === "hybrid" &&
-        env
-          .MCP_LEGACY_TOKEN_DIGESTS!.split(",")
-          .includes(await digest(extracted.token))
+        constantTimeDigestMatch(
+          await digest(extracted.token),
+          env.MCP_LEGACY_TOKEN_DIGESTS!,
+        )
       ) {
         return bearer.authenticate(request, config, deps, lifecycle, context);
       }
@@ -462,23 +515,73 @@ export function registerOAuth(
       if (url.origin !== origin || url.href.length > 8192)
         return c.json({ error: "invalid_request" }, 400);
       const callerKey = extractTrustedCallerKey(c.req.raw);
+      const routeLabel = classifyRoute(url.pathname);
+      const elapsedMs = () =>
+        Math.max(
+          0,
+          (deps.now?.() ?? new Date()).getTime() - c.get("startedAtMs"),
+        );
       if (url.pathname === "/authorize" || c.req.method === "POST") {
         const rate = await checkEdgeRateLimit(
           env.RL_MCP_UNAUTHENTICATED,
           "oauth:" + url.pathname + ":" + callerKey,
         );
         if (rate.outcome !== "allowed") {
-          const status = rate.outcome === "rate-limited" ? 429 : 503;
+          const isRateLimited = rate.outcome === "rate-limited";
+          const status = isRateLimited ? 429 : 503;
+          const retryAfterSeconds = isRateLimited
+            ? Math.max(1, Math.ceil(rate.retryAfterMs / 1000))
+            : undefined;
+          emitMcpLog(
+            {
+              event: isRateLimited
+                ? "mcp.oauth.rate_limited"
+                : "mcp.oauth.rate_limit_unavailable",
+              requestId: c.get("requestId"),
+              transport: c.get("config").gatewayTransport,
+              method: c.req.method,
+              route: routeLabel,
+              status,
+              durationMs: elapsedMs(),
+              errorCode: "temporarily_unavailable",
+            },
+            deps.logSink,
+          );
           if (url.pathname === "/authorize" && prefersHtml(c.req.raw))
             return htmlErrorResponse(
-              "temporarily_unavailable",
+              isRateLimited ? "rate_limited" : "temporarily_unavailable",
               status,
               c.get("requestId"),
+              { retryAfterSeconds },
             );
-          return c.json({ error: "temporarily_unavailable" }, status);
+          const headers = new Headers({ "cache-control": "no-store" });
+          if (retryAfterSeconds !== undefined) {
+            headers.set("retry-after", String(retryAfterSeconds));
+          }
+          return Response.json(
+            { error: "temporarily_unavailable" },
+            { status, headers },
+          );
         }
       }
-      const server = oauthServer(env, { callerKey });
+      const server = oauthServer(env, {
+        callerKey,
+        onOAuthError: (info) => {
+          emitMcpLog(
+            {
+              event: "mcp.oauth.error",
+              requestId: c.get("requestId"),
+              transport: c.get("config").gatewayTransport,
+              method: c.req.method,
+              route: routeLabel,
+              status: info.status,
+              durationMs: elapsedMs(),
+              errorCode: info.code,
+            },
+            deps.logSink,
+          );
+        },
+      });
       const api = server.getOAuthApi(env);
       let req = c.req.raw;
       if (req.method === "POST") {
@@ -495,14 +598,17 @@ export function registerOAuth(
             { error: "invalid_request" },
             bounded.reason === "aborted" ? 408 : bounded.status,
           );
-        req = new Request(req, {
+        const forwardedHeaders = new Headers(req.headers);
+        forwardedHeaders.delete("content-length");
+        req = new Request(req.url, {
           method: "POST",
+          headers: forwardedHeaders,
           body: new Uint8Array(bounded.bytes),
         });
       }
       if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
         if (req.method !== "GET")
-          return c.json({ error: "invalid_request" }, 405);
+          return c.json({ error: "invalid_request" }, 405, { Allow: "GET" });
         return c.json({
           resource: origin + "/mcp",
           authorization_servers: [origin],
@@ -514,6 +620,20 @@ export function registerOAuth(
         if (url.pathname === "/authorize") {
           if (req.method === "GET") {
             const auth = await api.parseAuthRequest(req);
+            if (
+              auth.redirectUri.length +
+                encodeURIComponent(auth.state ?? "").length +
+                origin.length >
+              3584
+            ) {
+              return authorizeFailure(
+                req,
+                "invalid_request",
+                400,
+                { error: "invalid_request" },
+                c.get("requestId"),
+              );
+            }
             const invalidPkce =
               !auth.codeChallenge || auth.codeChallengeMethod !== "S256";
             if (
@@ -559,9 +679,7 @@ export function registerOAuth(
           }
           if (
             req.headers.get("origin") !== origin ||
-            !req.headers
-              .get("content-type")
-              ?.startsWith("application/x-www-form-urlencoded")
+            !isFormUrlEncoded(req.headers.get("content-type"))
           )
             return c.json({ error: "invalid_request" }, 403);
           const form = new URLSearchParams(await req.clone().text());
@@ -586,6 +704,7 @@ export function registerOAuth(
                 400,
                 { error: "invalid_request" },
                 c.get("requestId"),
+                denied.headers,
               );
             return callbackNavigation(
               denied.redirectTo,
@@ -601,6 +720,7 @@ export function registerOAuth(
               400,
               { error: "invalid_request" },
               c.get("requestId"),
+              consent.headers,
             );
           const credential = form.get("credential") ?? "";
           if (!/^[!-~]{8,512}$/.test(credential))
@@ -610,6 +730,7 @@ export function registerOAuth(
               403,
               { error: "access_denied" },
               c.get("requestId"),
+              consent.headers,
             );
           const proof = await createGatewayBearerAuthenticator().authenticate(
             new Request(origin, {
@@ -628,6 +749,7 @@ export function registerOAuth(
               proof.status,
               { error: "access_denied" },
               c.get("requestId"),
+              consent.headers,
             );
           const principalId = proof.caller.principalId;
           const completed = await api.completeAuthorization({
@@ -658,9 +780,7 @@ export function registerOAuth(
         if (url.pathname === "/oauth/token") {
           if (
             req.method !== "POST" ||
-            !req.headers
-              .get("content-type")
-              ?.startsWith("application/x-www-form-urlencoded")
+            !isFormUrlEncoded(req.headers.get("content-type"))
           )
             return c.json({ error: "invalid_request" }, 400);
           result = await coordinator(env).exchange(req);

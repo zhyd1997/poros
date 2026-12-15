@@ -41,6 +41,16 @@ const CREDENTIAL_QUERY_KEYS = new Set([
 export function classifyRoute(path: string): McpWorkerRouteLabel {
   if (path === "/health") return "/health";
   if (path === "/mcp") return "/mcp";
+  if (path === "/authorize") return "/authorize";
+  if (path === "/oauth/register") return "/oauth/register";
+  if (path === "/oauth/token") return "/oauth/token";
+  if (path === "/.well-known/oauth-authorization-server")
+    return "/.well-known/oauth-authorization-server";
+  if (
+    path === "/.well-known/oauth-protected-resource" ||
+    path === "/.well-known/oauth-protected-resource/mcp"
+  )
+    return "/.well-known/oauth-protected-resource";
   return "unknown";
 }
 
@@ -338,7 +348,7 @@ export function createRequestHygieneMiddleware(deps: McpWorkerRuntimeDeps) {
         : null;
       const sameOriginConsent =
         c.req.path === "/authorize" &&
-        c.env.MCP_AUTH_MODE !== "bearer" &&
+        (c.env.MCP_AUTH_MODE ?? "bearer") !== "bearer" &&
         originHeader === c.env.MCP_OAUTH_ISSUER;
       if (
         !sameOriginConsent &&

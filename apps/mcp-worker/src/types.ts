@@ -59,7 +59,15 @@ export interface AuthenticatedMcpCaller {
   readonly capabilities: CapabilitiesResponse;
 }
 
-export type McpWorkerRouteLabel = "/health" | "/mcp" | "unknown";
+export type McpWorkerRouteLabel =
+  | "/health"
+  | "/mcp"
+  | "/authorize"
+  | "/oauth/register"
+  | "/oauth/token"
+  | "/.well-known/oauth-authorization-server"
+  | "/.well-known/oauth-protected-resource"
+  | "unknown";
 
 export interface McpWorkerLogEntry {
   readonly event: string;
