@@ -2,10 +2,88 @@ import { DurableObject } from "cloudflare:workers";
 import { digest, oauthServer, ttl } from "./oauth-provider.js";
 import type { McpWorkerBindings } from "./types.js";
 
+type ClientAuthResult =
+  | {
+      readonly ok: true;
+      readonly clientId: string;
+      readonly usedBasic: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 401;
+      readonly error: string;
+      readonly usedBasic: boolean;
+    };
+
+function parseBasicClientId(header: string): string | null {
+  const schemeEnd = header.search(/[ \t]/);
+  if (schemeEnd === -1) return null;
+  if (header.slice(0, schemeEnd).toLowerCase() !== "basic") return null;
+  const encoded = header.slice(schemeEnd).trim();
+  if (!encoded || /[ \t]/.test(encoded)) return null;
+  try {
+    const decoded = atob(encoded);
+    const separator = decoded.indexOf(":");
+    if (separator === -1) return null;
+    const clientId = decodeURIComponent(
+      decoded.slice(0, separator).replaceAll("+", " "),
+    );
+    return clientId || null;
+  } catch {
+    return null;
+  }
+}
+
+function extractTokenClient(
+  form: URLSearchParams,
+  auth: string | null,
+): ClientAuthResult {
+  const bodyClient = form.get("client_id");
+  if (auth) {
+    const schemeEnd = auth.search(/[ \t]/);
+    const scheme = (
+      schemeEnd === -1 ? auth : auth.slice(0, schemeEnd)
+    ).toLowerCase();
+    if (scheme !== "basic")
+      return {
+        ok: false,
+        status: 401,
+        error: "invalid_client",
+        usedBasic: false,
+      };
+    if (bodyClient || form.has("client_secret"))
+      return {
+        ok: false,
+        status: 400,
+        error: "invalid_request",
+        usedBasic: true,
+      };
+    const clientId = parseBasicClientId(auth);
+    if (!clientId)
+      return {
+        ok: false,
+        status: 401,
+        error: "invalid_client",
+        usedBasic: true,
+      };
+    return { ok: true, clientId, usedBasic: true };
+  }
+  if (!bodyClient)
+    return {
+      ok: false,
+      status: 401,
+      error: "invalid_client",
+      usedBasic: false,
+    };
+  return { ok: true, clientId: bodyClient, usedBasic: false };
+}
+
 // KV holds the provider's encrypted records. This single writer owns the
 // authorization decisions that require immediate consistency across edge locations.
 export class OAuthState extends DurableObject<McpWorkerBindings> {
   private readonly sql = this.ctx.storage.sql;
+  private readonly locks = new Map<string, Promise<void>>();
+
   constructor(ctx: DurableObjectState, env: McpWorkerBindings) {
     super(ctx, env);
     this.sql.exec(
@@ -23,6 +101,23 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
         Date.now(),
       )
       .toArray()[0];
+  }
+
+  private async withLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    const prior = this.locks.get(lockKey) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prior.then(() => current);
+    this.locks.set(lockKey, tail);
+    await prior;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.locks.get(lockKey) === tail) this.locks.delete(lockKey);
+    }
   }
 
   async alarm() {
@@ -84,39 +179,54 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
   }
 
   async exchange(request: Request) {
-    // Serialize the provider call with the ledger update. No credential is returned
-    // until the resulting allowlist is durable. Failure can require new consent.
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const form = new URLSearchParams(await request.clone().text());
-      if ([...form.keys()].some((k) => form.getAll(k).length !== 1))
-        return Response.json({ error: "invalid_request" }, { status: 400 });
-      const revoke = form.has("token");
-      const refresh = form.get("grant_type") === "refresh_token";
-      const secret = form.get(
-        revoke ? "token" : refresh ? "refresh_token" : "code",
+    const form = new URLSearchParams(await request.clone().text());
+    if ([...form.keys()].some((k) => form.getAll(k).length !== 1))
+      return Response.json({ error: "invalid_request" }, { status: 400 });
+    const revoke = form.has("token");
+    const refresh = form.get("grant_type") === "refresh_token";
+    const secret = form.get(
+      revoke ? "token" : refresh ? "refresh_token" : "code",
+    );
+    if (!secret || secret.length > 1024 || (revoke && form.has("grant_type")))
+      return Response.json({ error: "invalid_request" }, { status: 400 });
+    const clientAuth = extractTokenClient(
+      form,
+      request.headers.get("authorization"),
+    );
+    if (!clientAuth.ok) {
+      return Response.json(
+        { error: clientAuth.error },
+        {
+          status: clientAuth.status,
+          ...(clientAuth.status === 401 && clientAuth.usedBasic
+            ? { headers: { "www-authenticate": "Basic" } }
+            : {}),
+        },
       );
-      if (!secret || secret.length > 1024 || (revoke && form.has("grant_type")))
-        return Response.json({ error: "invalid_request" }, { status: 400 });
-      const key = await digest(secret);
+    }
+    const client = clientAuth.clientId;
+    const key = await digest(secret);
+    const initial = this.record(key);
+    const lockKey = initial?.family
+      ? "family:" + initial.family
+      : "token:" + key;
+
+    // Serialize conflicting mutations for the same code or token family without
+    // blocking read-only active() checks or unrelated callers on KV I/O.
+    return this.withLock(lockKey, async () => {
       const old = this.record(key);
-      if (
-        !revoke &&
-        (refresh ? old?.kind !== "refresh" : old?.kind !== "pending")
-      )
-        return Response.json({ error: "invalid_grant" }, { status: 400 });
-      let client = form.get("client_id");
-      const auth = request.headers.get("authorization");
-      if (auth) {
-        if (!/^Basic /i.test(auth) || client)
-          return Response.json({ error: "invalid_client" }, { status: 401 });
-        try {
-          client = decodeURIComponent(atob(auth.slice(6)).split(":")[0]!);
-        } catch {
-          return Response.json({ error: "invalid_client" }, { status: 401 });
+      if (!revoke) {
+        if (refresh && old?.kind === "previous") {
+          // OAuth 2.1 / RFC 9700 refresh token reuse detection: revoke the
+          // entire token family immediately when a rotated token is replayed.
+          if (old.client === client && old.family) {
+            this.sql.exec("DELETE FROM records WHERE family=?", old.family);
+          }
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
         }
+        if (refresh ? old?.kind !== "refresh" : old?.kind !== "pending")
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
       }
-      if (!client)
-        return Response.json({ error: "invalid_client" }, { status: 401 });
       await this.schedule();
       const response = await oauthServer(this.env).fetch(
         request,
