@@ -851,6 +851,69 @@ describe("OAuth connection", () => {
       grant_types: ["authorization_code", "refresh_token"],
     });
     expect(otherIp.status).toBe(201);
+
+    // Per-IP cap respects MCP_OAUTH_DCR_PER_CALLER_DAILY_LIMIT override when configured.
+    const customCapEnv: McpWorkerBindings = {
+      ...bindings,
+      MCP_OAUTH_DCR_PER_CALLER_DAILY_LIMIT: "2",
+    };
+    for (let i = 0; i < 2; i++) {
+      const ok = await app.request(
+        origin + "/oauth/register",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "cf-connecting-ip": "203.0.113.99",
+          },
+          body: JSON.stringify({
+            client_name: `CustomCap-${i}`,
+            redirect_uris: [redirect],
+            token_endpoint_auth_method: "none",
+          }),
+        },
+        customCapEnv,
+        createExecutionContext(),
+      );
+      expect(ok.status).toBe(201);
+    }
+    const customCapped = await app.request(
+      origin + "/oauth/register",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-connecting-ip": "203.0.113.99",
+        },
+        body: JSON.stringify({
+          client_name: "CustomCap-Overflow",
+          redirect_uris: [redirect],
+          token_endpoint_auth_method: "none",
+        }),
+      },
+      customCapEnv,
+      createExecutionContext(),
+    );
+    expect(customCapped.status).toBe(429);
+
+    // Callers without cf-connecting-ip (unknown-caller) are bounded by global cap, not artificially collapsed to per-IP cap.
+    for (let i = 0; i < 3; i++) {
+      const noIp = await app.request(
+        origin + "/oauth/register",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            client_name: `NoIp-${i}`,
+            redirect_uris: [redirect],
+            token_endpoint_auth_method: "none",
+          }),
+        },
+        customCapEnv,
+        createExecutionContext(),
+      );
+      expect(noIp.status).toBe(201);
+    }
   });
 
   it("enforces HTTP edge cases, callback length guard, Retry-After rate-limit HTML, consent cookie cleanup, and OAuth audit logs", async () => {
@@ -1055,6 +1118,789 @@ describe("OAuth connection", () => {
     );
     expect(failedApprove.status).toBe(401);
     expect(failedApprove.headers.get("set-cookie")).toContain("Max-Age=0");
+
+    // 7. URLSearchParams-expanded characters (! ' ( ) *) in state are caught at GET /authorize.
+    const bangState = await loggedApp.request(
+      origin +
+        "/authorize?" +
+        new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirect,
+          response_type: "code",
+          scope: "poros:read",
+          resource,
+          state: "!".repeat(1500),
+          code_challenge: codeChallenge,
+          code_challenge_method: "S256",
+        }),
+      { headers: { accept: "text/html" } },
+      envWithKey,
+      createExecutionContext(),
+    );
+    expect(bangState.status).toBe(400);
+    expect(bangState.headers.get("set-cookie")).toBeNull();
+    expect(bangState.headers.get("x-request-id")).toBeTruthy();
+    expect(bangState.headers.get("x-content-type-options")).toBe("nosniff");
+
+    // 8. OAuth 429 and 503 JSON responses preserve X-Request-Id and X-Content-Type-Options: nosniff.
+    const rateLimitedJson = await loggedApp.request(
+      origin + "/oauth/token",
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "grant_type=refresh_token&refresh_token=x&client_id=c",
+      },
+      rateLimitedEnv,
+      createExecutionContext(),
+    );
+    expect(rateLimitedJson.status).toBe(429);
+    expect(rateLimitedJson.headers.get("retry-after")).toBe("60");
+    expect(rateLimitedJson.headers.get("x-request-id")).toBeTruthy();
+    expect(rateLimitedJson.headers.get("x-content-type-options")).toBe(
+      "nosniff",
+    );
+
+    const unavailableLimiterEnv: McpWorkerBindings = {
+      ...envWithKey,
+      RL_MCP_UNAUTHENTICATED: {
+        limit: async () => {
+          throw new Error("limiter down");
+        },
+      },
+    };
+    const limiterDownJson = await loggedApp.request(
+      origin + "/oauth/register",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ redirect_uris: [redirect] }),
+      },
+      unavailableLimiterEnv,
+      createExecutionContext(),
+    );
+    expect(limiterDownJson.status).toBe(503);
+    expect(limiterDownJson.headers.get("x-request-id")).toBeTruthy();
+    expect(limiterDownJson.headers.get("x-content-type-options")).toBe(
+      "nosniff",
+    );
+  });
+
+  it("retains full refresh history, authenticates confidential clients before revoking, and tolerates in-flight concurrent refresh races", async () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const loggedApp = createMcpWorkerApp({
+      logSink: (entry) => logs.push(entry),
+    });
+    const keys = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    if (!("privateKey" in keys)) throw new Error("Expected key pair");
+    const envWithKey: McpWorkerBindings = {
+      ...bindings,
+      MCP_DELEGATION_PRIVATE_JWK: JSON.stringify(
+        await crypto.subtle.exportKey("jwk", keys.privateKey),
+      ),
+    };
+    const req = (path: string, init?: RequestInit) =>
+      loggedApp.request(
+        origin + path,
+        init,
+        envWithKey,
+        createExecutionContext(),
+      );
+    const formPost = (
+      path: string,
+      fields: Record<string, string>,
+      headers?: Record<string, string>,
+    ) =>
+      req(path, {
+        method: "POST",
+        body: new URLSearchParams(fields),
+        headers: headers ?? {},
+      });
+    const mcpCall = (accessToken: string) =>
+      req("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + accessToken,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "fixture", version: "1" },
+          },
+        }),
+      });
+
+    async function authorizeClient(authMethod: "client_secret_basic" | "none") {
+      const reg = await req("/oauth/register", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.20",
+        },
+        body: JSON.stringify({
+          client_name: `Fixture-${authMethod}`,
+          redirect_uris: [redirect],
+          token_endpoint_auth_method: authMethod,
+          grant_types: ["authorization_code", "refresh_token"],
+        }),
+      });
+      expect(reg.status).toBe(201);
+      const client = await reg.json<{
+        client_id: string;
+        client_secret?: string;
+      }>();
+      const verifier = "k".repeat(48);
+      const codeChallenge = btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(verifier),
+            ),
+          ),
+        ),
+      )
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replaceAll("=", "");
+      const page = await req(
+        "/authorize?" +
+          new URLSearchParams({
+            client_id: client.client_id,
+            redirect_uri: redirect,
+            response_type: "code",
+            scope: "poros:read offline_access",
+            resource,
+            state: "replay-check",
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+          }),
+      );
+      const handle = (await page.text()).match(
+        /name="handle"\s+value="([^"]+)"/,
+      )?.[1];
+      const approved = await formPost(
+        "/authorize",
+        { handle: handle!, decision: "approve", credential: proof },
+        { origin, cookie: page.headers.get("set-cookie")!.split(";")[0]! },
+      );
+      const callback = await expectCompletion(approved, await approved.text());
+      const basic = client.client_secret
+        ? "Basic " +
+          btoa(
+            `${encodeURIComponent(client.client_id)}:${encodeURIComponent(client.client_secret)}`,
+          )
+        : undefined;
+      const code = callback.searchParams.get("code")!;
+      // Concurrent authorization code exchange: at most one succeeds.
+      const exchangeFields = {
+        grant_type: "authorization_code",
+        code,
+        resource,
+        redirect_uri: redirect,
+        code_verifier: verifier,
+        ...(basic ? {} : { client_id: client.client_id }),
+      };
+      const exchangeHeaders = basic ? { authorization: basic } : undefined;
+      const [ex1, ex2] = await Promise.all([
+        formPost("/oauth/token", exchangeFields, exchangeHeaders),
+        formPost("/oauth/token", exchangeFields, exchangeHeaders),
+      ]);
+      const statuses = [ex1.status, ex2.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 400]);
+      const winner = ex1.status === 200 ? ex1 : ex2;
+      const tokens = await winner.json<{
+        access_token: string;
+        refresh_token: string;
+      }>();
+      return { client, basic, tokens };
+    }
+
+    // --- 1. Confidential client: RT0 -> RT1 -> RT2, auth ordering, and multi-generation replay ---
+    const conf = await authorizeClient("client_secret_basic");
+    const otherPublic = await authorizeClient("none");
+    const rt0 = conf.tokens.refresh_token;
+
+    // RT0 -> RT1
+    const r1Res = await formPost(
+      "/oauth/token",
+      { grant_type: "refresh_token", refresh_token: rt0, resource },
+      { authorization: conf.basic! },
+    );
+    expect(r1Res.status).toBe(200);
+    const t1 = await r1Res.json<{
+      access_token: string;
+      refresh_token: string;
+    }>();
+
+    // Unauthenticated replay attempts against RT0 (previous) MUST return 401/400 WITHOUT revoking RT1/AT1.
+    const wrongSecret =
+      "Basic " +
+      btoa(`${encodeURIComponent(conf.client.client_id)}:wrong-secret`);
+    const replayWrongSecret = await formPost(
+      "/oauth/token",
+      { grant_type: "refresh_token", refresh_token: rt0, resource },
+      { authorization: wrongSecret },
+    );
+    expect(replayWrongSecret.status).toBe(401);
+    expect(await replayWrongSecret.json()).toEqual({ error: "invalid_client" });
+    expect((await mcpCall(t1.access_token)).status).toBe(200);
+
+    const replayMissingSecret = await formPost("/oauth/token", {
+      grant_type: "refresh_token",
+      refresh_token: rt0,
+      client_id: conf.client.client_id,
+      resource,
+    });
+    expect(replayMissingSecret.status).toBe(401);
+    expect(await replayMissingSecret.json()).toEqual({
+      error: "invalid_client",
+    });
+    expect((await mcpCall(t1.access_token)).status).toBe(200);
+
+    const replayWrongClient = await formPost("/oauth/token", {
+      grant_type: "refresh_token",
+      refresh_token: rt0,
+      client_id: otherPublic.client.client_id,
+      resource,
+    });
+    expect(replayWrongClient.status).toBe(400);
+    expect(await replayWrongClient.json()).toEqual({ error: "invalid_grant" });
+    expect((await mcpCall(t1.access_token)).status).toBe(200);
+
+    // RT1 -> RT2 (RT0 transitions from 'previous' to 'used' instead of being deleted).
+    const r2Res = await formPost(
+      "/oauth/token",
+      {
+        grant_type: "refresh_token",
+        refresh_token: t1.refresh_token,
+        resource,
+      },
+      { authorization: conf.basic! },
+    );
+    expect(r2Res.status).toBe(200);
+    const t2 = await r2Res.json<{
+      access_token: string;
+      refresh_token: string;
+    }>();
+    expect((await mcpCall(t2.access_token)).status).toBe(200);
+
+    // Unauthenticated replay against RT0 (used) STILL returns 401 without revoking RT2/AT2.
+    const usedWrongSecret = await formPost(
+      "/oauth/token",
+      { grant_type: "refresh_token", refresh_token: rt0, resource },
+      { authorization: wrongSecret },
+    );
+    expect(usedWrongSecret.status).toBe(401);
+    expect((await mcpCall(t2.access_token)).status).toBe(200);
+
+    // Authenticated owning-client replay of RT0 (used, 2 generations old) revokes BOTH SQLite and OAUTH_KV!
+    const replayRt0 = await formPost(
+      "/oauth/token",
+      { grant_type: "refresh_token", refresh_token: rt0, resource },
+      { authorization: conf.basic! },
+    );
+    expect(replayRt0.status).toBe(400);
+    expect(await replayRt0.json()).toEqual({ error: "invalid_grant" });
+    expect((await mcpCall(t2.access_token)).status).toBe(401);
+    const rt2AfterReplay = await formPost(
+      "/oauth/token",
+      {
+        grant_type: "refresh_token",
+        refresh_token: t2.refresh_token,
+        resource,
+      },
+      { authorization: conf.basic! },
+    );
+    expect(rt2AfterReplay.status).toBe(400);
+    // Verify OAUTH_KV grant & access token were also revoked (not merely SQLite).
+    const [uId, gId] = t2.refresh_token.split(":");
+    expect(await envWithKey.OAUTH_KV!.get(`grant:${uId}:${gId}`)).toBeNull();
+
+    // --- 2. Concurrent in-flight same-RT refresh does NOT revoke winner's AT1/RT1 ---
+    const concurrentClient = await authorizeClient("none");
+    const cRt0 = concurrentClient.tokens.refresh_token;
+    const [cr1, cr2] = await Promise.all([
+      formPost("/oauth/token", {
+        grant_type: "refresh_token",
+        refresh_token: cRt0,
+        client_id: concurrentClient.client.client_id,
+        resource,
+      }),
+      formPost("/oauth/token", {
+        grant_type: "refresh_token",
+        refresh_token: cRt0,
+        client_id: concurrentClient.client.client_id,
+        resource,
+      }),
+    ]);
+    expect([cr1.status, cr2.status].sort((a, b) => a - b)).toEqual([200, 400]);
+    const cWinner = cr1.status === 200 ? cr1 : cr2;
+    const cNext = await cWinner.json<{
+      access_token: string;
+      refresh_token: string;
+    }>();
+    // Winner's AT1 and RT1 remain valid after in-flight collision.
+    expect((await mcpCall(cNext.access_token)).status).toBe(200);
+    const cR2 = await formPost("/oauth/token", {
+      grant_type: "refresh_token",
+      refresh_token: cNext.refresh_token,
+      client_id: concurrentClient.client.client_id,
+      resource,
+    });
+    expect(cR2.status).toBe(200);
+    const cNext2 = await cR2.json<{
+      access_token: string;
+      refresh_token: string;
+    }>();
+
+    // Post-rotation replay of cRt0 AFTER rotation still revokes the entire family.
+    const postRotationReplay = await formPost("/oauth/token", {
+      grant_type: "refresh_token",
+      refresh_token: cRt0,
+      client_id: concurrentClient.client.client_id,
+      resource,
+    });
+    expect(postRotationReplay.status).toBe(400);
+    expect((await mcpCall(cNext2.access_token)).status).toBe(401);
+
+    // --- 3. Verify complete /oauth/token structured logs & zero secret leakage ---
+    expect(
+      logs.some(
+        (l) =>
+          l.event === "mcp.oauth.token.issued" &&
+          l.oauthGrantType === "authorization_code",
+      ),
+    ).toBe(true);
+    expect(
+      logs.some(
+        (l) =>
+          l.event === "mcp.oauth.token.refreshed" &&
+          l.oauthGrantType === "refresh_token",
+      ),
+    ).toBe(true);
+    expect(
+      logs.some(
+        (l) =>
+          l.event === "mcp.oauth.refresh_replay_revoked" &&
+          l.oauthReason === "refresh_token_replayed",
+      ),
+    ).toBe(true);
+    expect(
+      logs.some(
+        (l) =>
+          l.event === "mcp.oauth.refresh_concurrent_conflict" &&
+          l.oauthReason === "refresh_token_concurrent_conflict",
+      ),
+    ).toBe(true);
+    expect(
+      logs.some(
+        (l) =>
+          l.event === "mcp.oauth.error" &&
+          l.status === 401 &&
+          l.oauthCategory === "client-authentication",
+      ),
+    ).toBe(true);
+    expect(logs.every((l) => Boolean(l.requestId))).toBe(true);
+    const serializedLogs = JSON.stringify(logs);
+    expect(serializedLogs).not.toContain(conf.client.client_secret!);
+    expect(serializedLogs).not.toContain(rt0);
+    expect(serializedLogs).not.toContain(t2.access_token);
+    expect(serializedLogs).not.toContain(proof);
+  });
+
+  it("serializes same-family DO mutations without blocking unrelated reads/refreshes and separates OAuth storage 503 vs delegation 401 logs", async () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const loggedApp = createMcpWorkerApp({
+      logSink: (entry) => logs.push(entry),
+    });
+    const keys = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    if (!("privateKey" in keys)) throw new Error("Expected key pair");
+    const envWithKey: McpWorkerBindings = {
+      ...bindings,
+      MCP_DELEGATION_PRIVATE_JWK: JSON.stringify(
+        await crypto.subtle.exportKey("jwk", keys.privateKey),
+      ),
+    };
+
+    // Setup two independent public clients / token families.
+    const setupFamily = async (name: string) => {
+      const reg = await loggedApp.request(
+        origin + "/oauth/register",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "cf-connecting-ip": "198.51.100.30",
+          },
+          body: JSON.stringify({
+            client_name: name,
+            redirect_uris: [redirect],
+            token_endpoint_auth_method: "none",
+            grant_types: ["authorization_code", "refresh_token"],
+          }),
+        },
+        envWithKey,
+        createExecutionContext(),
+      );
+      const { client_id: clientId } = await reg.json<{ client_id: string }>();
+      const verifier = "b".repeat(48);
+      const codeChallenge = btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(verifier),
+            ),
+          ),
+        ),
+      )
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replaceAll("=", "");
+      const page = await loggedApp.request(
+        origin +
+          "/authorize?" +
+          new URLSearchParams({
+            client_id: clientId,
+            redirect_uri: redirect,
+            response_type: "code",
+            scope: "poros:read offline_access",
+            resource,
+            state: name,
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+          }),
+        undefined,
+        envWithKey,
+        createExecutionContext(),
+      );
+      const handle = (await page.text()).match(
+        /name="handle"\s+value="([^"]+)"/,
+      )?.[1];
+      const approved = await loggedApp.request(
+        origin + "/authorize",
+        {
+          method: "POST",
+          headers: {
+            origin,
+            cookie: page.headers.get("set-cookie")!.split(";")[0]!,
+          },
+          body: new URLSearchParams({
+            handle: handle!,
+            decision: "approve",
+            credential: proof,
+          }),
+        },
+        envWithKey,
+        createExecutionContext(),
+      );
+      const callback = await expectCompletion(approved, await approved.text());
+      const tokRes = await loggedApp.request(
+        origin + "/oauth/token",
+        {
+          method: "POST",
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            code: callback.searchParams.get("code")!,
+            client_id: clientId,
+            resource,
+            redirect_uri: redirect,
+            code_verifier: verifier,
+          }),
+        },
+        envWithKey,
+        createExecutionContext(),
+      );
+      expect(tokRes.status).toBe(200);
+      const tokens = await tokRes.json<{
+        access_token: string;
+        refresh_token: string;
+      }>();
+      return { clientId, tokens };
+    };
+
+    const famA = await setupFamily("Barrier-A");
+    const famB = await setupFamily("Barrier-B");
+
+    // Advance famA once so famA has RT0 (previous) and RT1 (refresh).
+    const a1Res = await loggedApp.request(
+      origin + "/oauth/token",
+      {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: famA.tokens.refresh_token,
+          client_id: famA.clientId,
+          resource,
+        }),
+      },
+      envWithKey,
+      createExecutionContext(),
+    );
+    expect(a1Res.status).toBe(200);
+    const a1 = await a1Res.json<{
+      access_token: string;
+      refresh_token: string;
+    }>();
+    const famBAtDigest = await digest(famB.tokens.access_token);
+
+    // Deterministic barrier inside OAuthState DO: pause famA's RT1 -> RT2 mid-KV put,
+    // verify unrelated active() + famB refresh complete immediately, queued Replay(RT0) revokes AT2,
+    // and KV failure releases the lock cleanly.
+    const store = coordinator(envWithKey);
+    const barrierResult = await runInDurableObject(store, async (instance) => {
+      const doEnv = (instance as unknown as { env: McpWorkerBindings }).env;
+      const realKv = doEnv.OAUTH_KV!;
+      const [famAUserId, famAGrantId] = a1.refresh_token.split(":");
+      const famAGrantKey = `grant:${famAUserId}:${famAGrantId}`;
+      let pauseFirstGrantPut = true;
+      let throwNextGrantPut = false;
+      let entered!: () => void;
+      const enteredPromise = new Promise<void>((r) => {
+        entered = r;
+      });
+      let release!: () => void;
+      const releasePromise = new Promise<void>((r) => {
+        release = r;
+      });
+      doEnv.OAUTH_KV = new Proxy(realKv, {
+        get(target, prop, receiver) {
+          if (prop === "put") {
+            return async (
+              key: string,
+              value: string,
+              opts?: KVNamespacePutOptions,
+            ) => {
+              if (throwNextGrantPut && key.startsWith("grant:")) {
+                throwNextGrantPut = false;
+                throw new Error("synthetic KV write failure");
+              }
+              if (pauseFirstGrantPut && key === famAGrantKey) {
+                pauseFirstGrantPut = false;
+                entered();
+                await releasePromise;
+              }
+              return target.put(key, value, opts);
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+
+      try {
+        const refreshA = instance.exchange(
+          new Request(origin + "/oauth/token", {
+            method: "POST",
+            body: new URLSearchParams({
+              grant_type: "refresh_token",
+              refresh_token: a1.refresh_token,
+              client_id: famA.clientId,
+              resource,
+            }),
+          }),
+        );
+        await enteredPromise;
+
+        // While famA holds its family lock across KV I/O:
+        // 1. Unrelated read-only active() succeeds immediately.
+        const bActiveDuringLock = instance.active(famBAtDigest);
+        // 2. Unrelated famB refresh succeeds immediately without blocking on famA.
+        const refreshB = await instance.exchange(
+          new Request(origin + "/oauth/token", {
+            method: "POST",
+            body: new URLSearchParams({
+              grant_type: "refresh_token",
+              refresh_token: famB.tokens.refresh_token,
+              client_id: famB.clientId,
+              resource,
+            }),
+          }),
+        );
+        // 3. Queue Replay(RT0) on famA behind the in-flight RT1 -> RT2 refresh.
+        const replayA = instance.exchange(
+          new Request(origin + "/oauth/token", {
+            method: "POST",
+            body: new URLSearchParams({
+              grant_type: "refresh_token",
+              refresh_token: famA.tokens.refresh_token,
+              client_id: famA.clientId,
+              resource,
+            }),
+          }),
+        );
+
+        release();
+        const [resA, resReplayA] = await Promise.all([refreshA, replayA]);
+        const a2 = await resA.json<{
+          access_token: string;
+          refresh_token: string;
+        }>();
+        const a2ActiveAfterQueuedReplay = instance.active(
+          await digest(a2.access_token),
+        );
+
+        // 4. Fault injection: KV throw releases lock map cleanly.
+        const bNext = await refreshB.json<{ refresh_token: string }>();
+        throwNextGrantPut = true;
+        let kvFailed = false;
+        try {
+          await instance.exchange(
+            new Request(origin + "/oauth/token", {
+              method: "POST",
+              body: new URLSearchParams({
+                grant_type: "refresh_token",
+                refresh_token: bNext.refresh_token,
+                client_id: famB.clientId,
+                resource,
+              }),
+            }),
+          );
+        } catch {
+          kvFailed = true;
+        }
+        const locksSizeAfterThrow = (
+          instance as unknown as { locks: Map<string, Promise<void>> }
+        ).locks.size;
+
+        return {
+          bActiveDuringLock,
+          refreshBStatus: refreshB.status,
+          resAStatus: resA.status,
+          resReplayAStatus: resReplayA.status,
+          a2ActiveAfterQueuedReplay,
+          kvFailed,
+          locksSizeAfterThrow,
+        };
+      } finally {
+        doEnv.OAUTH_KV = realKv;
+      }
+    });
+
+    expect(barrierResult).toEqual({
+      bActiveDuringLock: true,
+      refreshBStatus: 200,
+      resAStatus: 200,
+      resReplayAStatus: 400,
+      a2ActiveAfterQueuedReplay: false,
+      kvFailed: true,
+      locksSizeAfterThrow: 0,
+    });
+
+    // Separate OAuth storage 503 vs Gateway delegation 401 attribution on /mcp.
+    const brokenOAuthStateEnv: McpWorkerBindings = {
+      ...envWithKey,
+      OAUTH_STATE: {
+        getByName: () => ({
+          active: async () => {
+            throw new Error("DO unavailable");
+          },
+          exchangeWithTelemetry: async () => {
+            throw new Error("DO unavailable");
+          },
+        }),
+      } as unknown as McpWorkerBindings["OAUTH_STATE"],
+    };
+    const storage503 = await loggedApp.request(
+      origin + "/mcp",
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + famB.tokens.access_token,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      },
+      brokenOAuthStateEnv,
+      createExecutionContext(),
+    );
+    expect(storage503.status).toBe(503);
+    expect(
+      ((await storage503.json()) as { error: { code: string } }).error.code,
+    ).toBe("SERVICE_UNAVAILABLE");
+    expect(
+      logs.some(
+        (l) =>
+          l.event === "mcp.oauth.storage_unavailable" &&
+          l.failureKind === "oauth_storage_unavailable",
+      ),
+    ).toBe(true);
+
+    const tokenEndpoint503 = await loggedApp.request(
+      origin + "/oauth/token",
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "grant_type=refresh_token&refresh_token=x&client_id=c",
+      },
+      brokenOAuthStateEnv,
+      createExecutionContext(),
+    );
+    expect(tokenEndpoint503.status).toBe(503);
+    expect(
+      logs.some(
+        (l) =>
+          l.event === "mcp.oauth.unavailable" &&
+          l.route === "/oauth/token" &&
+          l.status === 503,
+      ),
+    ).toBe(true);
+
+    // Gateway delegation 401 logs mcp.oauth.delegation_rejected (distinct from OAuth AT 401).
+    const rejectingGatewayEnv: McpWorkerBindings = {
+      ...envWithKey,
+      GATEWAY: {
+        async fetch(input, init) {
+          const req = new Request(input, init);
+          if (new URL(req.url).pathname === "/health") {
+            return Response.json({
+              status: "ok",
+              apiVersion: "v1",
+              contractVersion: "1.2.0",
+            });
+          }
+          return Response.json(
+            { error: { code: "AUTHENTICATION_FAILED", message: "bad sig" } },
+            { status: 401 },
+          );
+        },
+      },
+    };
+    const delegation401 = await loggedApp.request(
+      origin + "/mcp",
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + famB.tokens.access_token,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      },
+      rejectingGatewayEnv,
+      createExecutionContext(),
+    );
+    expect(delegation401.status).toBe(401);
+    expect(
+      logs.some(
+        (l) =>
+          l.event === "mcp.oauth.delegation_rejected" &&
+          l.oauthCategory === "gateway-delegation",
+      ),
+    ).toBe(true);
   });
 });
 
