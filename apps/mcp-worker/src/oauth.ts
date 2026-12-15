@@ -1,5 +1,6 @@
 import { GatewayClient } from "@workspace/gateway-client";
 import {
+  DELEGATION_ISSUANCE_TTL_MS,
   delegationBodyHash,
   signDelegation,
   isGatewayContractCompatible,
@@ -295,10 +296,11 @@ export function modeAuthenticator(): McpRequestAuthenticator {
               env,
             )
           : null;
+      const nowMs = () => (deps.now?.() ?? new Date()).getTime();
       if (
         !verified ||
         verified.audience !== resource ||
-        verified.expiresAt * 1000 <= Date.now()
+        verified.expiresAt * 1000 <= nowMs()
       )
         return {
           ok: false,
@@ -330,14 +332,28 @@ export function modeAuthenticator(): McpRequestAuthenticator {
       const principalId = verified.props.principalId;
       const transport = resolveGatewayTransport(env, config, deps);
       const marker = "poros-delegation-context";
+      const remainingMs = lifecycle?.remainingMs();
+      const healthTimeoutMs =
+        remainingMs !== undefined
+          ? Math.max(
+              100,
+              Math.min(config.requestDeadlineMs, Math.floor(remainingMs)),
+            )
+          : config.requestDeadlineMs;
       const client = new GatewayClient(
         {
           baseUrl: transport.baseUrl,
           token: marker,
           allowInsecureLocalhost: transport.allowInsecureLocalhost,
-          timeoutMs: config.requestDeadlineMs,
+          timeoutMs: healthTimeoutMs,
         },
-        { fetch: transport.fetch },
+        {
+          fetch: transport.fetch,
+          ...(context?.correlationId
+            ? { correlationId: context.correlationId }
+            : {}),
+          ...(deps.now ? { now: () => deps.now!().getTime() } : {}),
+        },
       );
       const health = await client.health(lifecycle?.signal);
       if (
@@ -362,7 +378,22 @@ export function modeAuthenticator(): McpRequestAuthenticator {
           (!verified.scope.includes("poros:search") || inner.method !== "POST")
         )
           throw new Error("Scope denied");
-        const body = typeof init?.body === "string" ? init.body : "";
+        let body = "";
+        if (!read) {
+          if (typeof init?.body === "string") body = init.body;
+          else if (init?.body !== undefined && init?.body !== null)
+            body = await inner.clone().text();
+          else if (input instanceof Request) body = await inner.clone().text();
+        }
+        const currentMs = nowMs();
+        const exp = Math.floor(
+          Math.min(
+            currentMs + DELEGATION_ISSUANCE_TTL_MS,
+            verified.expiresAt * 1000,
+            lifecycle?.deadlineAtMs ?? Infinity,
+          ),
+        );
+        if (exp <= currentMs) throw new Error("Delegation expired");
         inner.headers.set(
           "authorization",
           await signDelegation(
@@ -375,11 +406,7 @@ export function modeAuthenticator(): McpRequestAuthenticator {
               path,
               body: await delegationBodyHash(body),
               scope: read ? "poros:read" : "poros:search",
-              exp: Math.min(
-                Date.now() + 30000,
-                verified.expiresAt * 1000,
-                lifecycle?.deadlineAtMs ?? Infinity,
-              ),
+              exp,
             },
             JSON.parse(env.MCP_DELEGATION_PRIVATE_JWK!),
           ),

@@ -176,6 +176,30 @@ describe("Gateway Security Regression Suite (v0.5.0)", () => {
     );
     expect(goodRes.status).toBe(200);
 
+    // 1b. Pretty-printed JSON body matches the hash of the exact wire text (not re-serialized JSON).
+    const prettyBodyText = JSON.stringify(
+      { operation: "search", input: { query: { text: "Frontend" }, limit: 5 } },
+      null,
+      2,
+    );
+    const prettyHeader = await signDelegation(
+      { ...baseClaims, body: await delegationBodyHash(prettyBodyText) },
+      privateJwk,
+    );
+    const prettyRes = await app.request(
+      "http://gateway.test/v1/providers/mock/execute",
+      {
+        method: "POST",
+        headers: {
+          Authorization: prettyHeader,
+          "Content-Type": "application/json",
+        },
+        body: prettyBodyText,
+      },
+      envWithDelegation,
+    );
+    expect(prettyRes.status).toBe(200);
+
     // 2. Tampered body hash rejected (401).
     const tamperedBody = JSON.stringify({
       operation: "search",

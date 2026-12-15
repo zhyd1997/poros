@@ -358,8 +358,7 @@ export function createExecuteRoute(deps: GatewayRuntimeDeps) {
     if (
       delegation &&
       (delegation.exp <= now().getTime() ||
-        delegation.body !==
-          (await delegationBodyHash(JSON.stringify(bodyRead.value))))
+        delegation.body !== (await delegationBodyHash(bodyRead.rawText)))
     ) {
       return jsonGatewayError(c, {
         code: "AUTHENTICATION_FAILED",

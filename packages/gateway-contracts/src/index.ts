@@ -94,6 +94,8 @@ export { resolveServiceIdentity, type BuildIdentityEnv } from "./identity.js";
 
 export { sanitizeCorrelationId } from "./correlation.js";
 export {
+  DELEGATION_ISSUANCE_TTL_MS,
+  DELEGATION_MAX_TTL_MS,
   delegationBodyHash,
   signDelegation,
   verifyDelegation,

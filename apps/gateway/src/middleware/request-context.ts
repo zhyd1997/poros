@@ -115,7 +115,7 @@ export async function readBoundedRequestJson(
   request: Request,
   maxBytes: number = GATEWAY_LIMITS.maxRequestBodyBytes,
 ): Promise<
-  | { ok: true; value: unknown }
+  | { ok: true; value: unknown; rawText: string }
   | { ok: false; reason: "too-large" | "invalid-json" }
 > {
   if (!request.body) {
@@ -145,7 +145,7 @@ export async function readBoundedRequestJson(
   }
 
   try {
-    return { ok: true, value: JSON.parse(text) };
+    return { ok: true, value: JSON.parse(text), rawText: text };
   } catch {
     return { ok: false, reason: "invalid-json" };
   }
