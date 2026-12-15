@@ -23,13 +23,13 @@ When `MCP_AUTH_MODE` is `oauth` or `hybrid`, the MCP Worker is both the protecte
 
 Implemented properties:
 
-- Dynamic client registration accepts up to eight HTTPS redirect URIs, with no userinfo and no fragment. Registration does not create a principal or a quota. The registration limit is 100 successful admissions per UTC day. Client records live 90 days.
+- Dynamic client registration accepts up to eight HTTPS redirect URIs, with no control characters, no userinfo, and no fragment. Registration does not create a principal or a quota. Admission runs after metadata validation and enforces a per-caller cap of 20 and a global cap of 100 successful admissions per UTC day. Client records live 90 days.
 - Authorization requires PKCE `S256` and the `poros:read` scope. Unknown scopes are rejected. Protected-resource metadata and the initial MCP challenge advertise `poros:read` and `poros:search` so clients without reliable step-up can request search up front. `offline_access` remains an optional refresh grant and is not a resource permission.
 - Consent posts must come from the issuer origin. The consent page uses `Referrer-Policy: same-origin`. Redirects back to the client use `no-referrer`. `Origin: null` and cross-origin posts are rejected.
 - Consent and completion HTML use `default-src 'none'`, hashed `style-src`, consent `form-action 'self'`, and a per-response nonce for the completion navigation script. External footer links set `noreferrer`.
-- Callback URLs must match the registered HTTPS redirect URI. Non-OAuth query parameters are compared as an exact multiset. Unexpected parameters and ambiguous OAuth response combinations are rejected.
+- Callback URLs must match the registered HTTPS redirect URI. Non-OAuth query parameters are compared as an exact multiset. Unexpected parameters and ambiguous OAuth response combinations are rejected. Oversized authorization requests whose callback would exceed 4,096 characters are rejected before starting consent.
 - The browser credential (Poros Access Token) is sent only to the Gateway capabilities endpoint and then discarded. Poros stores an opaque subject and the verified principal id.
-- Authorization codes last five minutes and are single-use. Refresh tokens are single-use even during the provider’s previous-token retry window. A lost token response can require a new consent.
+- Authorization codes last five minutes and are single-use. Refresh tokens are single-use even during the provider’s previous-token retry window; replaying a rotated refresh token immediately revokes the entire token family (active access and refresh tokens). A lost token response can require a new consent.
 - Access tokens default to 15 minutes (maximum 1 hour). Refresh tokens default to 30 days. Revocation uses the token endpoint and the RFC 7009 form. Revocation is written to the Durable Object before the response returns.
 - Public issuers accept a token only for the exact canonical origin and `/mcp` path. The issuer is configuration, not a forwarded host header.
 
@@ -41,7 +41,7 @@ Gateway Bearer tokens are high-entropy strings (`pgw_` plus 32 random bytes from
 
 OAuth access tokens are opaque tokens from the authorization server. The MCP Worker checks the resource, the Durable Object allowlist, expiry, and scopes on every request. It does not cache a successful check across requests.
 
-Delegations are `Poros-Delegation` credentials signed with ECDSA P-256 and SHA-256. The Gateway checks issuer, audience, key id, expiry, HTTP method, path, and the SHA-256 of the body. Expiry is at most 30 seconds and cannot outlive the access token or the MCP deadline. The same request can be replayed inside that window. TLS or a Service Binding protects the hop. There is no separate replay cache.
+Delegations are `Poros-Delegation` credentials signed with ECDSA P-256 and SHA-256. The Gateway checks issuer, audience, key id, expiry, HTTP method, path, and the SHA-256 of the raw wire request body. The MCP Worker mints delegations with a 25-second default TTL (leaving 5 seconds of clock-skew headroom under the Gateway’s strict 30-second verification ceiling), and expiry can never outlive the access token or the MCP deadline. The same request can be replayed inside that window. TLS or a Service Binding protects the hop. There is no separate replay cache.
 
 ## Signing keys
 

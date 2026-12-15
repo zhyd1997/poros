@@ -131,9 +131,10 @@ pnpm --filter @workspace/gateway exec wrangler secret list --env production
 
 - `MCP_DELEGATION_PRIVATE_JWK` is not a P-256 JWK, or `MCP_DELEGATION_KID` does not match a public key in `GATEWAY_DELEGATION_KEYS`.
 - The public ring contains a private `d` parameter. Verification rejects that entry.
-- Issuer, audience, HTTP method, path, or body hash does not match the signed claims.
-- The delegation is older than 30 seconds, or older than the access token or the MCP deadline.
+- Issuer, audience, HTTP method, path, or raw request body hash does not match the signed claims.
+- The delegation expired, or clock skew between the MCP Worker and Gateway pushed `exp` beyond the Gateway’s 30-second verification ceiling (MCP mints delegations at 25 seconds by default to tolerate up to 5 seconds of forward clock skew).
 - The OAuth path calls `GET /v1/capabilities` or `POST /v1/providers/<id>/execute` only. Other paths fail verification.
+- Check MCP Worker structured logs for `mcp.oauth.error`, `mcp.oauth.rate_limited`, `mcp.oauth.unauthorized`, and `mcp.oauth.insufficient_scope`.
 
 **Checks.** Confirm Gateway health reports contract `1.2.0`. Confirm the key id in MCP vars exists in the public ring. Offline coverage of a signed delegation is `pnpm --filter @workspace/mcp-worker test:e2e`. That command uses local Workers and the mock provider. It does not call production.
 
