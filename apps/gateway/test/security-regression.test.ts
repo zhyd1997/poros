@@ -126,7 +126,13 @@ describe("Gateway Security Regression Suite (v0.5.0)", () => {
   it("enforces delegation cryptographic, audience, method, path, body-hash, TTL, and public-only JWK ring checks", async () => {
     const { privateJwk, publicJwk } = await makeSigningKeys();
     const otherKeys = await makeSigningKeys();
-    const principalsConfig = await buildPrincipals();
+    const basePrincipals = await buildPrincipals();
+    const principalsConfig: PrincipalsConfig = {
+      ...basePrincipals,
+      principals: basePrincipals.principals.map((p) =>
+        p.id === "sec-agent-full" ? { ...p, dailyQuotaUnits: 5 } : p,
+      ),
+    };
     const app = createGatewayApp({
       now: FIXED_NOW,
       principalsConfig,
@@ -175,6 +181,77 @@ describe("Gateway Security Regression Suite (v0.5.0)", () => {
       envWithDelegation,
     );
     expect(goodRes.status).toBe(200);
+
+    // 1b. Pretty-printed JSON body matches the hash of the exact wire text (not re-serialized JSON).
+    const prettyBodyText = JSON.stringify(
+      { operation: "search", input: { query: { text: "Frontend" }, limit: 5 } },
+      null,
+      2,
+    );
+    const prettyHeader = await signDelegation(
+      { ...baseClaims, body: await delegationBodyHash(prettyBodyText) },
+      privateJwk,
+    );
+    const prettyRes = await app.request(
+      "http://gateway.test/v1/providers/mock/execute",
+      {
+        method: "POST",
+        headers: {
+          Authorization: prettyHeader,
+          "Content-Type": "application/json",
+        },
+        body: prettyBodyText,
+      },
+      envWithDelegation,
+    );
+    expect(prettyRes.status).toBe(200);
+
+    // 1c. UTF-8 BOM and Unicode / escaped JSON wire bytes match exact raw byte hashes.
+    const bomBodyBytes = new Uint8Array([
+      0xef,
+      0xbb,
+      0xbf,
+      ...new TextEncoder().encode(
+        '{"operation":"search","input":{"query":{"text":"Caf\\u00e9 \u4e2d\u6587"},"limit":5}}',
+      ),
+    ]);
+    const bomHeader = await signDelegation(
+      { ...baseClaims, body: await delegationBodyHash(bomBodyBytes) },
+      privateJwk,
+    );
+    const bomRes = await app.request(
+      "http://gateway.test/v1/providers/mock/execute",
+      {
+        method: "POST",
+        headers: {
+          Authorization: bomHeader,
+          "Content-Type": "application/json",
+        },
+        body: bomBodyBytes,
+      },
+      envWithDelegation,
+    );
+    expect(bomRes.status).toBe(200);
+
+    // 1d. Invalid UTF-8 bytes are rejected fail-closed with 400.
+    const invalidUtf8 = new Uint8Array([0x7b, 0xff, 0xfe, 0x7d]);
+    const invalidUtf8Header = await signDelegation(
+      { ...baseClaims, body: await delegationBodyHash(invalidUtf8) },
+      privateJwk,
+    );
+    const invalidUtf8Res = await app.request(
+      "http://gateway.test/v1/providers/mock/execute",
+      {
+        method: "POST",
+        headers: {
+          Authorization: invalidUtf8Header,
+          "Content-Type": "application/json",
+        },
+        body: invalidUtf8,
+      },
+      envWithDelegation,
+    );
+    expect(invalidUtf8Res.status).toBe(400);
 
     // 2. Tampered body hash rejected (401).
     const tamperedBody = JSON.stringify({

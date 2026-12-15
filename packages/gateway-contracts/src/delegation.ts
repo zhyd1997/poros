@@ -3,6 +3,10 @@ import { z } from "zod";
 const text = new TextEncoder();
 const algorithm = { name: "ECDSA", namedCurve: "P-256" };
 const signatureAlgorithm = { name: "ECDSA", hash: "SHA-256" };
+/** Maximum delegation validity enforced by Gateway verification (ms). */
+export const DELEGATION_MAX_TTL_MS = 30_000;
+/** Default issuance TTL leaving 5s forward clock-skew headroom below the 30s ceiling. */
+export const DELEGATION_ISSUANCE_TTL_MS = 25_000;
 const claimsSchema = z.strictObject({
   iss: z.string().min(1).max(256),
   aud: z.string().min(1).max(256),
@@ -28,8 +32,9 @@ function decode(encoded: string) {
     (c) => c.charCodeAt(0),
   );
 }
-export async function delegationBodyHash(body: string) {
-  const hash = await crypto.subtle.digest("SHA-256", text.encode(body));
+export async function delegationBodyHash(body: string | Uint8Array) {
+  const bytes = typeof body === "string" ? text.encode(body) : body;
+  const hash = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
   return Array.from(new Uint8Array(hash), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
@@ -88,7 +93,7 @@ export async function verifyDelegation(
       claims.iss !== policy.issuer ||
       claims.aud !== policy.audience ||
       claims.exp <= now ||
-      claims.exp > now + 30000 ||
+      claims.exp > now + DELEGATION_MAX_TTL_MS ||
       claims.method !== method ||
       claims.path !== path
     )

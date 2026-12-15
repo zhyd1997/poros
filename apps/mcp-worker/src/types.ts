@@ -7,7 +7,8 @@ export type McpGatewayTransportMode = "http" | "service-binding";
 export type McpFailureKind =
   | GatewayClientFailureKind
   | "service_binding_missing"
-  | "service_binding_invalid";
+  | "service_binding_invalid"
+  | "oauth_storage_unavailable";
 
 export interface RateLimiterBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -22,6 +23,8 @@ export interface McpWorkerBindings {
   MCP_OAUTH_ISSUER?: string;
   MCP_OAUTH_ACCESS_TTL?: string;
   MCP_OAUTH_REFRESH_TTL?: string;
+  MCP_OAUTH_DCR_DAILY_LIMIT?: string;
+  MCP_OAUTH_DCR_PER_CALLER_DAILY_LIMIT?: string;
   MCP_LEGACY_TOKEN_DIGESTS?: string;
   OAUTH_KV?: KVNamespace;
   OAUTH_STATE?: DurableObjectNamespace<import("./oauth-state.js").OAuthState>;
@@ -59,7 +62,15 @@ export interface AuthenticatedMcpCaller {
   readonly capabilities: CapabilitiesResponse;
 }
 
-export type McpWorkerRouteLabel = "/health" | "/mcp" | "unknown";
+export type McpWorkerRouteLabel =
+  | "/health"
+  | "/mcp"
+  | "/authorize"
+  | "/oauth/register"
+  | "/oauth/token"
+  | "/.well-known/oauth-authorization-server"
+  | "/.well-known/oauth-protected-resource"
+  | "unknown";
 
 export interface McpWorkerLogEntry {
   readonly event: string;
@@ -74,9 +85,15 @@ export interface McpWorkerLogEntry {
   readonly status: number;
   readonly durationMs: number;
   readonly errorCode?: string;
-  /** Bounded OAuth scope diagnostics; never include token material. */
+  /** Bounded OAuth scope and protocol diagnostics; never include token material. */
   readonly requiredScope?: string;
   readonly missingScope?: string;
+  readonly oauthGrantType?:
+    | "authorization_code"
+    | "refresh_token"
+    | "revocation";
+  readonly oauthCategory?: string;
+  readonly oauthReason?: string;
 }
 
 export interface McpWorkerConfig {

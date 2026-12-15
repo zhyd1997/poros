@@ -42,7 +42,8 @@ export type McpAuthResult =
         | "REQUEST_TIMEOUT"
         | "RATE_LIMIT_EXCEEDED"
         | "QUOTA_EXCEEDED"
-        | "GATEWAY_UNAVAILABLE";
+        | "GATEWAY_UNAVAILABLE"
+        | "SERVICE_UNAVAILABLE";
       readonly message: string;
       readonly retryAfterMs?: number;
       readonly wwwAuthenticate?: string;
@@ -50,9 +51,11 @@ export type McpAuthResult =
       readonly failureKind?: McpFailureKind;
       readonly upstreamStatus?: number;
       readonly gatewayRequestId?: string;
-      /** Bounded OAuth scope diagnostics; never include token material. */
+      /** Bounded OAuth scope and protocol diagnostics; never include token material. */
       readonly requiredScope?: string;
       readonly missingScope?: string;
+      readonly oauthCategory?: string;
+      readonly oauthReason?: string;
     };
 
 export interface McpAuthTransportContext {

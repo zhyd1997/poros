@@ -41,6 +41,16 @@ const CREDENTIAL_QUERY_KEYS = new Set([
 export function classifyRoute(path: string): McpWorkerRouteLabel {
   if (path === "/health") return "/health";
   if (path === "/mcp") return "/mcp";
+  if (path === "/authorize") return "/authorize";
+  if (path === "/oauth/register") return "/oauth/register";
+  if (path === "/oauth/token") return "/oauth/token";
+  if (path === "/.well-known/oauth-authorization-server")
+    return "/.well-known/oauth-authorization-server";
+  if (
+    path === "/.well-known/oauth-protected-resource" ||
+    path === "/.well-known/oauth-protected-resource/mcp"
+  )
+    return "/.well-known/oauth-protected-resource";
   return "unknown";
 }
 
@@ -71,6 +81,15 @@ function buildSafeLogEntry(entry: McpWorkerLogEntry): McpWorkerLogEntry {
       : {}),
     ...(entry.missingScope !== undefined
       ? { missingScope: entry.missingScope }
+      : {}),
+    ...(entry.oauthGrantType !== undefined
+      ? { oauthGrantType: entry.oauthGrantType }
+      : {}),
+    ...(entry.oauthCategory !== undefined
+      ? { oauthCategory: entry.oauthCategory }
+      : {}),
+    ...(entry.oauthReason !== undefined
+      ? { oauthReason: entry.oauthReason }
       : {}),
   };
 }
@@ -116,6 +135,12 @@ export function jsonMcpError(
     readonly upstreamStatus?: number;
     readonly requiredScope?: string;
     readonly missingScope?: string;
+    readonly oauthGrantType?:
+      | "authorization_code"
+      | "refresh_token"
+      | "revocation";
+    readonly oauthCategory?: string;
+    readonly oauthReason?: string;
     readonly deps: McpWorkerRuntimeDeps;
   },
 ): Response {
@@ -142,6 +167,15 @@ export function jsonMcpError(
         : {}),
       ...(params.missingScope !== undefined
         ? { missingScope: params.missingScope }
+        : {}),
+      ...(params.oauthGrantType !== undefined
+        ? { oauthGrantType: params.oauthGrantType }
+        : {}),
+      ...(params.oauthCategory !== undefined
+        ? { oauthCategory: params.oauthCategory }
+        : {}),
+      ...(params.oauthReason !== undefined
+        ? { oauthReason: params.oauthReason }
         : {}),
     },
     params.deps.logSink,
@@ -338,7 +372,7 @@ export function createRequestHygieneMiddleware(deps: McpWorkerRuntimeDeps) {
         : null;
       const sameOriginConsent =
         c.req.path === "/authorize" &&
-        c.env.MCP_AUTH_MODE !== "bearer" &&
+        (c.env.MCP_AUTH_MODE ?? "bearer") !== "bearer" &&
         originHeader === c.env.MCP_OAUTH_ISSUER;
       if (
         !sameOriginConsent &&
