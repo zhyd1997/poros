@@ -183,7 +183,7 @@ jobs:
               env: { ...process.env, POROS_EXECUTION_MODE: "fixture" },
               stderr: "pipe",
             });
-            const client = new Client({ name: "ci-smoke", version: "0.5.0" });
+            const client = new Client({ name: "ci-smoke", version: "0.5.1" });
             try {
               await client.connect(transport);
               const { tools } = await client.listTools();

@@ -2,7 +2,34 @@
 
 Poros records release notes in this file and keeps detailed engineering reports in `docs/release-0.5.0.md` and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.0`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.1`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.1
+
+OAuth & Gateway Delegation Hardening Patch Release. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`.
+
+### Security
+
+- **Refresh token reuse family revocation**: Replaying a rotated (`previous`) refresh token at `/oauth/token` now immediately revokes the entire token family (invalidating both active access and refresh tokens) before returning `400 invalid_grant` (OAuth 2.1 / RFC 9700).
+- **Validated DCR quota with per-caller cap**: Dynamic Client Registration admission (`OAuthState.admitRegistration`) now runs inside `clientRegistrationCallback` after JSON and metadata validation (including rejecting ASCII control characters in `redirect_uris`) and enforces an atomic per-caller cap of 20/UTC day alongside the 100/UTC day global cap, preventing unauthenticated single-IP exhaustion of the global registration budget.
+- **Constant-time hybrid legacy digest check**: `MCP_LEGACY_TOKEN_DIGESTS` comparison in `hybrid` mode now uses a constant-time scan instead of `Array.includes`.
+
+### Fixed
+
+- **Delegation clock-skew headroom**: MCP Worker now mints `Poros-Delegation` claims with a 25-second default TTL (`DELEGATION_ISSUANCE_TTL_MS`, floored to integer) under the Gateway’s strict 30-second verification ceiling (`DELEGATION_MAX_TTL_MS`), preventing `401` re-authentication loops when clocks differ by up to 5 seconds.
+- **Raw wire body delegation hashing**: Gateway `readBoundedRequestJson` now preserves `rawText` so `/v1/providers/:providerId/execute` hashes exact wire bytes rather than re-serialized JSON; MCP Worker `delegatedFetch` also reads non-string `RequestInit` / `Request` bodies cleanly and propagates correlation IDs and remaining request deadlines to Gateway `/health`.
+- **Non-blocking Durable Object token exchange**: Replaced `ctx.blockConcurrencyWhile()` around external KV I/O in `OAuthState.exchange()` with a keyed in-memory async lock per authorization code or token family, preventing token exchanges or unauthenticated revocation traffic from stalling global read-only `/mcp` allowlist checks (`active()`) or resetting the DO on transient KV errors.
+- **RFC 6749 HTTP Basic client auth alignment**: Aligned `OAuthState.exchange()` Basic header parsing with `application/x-www-form-urlencoded` (`+` → space), required `:` separator, `400 invalid_request` on duplicate Basic + body auth, and `WWW-Authenticate: Basic` on `401 invalid_client`.
+- **OAuth HTTP validation, UX, and observability**:
+  - Normalized `Content-Type` checks on `/authorize` and `/oauth/token` to case-insensitive media-type matching and stripped stale `content-length` headers when reconstructing bounded POST requests.
+  - Added `Allow: GET` on `405` responses for `/.well-known/oauth-protected-resource*`.
+  - Rejected oversized `GET /authorize` requests before `beginConsent()` when the resulting callback URL would exceed `redirectMatchesRegistration`'s 4,096-character ceiling.
+  - Rendered `"rate_limited"` HTML with `Retry-After` on `429` for `/authorize`, forwarded `Set-Cookie` cleanup headers on failed consent POSTs, treated unset `MCP_AUTH_MODE` as `bearer` in Origin middleware, and emitted secret-free structured audit logs (`mcp.oauth.error`, `mcp.oauth.rate_limited`) with bounded OAuth route labels.
+
+### Compatibility & Deployment
+
+- 100% backward compatible across CLI, local stdio MCP, remote Streamable HTTP MCP, Gateway contract `1.2.0`, and `schemaVersion: 1`.
+- Deploy both Gateway (for raw-body delegation hashing) and MCP Worker (for OAuth & delegation hardening) manually after running offline verification. No new secrets, KV namespaces, Durable Objects, or migrations are required.
 
 ## 0.5.0
 
