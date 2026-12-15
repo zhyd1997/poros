@@ -115,7 +115,7 @@ export async function readBoundedRequestJson(
   request: Request,
   maxBytes: number = GATEWAY_LIMITS.maxRequestBodyBytes,
 ): Promise<
-  | { ok: true; value: unknown; rawText: string }
+  | { ok: true; value: unknown; rawText: string; rawBytes: Uint8Array }
   | { ok: false; reason: "too-large" | "invalid-json" }
 > {
   if (!request.body) {
@@ -123,6 +123,7 @@ export async function readBoundedRequestJson(
   }
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   let text = "";
   try {
@@ -134,6 +135,7 @@ export async function readBoundedRequestJson(
         await reader.cancel().catch(() => {});
         return { ok: false, reason: "too-large" };
       }
+      chunks.push(value);
       text += decoder.decode(value, { stream: true });
     }
     text += decoder.decode();
@@ -144,8 +146,15 @@ export async function readBoundedRequestJson(
     reader.releaseLock();
   }
 
+  const rawBytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    rawBytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
   try {
-    return { ok: true, value: JSON.parse(text), rawText: text };
+    return { ok: true, value: JSON.parse(text), rawText: text, rawBytes };
   } catch {
     return { ok: false, reason: "invalid-json" };
   }

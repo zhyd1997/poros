@@ -32,8 +32,9 @@ function decode(encoded: string) {
     (c) => c.charCodeAt(0),
   );
 }
-export async function delegationBodyHash(body: string) {
-  const hash = await crypto.subtle.digest("SHA-256", text.encode(body));
+export async function delegationBodyHash(body: string | Uint8Array) {
+  const bytes = typeof body === "string" ? text.encode(body) : body;
+  const hash = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
   return Array.from(new Uint8Array(hash), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
