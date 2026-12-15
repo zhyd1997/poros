@@ -228,6 +228,9 @@ async function htmlErrorResponse(
     "x-frame-options": "DENY",
     "content-security-policy": await errorPageCsp(),
   });
+  if (requestId) {
+    headers.set("x-request-id", requestId);
+  }
   if (options?.retryAfterSeconds !== undefined) {
     headers.set("retry-after", String(options.retryAfterSeconds));
   }
@@ -250,7 +253,11 @@ async function authorizeFailure(
 ) {
   if (prefersHtml(request))
     return htmlErrorResponse(kind, status, requestId, { cookieSource });
-  const headers = new Headers({ "cache-control": "no-store" });
+  const headers = new Headers({
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  if (requestId) headers.set("x-request-id", requestId);
   if (cookieSource) copySetCookieHeaders(cookieSource, headers);
   return Response.json(jsonBody, {
     status,
@@ -262,11 +269,17 @@ async function callbackNavigation(
   redirectTo: string,
   redirectUri: string,
   headers: Headers,
+  requestId?: string,
 ) {
   if (!redirectMatchesRegistration(redirectTo, redirectUri)) {
+    const errHeaders = new Headers({
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    if (requestId) errHeaders.set("x-request-id", requestId);
     return Response.json(
       { error: "invalid_request" },
-      { status: 400, headers: { "cache-control": "no-store" } },
+      { status: 400, headers: errHeaders },
     );
   }
   const nonce = callbackNonce();
@@ -279,6 +292,7 @@ async function callbackNavigation(
   headers.set("x-content-type-options", "nosniff");
   headers.set("x-frame-options", "DENY");
   headers.set("content-security-policy", await completionPageCsp(nonce));
+  if (requestId) headers.set("x-request-id", requestId);
   return new Response(
     String(
       await completionDocument(
@@ -332,34 +346,66 @@ export function modeAuthenticator(): McpRequestAuthenticator {
       }
       const token = "token" in extracted ? extracted.token : undefined;
       const resource = issuer(env) + "/mcp";
-      const verified =
-        presentedResourceMatches(request.url, resource) &&
-        token &&
-        (await coordinator(env).active(await digest(token)))
-          ? await oauthServer(env).validateToken<{ principalId: string }>(
-              resource,
-              token,
-              env,
-            )
-          : null;
+      const resourceMatches = presentedResourceMatches(request.url, resource);
+      let isActive = false;
+      let verified: Awaited<
+        ReturnType<ReturnType<typeof oauthServer>["validateToken"]>
+      > = null;
+      if (resourceMatches && token) {
+        try {
+          isActive = await coordinator(env).active(await digest(token));
+          if (isActive) {
+            verified = await oauthServer(env).validateToken<{
+              principalId: string;
+            }>(resource, token, env);
+          }
+        } catch {
+          return {
+            ok: false,
+            status: 503,
+            code: "SERVICE_UNAVAILABLE",
+            message: "OAuth verification storage is temporarily unavailable.",
+            reasonEvent: "mcp.oauth.storage_unavailable",
+            failureKind: "oauth_storage_unavailable",
+            oauthCategory: "protected-resource",
+            oauthReason: "oauth_storage_unavailable",
+          };
+        }
+      }
       const nowMs = () => (deps.now?.() ?? new Date()).getTime();
       if (
         !verified ||
         verified.audience !== resource ||
         verified.expiresAt * 1000 <= nowMs()
-      )
+      ) {
+        const oauthReason = !token
+          ? "error" in extracted && extracted.error === "malformed"
+            ? "token_malformed"
+            : "token_missing"
+          : !resourceMatches
+            ? "resource_mismatch"
+            : !isActive
+              ? "token_inactive_or_revoked"
+              : !verified
+                ? "token_invalid_or_expired"
+                : verified.audience !== resource
+                  ? "audience_mismatch"
+                  : "token_expired";
         return {
           ok: false,
           status: 401,
           code: "AUTHENTICATION_FAILED",
           message: "OAuth authorization required.",
           reasonEvent: "mcp.oauth.unauthorized",
+          oauthCategory: "protected-resource",
+          oauthReason,
           wwwAuthenticate: challenge(
             env,
             defaultResourceChallengeScope,
             header ? "invalid_token" : undefined,
           ),
         };
+      }
       if (!verified.scope.includes("poros:read"))
         return {
           ok: false,
@@ -375,7 +421,8 @@ export function modeAuthenticator(): McpRequestAuthenticator {
             "insufficient_scope",
           ),
         };
-      const principalId = verified.props.principalId;
+      const principalId = (verified.props as { principalId: string })
+        .principalId;
       const transport = resolveGatewayTransport(env, config, deps);
       const marker = "poros-delegation-context";
       const remainingMs = lifecycle?.remainingMs();
@@ -424,12 +471,16 @@ export function modeAuthenticator(): McpRequestAuthenticator {
           (!verified.scope.includes("poros:search") || inner.method !== "POST")
         )
           throw new Error("Scope denied");
-        let body = "";
+        let body: string | Uint8Array = "";
         if (!read) {
           if (typeof init?.body === "string") body = init.body;
+          else if (init?.body instanceof Uint8Array) body = init.body;
+          else if (init?.body instanceof ArrayBuffer)
+            body = new Uint8Array(init.body);
           else if (init?.body !== undefined && init?.body !== null)
-            body = await inner.clone().text();
-          else if (input instanceof Request) body = await inner.clone().text();
+            body = new Uint8Array(await inner.clone().arrayBuffer());
+          else if (input instanceof Request)
+            body = new Uint8Array(await inner.clone().arrayBuffer());
         }
         const currentMs = nowMs();
         const exp = Math.floor(
@@ -476,6 +527,9 @@ export function modeAuthenticator(): McpRequestAuthenticator {
         return result.status === 401
           ? {
               ...result,
+              reasonEvent: "mcp.oauth.delegation_rejected",
+              oauthCategory: "gateway-delegation",
+              oauthReason: "delegation_rejected",
               wwwAuthenticate: challenge(
                 env,
                 defaultResourceChallengeScope,
@@ -554,7 +608,11 @@ export function registerOAuth(
               c.get("requestId"),
               { retryAfterSeconds },
             );
-          const headers = new Headers({ "cache-control": "no-store" });
+          const headers = new Headers({
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "x-request-id": c.get("requestId"),
+          });
           if (retryAfterSeconds !== undefined) {
             headers.set("retry-after", String(retryAfterSeconds));
           }
@@ -577,6 +635,12 @@ export function registerOAuth(
               status: info.status,
               durationMs: elapsedMs(),
               errorCode: info.code,
+              ...(info.internal
+                ? {
+                    oauthCategory: info.internal.category,
+                    oauthReason: info.internal.reason,
+                  }
+                : {}),
             },
             deps.logSink,
           );
@@ -620,11 +684,17 @@ export function registerOAuth(
         if (url.pathname === "/authorize") {
           if (req.method === "GET") {
             const auth = await api.parseAuthRequest(req);
+            const callbackPreview = new URLSearchParams();
+            if (auth.state) callbackPreview.set("state", auth.state);
+            callbackPreview.set("iss", origin);
+            // Reserve 512 chars for `?`/`&`, `code=<userId>:<grantId>:<secret>`,
+            // and separators so URLSearchParams encoding (which expands
+            // `! ' ( ) *` to 3 bytes) can never exceed redirectMatchesRegistration's 4096 cap.
             if (
               auth.redirectUri.length +
-                encodeURIComponent(auth.state ?? "").length +
-                origin.length >
-              3584
+                callbackPreview.toString().length +
+                512 >
+              4096
             ) {
               return authorizeFailure(
                 req,
@@ -650,6 +720,8 @@ export function registerOAuth(
                   ),
                   "referrer-policy": "no-referrer",
                   "cache-control": "no-store",
+                  "x-content-type-options": "nosniff",
+                  "x-request-id": c.get("requestId"),
                 },
               });
             }
@@ -664,6 +736,7 @@ export function registerOAuth(
             headers.set("referrer-policy", "same-origin");
             headers.set("x-content-type-options", "nosniff");
             headers.set("x-frame-options", "DENY");
+            headers.set("x-request-id", c.get("requestId"));
             headers.set("content-security-policy", await consentPageCsp());
             return new Response(
               String(
@@ -710,6 +783,7 @@ export function registerOAuth(
               denied.redirectTo,
               denied.request.redirectUri,
               denied.headers,
+              c.get("requestId"),
             );
           }
           const consent = await api.approveConsent(req, handle);
@@ -774,33 +848,96 @@ export function registerOAuth(
             completed.redirectTo,
             consent.request.redirectUri,
             consent.headers,
+            c.get("requestId"),
           );
         }
-        let result;
+        let result: Response;
         if (url.pathname === "/oauth/token") {
           if (
             req.method !== "POST" ||
             !isFormUrlEncoded(req.headers.get("content-type"))
-          )
+          ) {
+            emitMcpLog(
+              {
+                event: "mcp.oauth.error",
+                requestId: c.get("requestId"),
+                transport: c.get("config").gatewayTransport,
+                method: c.req.method,
+                route: routeLabel,
+                status: 400,
+                durationMs: elapsedMs(),
+                errorCode: "invalid_request",
+                oauthCategory: "token-endpoint-request",
+                oauthReason:
+                  req.method !== "POST"
+                    ? "method_not_allowed"
+                    : "invalid_content_type",
+              },
+              deps.logSink,
+            );
             return c.json({ error: "invalid_request" }, 400);
-          result = await coordinator(env).exchange(req);
-        } else
+          }
+          const exchanged = await coordinator(env).exchangeWithTelemetry(req);
+          result = exchanged.response;
+          emitMcpLog(
+            {
+              event: exchanged.telemetry.event,
+              requestId: c.get("requestId"),
+              transport: c.get("config").gatewayTransport,
+              method: c.req.method,
+              route: routeLabel,
+              status: exchanged.telemetry.status,
+              durationMs: elapsedMs(),
+              ...(exchanged.telemetry.errorCode !== undefined
+                ? { errorCode: exchanged.telemetry.errorCode }
+                : {}),
+              ...(exchanged.telemetry.grantType !== undefined
+                ? { oauthGrantType: exchanged.telemetry.grantType }
+                : {}),
+              ...(exchanged.telemetry.oauthCategory !== undefined
+                ? { oauthCategory: exchanged.telemetry.oauthCategory }
+                : {}),
+              ...(exchanged.telemetry.oauthReason !== undefined
+                ? { oauthReason: exchanged.telemetry.oauthReason }
+                : {}),
+            },
+            deps.logSink,
+          );
+        } else {
           result = await server.fetch(
             req,
             env,
             c.executionCtx as ExecutionContext,
           );
+        }
         const headers = new Headers(result.headers);
         headers.delete("access-control-allow-origin");
         headers.set("cache-control", "no-store");
+        headers.set("x-content-type-options", "nosniff");
+        headers.set("x-request-id", c.get("requestId"));
         return new Response(result.body, { status: result.status, headers });
       } catch (error) {
         if (error instanceof AuthorizationError) {
+          emitMcpLog(
+            {
+              event: "mcp.oauth.error",
+              requestId: c.get("requestId"),
+              transport: c.get("config").gatewayTransport,
+              method: c.req.method,
+              route: routeLabel,
+              status: error.redirectTo ? 303 : 400,
+              durationMs: elapsedMs(),
+              errorCode: error.code,
+              oauthCategory: "authorization-request",
+            },
+            deps.logSink,
+          );
           if (req.method === "POST" && error.redirectTo && error.redirectUri)
             return callbackNavigation(
               error.redirectTo,
               error.redirectUri,
               new Headers({ "cache-control": "no-store" }),
+              c.get("requestId"),
             );
           // GET failures are ordinary navigations. form-action does not apply.
           if (error.redirectTo)
@@ -810,6 +947,8 @@ export function registerOAuth(
                 location: error.redirectTo,
                 "referrer-policy": "no-referrer",
                 "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+                "x-request-id": c.get("requestId"),
               },
             });
           if (url.pathname === "/authorize" && prefersHtml(req))
@@ -820,6 +959,22 @@ export function registerOAuth(
             );
           return c.json({ error: "invalid_request" }, 400);
         }
+        emitMcpLog(
+          {
+            event: "mcp.oauth.unavailable",
+            requestId: c.get("requestId"),
+            transport: c.get("config").gatewayTransport,
+            method: c.req.method,
+            route: routeLabel,
+            status: 503,
+            durationMs: elapsedMs(),
+            errorCode: "temporarily_unavailable",
+            failureKind: "oauth_storage_unavailable",
+            oauthCategory: "oauth-infrastructure",
+            oauthReason: "storage_or_state_error",
+          },
+          deps.logSink,
+        );
         if (url.pathname === "/authorize" && prefersHtml(req))
           return htmlErrorResponse(
             "temporarily_unavailable",

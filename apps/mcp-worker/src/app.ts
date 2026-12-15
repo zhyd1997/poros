@@ -216,6 +216,8 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           upstreamStatus: authResult.upstreamStatus,
           requiredScope: authResult.requiredScope,
           missingScope: authResult.missingScope,
+          oauthCategory: authResult.oauthCategory,
+          oauthReason: authResult.oauthReason,
           deps: options,
         });
       }
@@ -278,6 +280,8 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           upstreamStatus: authResult.upstreamStatus,
           requiredScope: authResult.requiredScope,
           missingScope: authResult.missingScope,
+          oauthCategory: authResult.oauthCategory,
+          oauthReason: authResult.oauthReason,
           deps: options,
         });
       }

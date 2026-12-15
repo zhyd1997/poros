@@ -82,6 +82,15 @@ function buildSafeLogEntry(entry: McpWorkerLogEntry): McpWorkerLogEntry {
     ...(entry.missingScope !== undefined
       ? { missingScope: entry.missingScope }
       : {}),
+    ...(entry.oauthGrantType !== undefined
+      ? { oauthGrantType: entry.oauthGrantType }
+      : {}),
+    ...(entry.oauthCategory !== undefined
+      ? { oauthCategory: entry.oauthCategory }
+      : {}),
+    ...(entry.oauthReason !== undefined
+      ? { oauthReason: entry.oauthReason }
+      : {}),
   };
 }
 
@@ -126,6 +135,12 @@ export function jsonMcpError(
     readonly upstreamStatus?: number;
     readonly requiredScope?: string;
     readonly missingScope?: string;
+    readonly oauthGrantType?:
+      | "authorization_code"
+      | "refresh_token"
+      | "revocation";
+    readonly oauthCategory?: string;
+    readonly oauthReason?: string;
     readonly deps: McpWorkerRuntimeDeps;
   },
 ): Response {
@@ -152,6 +167,15 @@ export function jsonMcpError(
         : {}),
       ...(params.missingScope !== undefined
         ? { missingScope: params.missingScope }
+        : {}),
+      ...(params.oauthGrantType !== undefined
+        ? { oauthGrantType: params.oauthGrantType }
+        : {}),
+      ...(params.oauthCategory !== undefined
+        ? { oauthCategory: params.oauthCategory }
+        : {}),
+      ...(params.oauthReason !== undefined
+        ? { oauthReason: params.oauthReason }
         : {}),
     },
     params.deps.logSink,

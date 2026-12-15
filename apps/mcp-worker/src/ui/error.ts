@@ -82,6 +82,7 @@ export function oauthUiErrorFromAuthFailure(failure: {
     case "QUOTA_EXCEEDED":
       return "rate_limited";
     case "GATEWAY_UNAVAILABLE":
+    case "SERVICE_UNAVAILABLE":
       return "temporarily_unavailable";
     case "REQUEST_TIMEOUT":
       return "verification_timeout";
