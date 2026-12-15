@@ -160,18 +160,41 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
     );
   }
 
-  async admitRegistration() {
+  async admitRegistration(callerKey?: string) {
     const day = Math.floor(Date.now() / 86400000);
+    const expiry = (day + 1) * 86400000;
     await this.schedule();
-    return (
-      this.sql
-        .exec(
-          "INSERT INTO records(id,expiry,kind) VALUES (?,?,1) ON CONFLICT(id) DO UPDATE SET kind=CAST(kind AS INTEGER)+1 WHERE CAST(kind AS INTEGER)<100 RETURNING id",
-          "registration:" + day,
-          (day + 1) * 86400000,
-        )
-        .toArray().length === 1
-    );
+    return this.ctx.storage.transactionSync(() => {
+      if (callerKey) {
+        const callerAdmitted =
+          this.sql
+            .exec(
+              "INSERT INTO records(id,expiry,kind) VALUES (?,?,1) ON CONFLICT(id) DO UPDATE SET kind=CAST(kind AS INTEGER)+1 WHERE CAST(kind AS INTEGER)<20 RETURNING id",
+              `registration-caller:${day}:${callerKey}`,
+              expiry,
+            )
+            .toArray().length === 1;
+        if (!callerAdmitted) return false;
+      }
+      const globalAdmitted =
+        this.sql
+          .exec(
+            "INSERT INTO records(id,expiry,kind) VALUES (?,?,1) ON CONFLICT(id) DO UPDATE SET kind=CAST(kind AS INTEGER)+1 WHERE CAST(kind AS INTEGER)<100 RETURNING id",
+            "registration:" + day,
+            expiry,
+          )
+          .toArray().length === 1;
+      if (!globalAdmitted) {
+        if (callerKey) {
+          this.sql.exec(
+            "UPDATE records SET kind=CAST(kind AS INTEGER)-1 WHERE id=? AND CAST(kind AS INTEGER)>0",
+            `registration-caller:${day}:${callerKey}`,
+          );
+        }
+        return false;
+      }
+      return true;
+    });
   }
 
   active(id: string) {

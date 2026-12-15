@@ -19,6 +19,7 @@ import {
   coordinator,
   defaultResourceChallengeScope,
   digest,
+  hasControlCharacter,
   issuer,
   metadataPath,
   oauthServer,
@@ -79,14 +80,6 @@ const OAUTH_RESPONSE_PARAMS = new Set([
  * The callback must be the client's exact registered redirect URI, plus OAuth
  * response parameters. Origin, path, and any other registered query must match.
  */
-function hasControlCharacter(value: string) {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
 function nonOauthParamSignature(params: URLSearchParams) {
   const pairs: string[] = [];
   for (const [key, value] of params) {
@@ -468,10 +461,11 @@ export function registerOAuth(
       const origin = issuer(env);
       if (url.origin !== origin || url.href.length > 8192)
         return c.json({ error: "invalid_request" }, 400);
+      const callerKey = extractTrustedCallerKey(c.req.raw);
       if (url.pathname === "/authorize" || c.req.method === "POST") {
         const rate = await checkEdgeRateLimit(
           env.RL_MCP_UNAUTHENTICATED,
-          "oauth:" + url.pathname + ":" + extractTrustedCallerKey(c.req.raw),
+          "oauth:" + url.pathname + ":" + callerKey,
         );
         if (rate.outcome !== "allowed") {
           const status = rate.outcome === "rate-limited" ? 429 : 503;
@@ -484,7 +478,7 @@ export function registerOAuth(
           return c.json({ error: "temporarily_unavailable" }, status);
         }
       }
-      const server = oauthServer(env);
+      const server = oauthServer(env, { callerKey });
       const api = server.getOAuthApi(env);
       let req = c.req.raw;
       if (req.method === "POST") {
@@ -660,12 +654,6 @@ export function registerOAuth(
             consent.headers,
           );
         }
-        if (
-          url.pathname === "/oauth/register" &&
-          req.method === "POST" &&
-          !(await coordinator(env).admitRegistration())
-        )
-          return c.json({ error: "temporarily_unavailable" }, 429);
         let result;
         if (url.pathname === "/oauth/token") {
           if (

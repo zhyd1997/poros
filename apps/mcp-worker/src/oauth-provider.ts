@@ -54,7 +54,30 @@ export async function digest(value: string) {
   ).join("");
 }
 
-export function oauthServer(env: McpWorkerBindings) {
+export function hasControlCharacter(value: string) {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export interface OAuthServerOptions {
+  readonly callerKey?: string;
+  readonly onOAuthError?: (info: {
+    readonly code: string;
+    readonly status: number;
+    readonly internal?: {
+      readonly category: string;
+      readonly reason: string;
+    };
+  }) => void;
+}
+
+export function oauthServer(
+  env: McpWorkerBindings,
+  options: OAuthServerOptions = {},
+) {
   const origin = issuer(env);
   return new OAuthAuthorizationServer<McpWorkerBindings>({
     issuer: origin,
@@ -65,7 +88,7 @@ export function oauthServer(env: McpWorkerBindings) {
     accessTokenTTL: ttl(env.MCP_OAUTH_ACCESS_TTL, 900, 3600),
     refreshTokenTTL: ttl(env.MCP_OAUTH_REFRESH_TTL, 2592000, 2592000),
     clientRegistrationTTL: 90 * 86400,
-    clientRegistrationCallback: ({ clientMetadata: m }) => {
+    clientRegistrationCallback: async ({ clientMetadata: m }) => {
       if (
         !Array.isArray(m.redirect_uris) ||
         !m.redirect_uris.length ||
@@ -74,6 +97,7 @@ export function oauthServer(env: McpWorkerBindings) {
           (uri: unknown) =>
             typeof uri === "string" &&
             uri.length <= 2048 &&
+            !hasControlCharacter(uri) &&
             URL.canParse(uri) &&
             new URL(uri).protocol === "https:" &&
             !new URL(uri).username &&
@@ -88,11 +112,20 @@ export function oauthServer(env: McpWorkerBindings) {
       ) {
         return { description: "Unsupported registration metadata" };
       }
+      if (!(await coordinator(env).admitRegistration(options.callerKey))) {
+        return {
+          code: "temporarily_unavailable",
+          status: 429,
+          description: "Client registration limit reached",
+        };
+      }
     },
     tokenExchangeCallback: ({ requestedScope }) =>
       requestedScope.includes("offline_access") ? {} : { refreshTokenTTL: 0 },
-    onError: ({ code, status, headers }) =>
-      Response.json({ error: code }, { status, headers }),
+    onError: ({ code, status, headers, internal }) => {
+      options.onOAuthError?.({ code, status, internal });
+      return Response.json({ error: code }, { status, headers });
+    },
   });
 }
 
