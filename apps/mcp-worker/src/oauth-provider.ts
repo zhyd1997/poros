@@ -44,6 +44,17 @@ export function ttl(
   return seconds;
 }
 
+export function dcrLimit(
+  raw: string | undefined,
+  fallback: number,
+  maximum = 1000,
+) {
+  const limit = raw === undefined ? fallback : Number(raw);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > maximum)
+    throw new Error("Invalid OAuth DCR limit");
+  return limit;
+}
+
 export async function digest(value: string) {
   const bytes = await crypto.subtle.digest(
     "SHA-256",
@@ -62,16 +73,30 @@ export function hasControlCharacter(value: string) {
   return false;
 }
 
+export interface OAuthErrorInfo {
+  readonly code: string;
+  readonly status: number;
+  readonly internal?: {
+    readonly category: string;
+    readonly reason: string;
+  };
+}
+
 export interface OAuthServerOptions {
   readonly callerKey?: string;
-  readonly onOAuthError?: (info: {
-    readonly code: string;
-    readonly status: number;
-    readonly internal?: {
-      readonly category: string;
-      readonly reason: string;
-    };
-  }) => void;
+  readonly onOAuthError?: (info: OAuthErrorInfo) => void;
+  /**
+   * Optional hook invoked inside `tokenExchangeCallback` after client
+   * authentication and grant ownership checks have passed. Throwing an
+   * `OAuthError("invalid_grant", ...)` causes the provider to revoke the grant
+   * and its tokens in KV before returning `400 invalid_grant`.
+   */
+  readonly beforeTokenExchange?: (options: {
+    readonly grantType: string;
+    readonly clientId: string;
+    readonly userId: string;
+    readonly grantId: string;
+  }) => void | Promise<void>;
 }
 
 export function oauthServer(
@@ -112,7 +137,17 @@ export function oauthServer(
       ) {
         return { description: "Unsupported registration metadata" };
       }
-      if (!(await coordinator(env).admitRegistration(options.callerKey))) {
+      const globalLimit = dcrLimit(env.MCP_OAUTH_DCR_DAILY_LIMIT, 100);
+      const perCallerLimit = Math.min(
+        globalLimit,
+        dcrLimit(env.MCP_OAUTH_DCR_PER_CALLER_DAILY_LIMIT, 20),
+      );
+      if (
+        !(await coordinator(env).admitRegistration(options.callerKey, {
+          globalLimit,
+          perCallerLimit,
+        }))
+      ) {
         return {
           code: "temporarily_unavailable",
           status: 429,
@@ -120,8 +155,19 @@ export function oauthServer(
         };
       }
     },
-    tokenExchangeCallback: ({ requestedScope }) =>
-      requestedScope.includes("offline_access") ? {} : { refreshTokenTTL: 0 },
+    tokenExchangeCallback: async (callbackOptions) => {
+      if (options.beforeTokenExchange) {
+        await options.beforeTokenExchange({
+          grantType: callbackOptions.grantType,
+          clientId: callbackOptions.clientId,
+          userId: callbackOptions.userId,
+          grantId: callbackOptions.grantId,
+        });
+      }
+      return callbackOptions.requestedScope.includes("offline_access")
+        ? {}
+        : { refreshTokenTTL: 0 };
+    },
     onError: ({ code, status, headers, internal }) => {
       options.onOAuthError?.({ code, status, internal });
       return Response.json({ error: code }, { status, headers });
