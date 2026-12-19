@@ -2,7 +2,31 @@
 
 Poros records release notes in this file and keeps detailed engineering reports in `docs/release-0.5.0.md` and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.1`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.2`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.2
+
+OAuth Interoperability & Authentication Metadata Fixes. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`.
+
+### Fixed
+
+- **Host-aware authentication capability metadata (`poros_get_capabilities`)**: Removed hardcoded `oauthSupported: false` and obsolete v0.3 OAuth/OIDC roadmap text from `@workspace/agent-runtime`. Extended `AgentRuntimeAuthMetadata` with host-level `oauthSupported` and `oauthExtensionBoundary` fields so `poros_get_capabilities` accurately separates the caller's active `scheme` from host OAuth support across MCP Worker `bearer` (`oauthSupported: false`), `oauth` (`oauthSupported: true`), `hybrid` (`oauthSupported: true` for both OAuth and legacy Bearer callers), stdio Gateway (`false`), stdio Direct (`false`), and fixture (`false`) modes.
+- **Initial OAuth `offline_access` scope discovery**: Separated authorization-server scopes (`poros:read`, `poros:search`, `offline_access`), RFC 9728 protected-resource execution permissions (`poros:read`, `poros:search`), initial HTTP `401` `WWW-Authenticate` challenge scopes (`poros:read poros:search offline_access`), and runtime HTTP `403 insufficient_scope` challenges (`poros:read` or `poros:read poros:search`, never forcing `offline_access`). Updated consent copy for `offline_access` to explicitly describe connection persistence, automatic token refresh, and user revocation. Refresh tokens remain strictly gated on explicit user consent to `offline_access`; access-token-only grants continue working without interruption until expiry.
+
+### Added
+
+- **Safe OAuth token issuance and refresh telemetry**: Extended `mcp.oauth.token.issued` and `mcp.oauth.token.refreshed` structured logs with `refreshTokenIssued`, `accessTokenExpiresIn`, and `offlineAccessGranted` derived from the authoritative token response without logging any credentials, tokens, codes, PKCE verifiers, or state values.
+- **OAuth connection persistence & unsupported-method regression suites**: Added deterministic clock-driven end-to-end persistence integration tests (`apps/mcp-worker/test/oauth-connection-persistence.test.ts`) and deterministic operation-count regression tests for unsupported HTTP methods (`apps/mcp-worker/test/mcp-unsupported-methods.test.ts`).
+
+### Performance
+
+- **Avoid unnecessary Gateway work on unsupported MCP HTTP methods (`GET` / `DELETE /mcp`)**: For OAuth-authenticated `GET` and `DELETE` requests to `/mcp`, the MCP Worker now completes local OAuth token verification (resource match, Durable Object `OAuthState.active` revocation check, token decryption, audience, expiry, and `poros:read` scope) and returns `405 METHOD_NOT_ALLOWED` (`Allow: POST`) without calling Gateway `/health` or `/v1/capabilities` (eliminating 2 Gateway/Service Binding calls and ECDSA delegation signing per unsupported OAuth request). Origin validation, rate limiting, unauthenticated `401` discovery challenges, Bearer mode verification, and `POST /mcp` behavior remain unchanged.
+
+### Compatibility & Deployment
+
+- 100% backward compatible across CLI, local stdio MCP, remote Streamable HTTP MCP, Gateway contract `1.2.0`, and `schemaVersion: 1`.
+- Deploy the MCP Worker (`@workspace/mcp-worker`) manually after running offline verification. Gateway deployment is optional (only updates `POROS_VERSION` to `0.5.2`). No new secrets, environment variables, KV namespaces, Durable Objects, or migrations are required.
+- Existing OAuth connections authorized without `offline_access` remain usable until access token expiry and require a one-time disconnect and reconnect after deploy to request `offline_access` and receive refresh tokens.
 
 ## 0.5.1
 
