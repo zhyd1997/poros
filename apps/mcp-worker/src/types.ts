@@ -54,10 +54,13 @@ export interface McpWorkerBindings {
   RL_MCP_PRINCIPAL?: RateLimiterBinding;
 }
 
-export interface AuthenticatedMcpCaller {
+export interface McpPrincipal {
+  readonly principalId: string;
+}
+
+export interface AuthenticatedMcpCaller extends McpPrincipal {
   readonly delegatedFetch?: typeof fetch;
   readonly scopes?: readonly string[];
-  readonly principalId: string;
   readonly token: string;
   readonly capabilities: CapabilitiesResponse;
 }
@@ -133,7 +136,7 @@ export interface McpWorkerVariables {
   requestId: string;
   startedAtMs: number;
   config: McpWorkerConfig;
-  caller?: AuthenticatedMcpCaller;
+  caller?: McpPrincipal;
 }
 
 export type McpWorkerAppEnv = {

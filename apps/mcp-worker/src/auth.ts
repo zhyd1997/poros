@@ -17,6 +17,7 @@ import {
 import type {
   AuthenticatedMcpCaller,
   McpFailureKind,
+  McpPrincipal,
   McpWorkerBindings,
   McpWorkerConfig,
   McpWorkerRuntimeDeps,
@@ -25,10 +26,12 @@ import type {
 
 const VALID_BEARER_TOKEN = /^[!-~]{8,512}$/;
 
-export type McpAuthResult =
+export type McpAuthResult<
+  Caller extends McpPrincipal = AuthenticatedMcpCaller,
+> =
   | {
       readonly ok: true;
-      readonly caller: AuthenticatedMcpCaller;
+      readonly caller: Caller;
       readonly gatewayRequestId?: string;
     }
   | {
@@ -67,14 +70,16 @@ export interface McpAuthTransportContext {
 /**
  * Request-scoped authentication interface shared by Bearer and OAuth modes.
  */
-export interface McpRequestAuthenticator {
+export interface McpRequestAuthenticator<
+  Caller extends McpPrincipal = AuthenticatedMcpCaller,
+> {
   authenticate(
     request: Request,
     config: McpWorkerConfig,
     deps: McpWorkerRuntimeDeps,
     lifecycle?: RequestLifecycle,
     transportContext?: McpAuthTransportContext,
-  ): Promise<McpAuthResult>;
+  ): Promise<McpAuthResult<Caller>>;
 }
 
 export function extractBearerToken(

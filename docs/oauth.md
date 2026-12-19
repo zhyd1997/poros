@@ -265,3 +265,23 @@ pnpm --filter @workspace/mcp-worker test:e2e
 Install the new public key alongside the current verifier, switch the MCP private key and key ID together, verify a signed request, and remove the prior verifier after rollout propagation and the final 30-second delegation lifetime. Treat signing-key compromise as Gateway impersonation within enabled principals’ policies. Remove that verifier immediately. Rotate hybrid digest configuration in conjunction with Gateway bearer rotation.
 
 To disable OAuth, deploy MCP with `MCP_AUTH_MODE=bearer`, check the Bearer smoke and remove the Gateway verifier ring when all OAuth MCP instances have drained. Keep the OAuth namespaces during the rollback window. To restore v0.3.4 behavior after a DO migration, prefer a forward deployment retaining the DO class and migration history in Bearer mode. A historical Workers rollback can be refused across a DO migration. Restore the old principal JSON shape before restoring an older Gateway. Destroying storage invalidates connections and can require clients to register again. [Gateway rollback procedure](gateway/operations.md)
+
+## Unsupported MCP methods
+
+The stateless endpoint accepts POST. [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) specifies 405 for GET and DELETE in backward compatibility handling. Poros still checks Origin, rate limits and authentication first. Missing or invalid credentials can return 401, a disallowed Origin returns 403 and throttling returns 429. Authenticated GET and DELETE return 405 with `Allow: POST`.
+
+For OAuth, the Worker keeps the request deadline, the Durable Object revocation check, KV verification, audience, expiry and read scope checks. The verified principal supplies the audit identity. No operation can run, so a valid OAuth request now returns 405 even if Gateway health, contract or principal checks would have failed. There is no Gateway request ID in this case. POST still verifies delegation and current Gateway principal policy. Legacy Bearer authentication, including in hybrid mode, needs the Gateway capabilities call to verify credentials and revocation. Its Gateway errors still propagate.
+
+The same local Service Binding transport and constructor spy measured each valid GET or DELETE before and after the change.
+
+| Count | OAuth before | OAuth after | Legacy Bearer before and after |
+| --- | ---: | ---: | ---: |
+| OAuthState.active | 1 | 1 | 0 |
+| Gateway health | 1 | 0 | 0 |
+| Gateway capabilities | 1 | 0 | 1 |
+| Service Binding requests (health + capabilities) | 2 | 0 | 1 |
+| GatewayClient constructions | 2 | 0 | 1 |
+| Upstream provider executions | 0 | 0 | 0 |
+| Total counted operations (active + binding requests + constructions + executions) | 5 | 1 | 2 |
+
+The total counts each binding request once and excludes unchanged KV, cryptography, middleware and rate limiting. The local counts do not predict production latency. Skipping the remaining authentication work would change revocation, discovery or error behavior.

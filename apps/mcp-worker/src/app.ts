@@ -33,6 +33,7 @@ import {
   resolveGatewayTransport,
 } from "./transport.js";
 import type {
+  McpPrincipal,
   McpWorkerAppEnv,
   McpWorkerRuntimeDeps,
   ResolvedGatewayTransport,
@@ -100,14 +101,14 @@ function createPerRequestTransportResolver(
   };
 }
 
-async function runBoundedAuth(
-  authenticator: McpRequestAuthenticator,
+async function runBoundedAuth<Caller extends McpPrincipal>(
+  authenticator: McpRequestAuthenticator<Caller>,
   request: Request,
   c: Context<McpWorkerAppEnv>,
   lifecycle: RequestLifecycle,
   deps: McpWorkerRuntimeDeps,
   transportContext: McpAuthTransportContext,
-): Promise<McpAuthResult> {
+): Promise<McpAuthResult<Caller>> {
   const config = c.get("config");
   try {
     return await raceWithSignal(
@@ -154,6 +155,8 @@ async function runBoundedAuth(
 
 export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
   const authenticator = options.authenticator ?? modeAuthenticator();
+  const methodAuthenticator =
+    options.authenticator ?? modeAuthenticator("reject-method");
   const makeMcpHandler = options.createMcpHandlerFn ?? createMcpHandler;
   const responseMode = options.responseMode ?? "auto";
   const app = new Hono<McpWorkerAppEnv>();
@@ -196,7 +199,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
 
     try {
       const authResult = await runBoundedAuth(
-        authenticator,
+        methodAuthenticator,
         c.req.raw,
         c,
         lifecycle,

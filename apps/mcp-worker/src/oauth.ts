@@ -38,6 +38,7 @@ import {
 import { readBoundedRequestBody } from "./stream.js";
 import { resolveGatewayTransport } from "./transport.js";
 import type {
+  McpPrincipal,
   McpWorkerAppEnv,
   McpWorkerBindings,
   McpWorkerRuntimeDeps,
@@ -328,7 +329,13 @@ export function challenge(
   );
 }
 
-export function modeAuthenticator(): McpRequestAuthenticator {
+export function modeAuthenticator(): McpRequestAuthenticator;
+export function modeAuthenticator(
+  purpose: "reject-method",
+): McpRequestAuthenticator<McpPrincipal>;
+export function modeAuthenticator(
+  purpose?: "reject-method",
+): McpRequestAuthenticator<McpPrincipal> {
   const bearer = createGatewayBearerAuthenticator();
   return {
     async authenticate(request, config, deps, lifecycle, context) {
@@ -422,6 +429,10 @@ export function modeAuthenticator(): McpRequestAuthenticator {
         };
       const principalId = (verified.props as { principalId: string })
         .principalId;
+      // A 405 needs an authenticated principal for audit, but cannot execute
+      // an operation. Only POST may obtain Gateway capabilities and delegation.
+      if (purpose === "reject-method")
+        return { ok: true, caller: { principalId } };
       const transport = resolveGatewayTransport(env, config, deps);
       const marker = "poros-delegation-context";
       const remainingMs = lifecycle?.remainingMs();
