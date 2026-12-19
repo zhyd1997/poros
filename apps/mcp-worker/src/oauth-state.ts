@@ -30,6 +30,27 @@ export interface OAuthTokenExchangeTelemetry extends OAuthTokenDiagnostics {
   readonly oauthReason?: string;
 }
 
+/** Project only safe diagnostics from the provider's successful token response. */
+export function tokenDiagnostics(tokens: {
+  refresh_token?: unknown;
+  expires_in?: unknown;
+  scope?: unknown;
+}): OAuthTokenDiagnostics {
+  const { refresh_token: refreshToken, expires_in: expiresIn, scope } = tokens;
+  return {
+    refreshTokenIssued:
+      typeof refreshToken === "string" && refreshToken.length > 0,
+    ...(typeof expiresIn === "number" &&
+    Number.isFinite(expiresIn) &&
+    expiresIn >= 0
+      ? { accessTokenExpiresIn: expiresIn }
+      : {}),
+    ...(typeof scope === "string"
+      ? { offlineAccessGranted: scope.split(/\s+/).includes(offlineScope) }
+      : {}),
+  };
+}
+
 class ConcurrentRefreshConflictError extends Error {
   constructor() {
     super("Concurrent refresh token rotation conflict");
@@ -583,9 +604,7 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
             ? "mcp.oauth.token.refreshed"
             : "mcp.oauth.token.issued",
           grantType,
-          refreshTokenIssued: Boolean(refreshKey),
-          accessTokenExpiresIn: tokens.expires_in,
-          offlineAccessGranted: tokens.scope?.split(" ").includes(offlineScope),
+          ...tokenDiagnostics(tokens),
           status: response.status,
         },
       };

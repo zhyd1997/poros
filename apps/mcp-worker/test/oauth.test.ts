@@ -8,6 +8,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createMcpWorkerApp } from "../src/app.js";
 import type { McpWorkerBindings, McpWorkerLogEntry } from "../src/types.js";
 import { coordinator, digest } from "../src/oauth-provider.js";
+import { tokenDiagnostics } from "../src/oauth-state.js";
+import { emitMcpLog } from "../src/middleware/security.js";
 import {
   presentedResourceMatches,
   redirectMatchesRegistration,
@@ -216,6 +218,75 @@ describe("presented resource", () => {
     expect(presentedResourceMatches("http://127.0.0.1:8788/other", local)).toBe(
       false,
     );
+  });
+});
+
+describe("OAuth token diagnostics", () => {
+  it("reports issuance only for a non-empty refresh token string", () => {
+    expect(
+      tokenDiagnostics({ refresh_token: "synthetic-refresh" }),
+    ).toStrictEqual({ refreshTokenIssued: true });
+    expect(tokenDiagnostics({})).toStrictEqual({ refreshTokenIssued: false });
+    for (const refresh_token of ["", null, 1, true, ["unexpected"]]) {
+      expect(tokenDiagnostics({ refresh_token })).toStrictEqual({
+        refreshTokenIssued: false,
+      });
+    }
+  });
+
+  it("accepts finite nonnegative lifetimes without coercion or defaults", () => {
+    for (const expires_in of [0, 321]) {
+      expect(tokenDiagnostics({ expires_in }).accessTokenExpiresIn).toBe(
+        expires_in,
+      );
+    }
+    for (const expires_in of [-1, "900", null, NaN, Infinity, -Infinity]) {
+      expect(tokenDiagnostics({ expires_in })).not.toHaveProperty(
+        "accessTokenExpiresIn",
+      );
+    }
+  });
+
+  it.each([
+    ["poros:read", false],
+    ["poros:read poros:search", false],
+    ["poros:read offline_access", true],
+    ["poros:read poros:search offline_access", true],
+    ["  poros:read\t offline_access\nporos:search  ", true],
+    ["not_offline_access offline_access_extra OFFLINE_ACCESS", false],
+  ] as const)("matches the exact granted scope in %j", (scope, granted) => {
+    expect(tokenDiagnostics({ scope }).offlineAccessGranted).toBe(granted);
+  });
+
+  it("omits unknown values and preserves false and zero in structured logs", () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const base = {
+      event: "mcp.oauth.token.issued",
+      requestId: "test",
+      status: 200,
+      durationMs: 1,
+    };
+    for (const scope of [null, 42, ["offline_access"], {}]) {
+      const diagnostics = tokenDiagnostics({ scope, expires_in: "900" });
+      expect(diagnostics).not.toHaveProperty("offlineAccessGranted");
+      emitMcpLog({ ...base, ...diagnostics }, (entry) => logs.push(entry));
+      expect(logs.at(-1)).toStrictEqual({ ...base, refreshTokenIssued: false });
+    }
+    const response = {
+      access_token: "synthetic-access",
+      refresh_token: "",
+      scope: "poros:read",
+      expires_in: 0,
+    };
+    emitMcpLog({ ...base, ...tokenDiagnostics(response) }, (entry) =>
+      logs.push(entry),
+    );
+    expect(logs.at(-1)).toStrictEqual({
+      ...base,
+      refreshTokenIssued: false,
+      accessTokenExpiresIn: 0,
+      offlineAccessGranted: false,
+    });
   });
 });
 
@@ -1348,6 +1419,8 @@ describe("OAuth connection", () => {
         { event: "mcp.oauth.error", status: 400 },
       ]);
       expect(failureLogs[0]).not.toHaveProperty("refreshTokenIssued");
+      expect(failureLogs[0]).not.toHaveProperty("accessTokenExpiresIn");
+      expect(failureLogs[0]).not.toHaveProperty("offlineAccessGranted");
       for (const secret of [
         code,
         verifier,
@@ -1560,6 +1633,8 @@ describe("OAuth connection", () => {
     const serializedLogs = JSON.stringify(logs);
     expect(serializedLogs).not.toContain(conf.client.client_secret!);
     expect(serializedLogs).not.toContain(rt0);
+    expect(serializedLogs).not.toContain(await digest(rt0));
+    expect(serializedLogs).not.toContain(await digest(t2.access_token));
     expect(serializedLogs).not.toContain(t2.access_token);
     expect(serializedLogs).not.toContain(proof);
   });
