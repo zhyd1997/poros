@@ -367,6 +367,7 @@ export function formatCapabilitiesText(
         ]
       : []),
     `Auth: required=${result.authentication.required}, scheme=${result.authentication.scheme}, source=${result.authentication.credentialSource}, oauthSupported=${result.authentication.oauthSupported}`,
+    result.authentication.oauthExtensionBoundary,
     `Host bounds: maxProviders=${result.limits.hostBounds.maxProviders}, maxResults=${result.limits.hostBounds.maxResults}, maxRequestBudget=${result.limits.hostBounds.maxRequestBudget}, maxTotalRequestBudget=${result.limits.hostBounds.maxTotalRequestBudget}, maxTimeoutMs=${result.limits.hostBounds.maxTimeoutMs}${providerTimeouts}, maxDeadlineMs=${result.limits.hostBounds.maxDeadlineMs}`,
     `Tools: ${result.tools.map((t) => t.name).join(", ")}`,
   ];

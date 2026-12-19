@@ -17,15 +17,20 @@ import {
 } from "./auth.js";
 import {
   coordinator,
-  defaultResourceChallengeScope,
   digest,
   hasControlCharacter,
   issuer,
   metadataPath,
   oauthServer,
-  resourceScopes,
-  scopes,
 } from "./oauth-provider.js";
+import {
+  initialConnectionScope,
+  readScope,
+  resourceChallengeScope,
+  resourceScopes,
+  searchScope,
+  supportedScopes,
+} from "./oauth-scopes.js";
 import {
   checkEdgeRateLimit,
   classifyRoute,
@@ -35,6 +40,7 @@ import {
 import { readBoundedRequestBody } from "./stream.js";
 import { resolveGatewayTransport } from "./transport.js";
 import type {
+  McpPrincipal,
   McpWorkerAppEnv,
   McpWorkerBindings,
   McpWorkerRuntimeDeps,
@@ -325,7 +331,13 @@ export function challenge(
   );
 }
 
-export function modeAuthenticator(): McpRequestAuthenticator {
+export function modeAuthenticator(): McpRequestAuthenticator;
+export function modeAuthenticator(
+  purpose: "reject-method",
+): McpRequestAuthenticator<McpPrincipal>;
+export function modeAuthenticator(
+  purpose?: "reject-method",
+): McpRequestAuthenticator<McpPrincipal> {
   const bearer = createGatewayBearerAuthenticator();
   return {
     async authenticate(request, config, deps, lifecycle, context) {
@@ -401,28 +413,28 @@ export function modeAuthenticator(): McpRequestAuthenticator {
           oauthReason,
           wwwAuthenticate: challenge(
             env,
-            defaultResourceChallengeScope,
+            header ? resourceChallengeScope : initialConnectionScope,
             header ? "invalid_token" : undefined,
           ),
         };
       }
-      if (!verified.scope.includes("poros:read"))
+      if (!verified.scope.includes(readScope))
         return {
           ok: false,
           status: 403,
           code: "AUTHORIZATION_FAILED",
           message: "Read permission required.",
           reasonEvent: "mcp.oauth.insufficient_scope",
-          requiredScope: "poros:read",
-          missingScope: "poros:read",
-          wwwAuthenticate: challenge(
-            env,
-            defaultResourceChallengeScope,
-            "insufficient_scope",
-          ),
+          requiredScope: readScope,
+          missingScope: readScope,
+          wwwAuthenticate: challenge(env, readScope, "insufficient_scope"),
         };
       const principalId = (verified.props as { principalId: string })
         .principalId;
+      // A 405 needs an authenticated principal for audit, but cannot execute
+      // an operation. Only POST may obtain Gateway capabilities and delegation.
+      if (purpose === "reject-method")
+        return { ok: true, caller: { principalId } };
       const transport = resolveGatewayTransport(env, config, deps);
       const marker = "poros-delegation-context";
       const remainingMs = lifecycle?.remainingMs();
@@ -468,7 +480,7 @@ export function modeAuthenticator(): McpRequestAuthenticator {
         const read = inner.method === "GET" && path === "/v1/capabilities";
         if (
           !read &&
-          (!verified.scope.includes("poros:search") || inner.method !== "POST")
+          (!verified.scope.includes(searchScope) || inner.method !== "POST")
         )
           throw new Error("Scope denied");
         let body: string | Uint8Array = "";
@@ -502,7 +514,7 @@ export function modeAuthenticator(): McpRequestAuthenticator {
               method: read ? "GET" : "POST",
               path,
               body: await delegationBodyHash(body),
-              scope: read ? "poros:read" : "poros:search",
+              scope: read ? readScope : searchScope,
               exp,
             },
             JSON.parse(env.MCP_DELEGATION_PRIVATE_JWK!),
@@ -532,7 +544,7 @@ export function modeAuthenticator(): McpRequestAuthenticator {
               oauthReason: "delegation_rejected",
               wwwAuthenticate: challenge(
                 env,
-                defaultResourceChallengeScope,
+                resourceChallengeScope,
                 "invalid_token",
               ),
             }
@@ -708,8 +720,10 @@ export function registerOAuth(
               !auth.codeChallenge || auth.codeChallengeMethod !== "S256";
             if (
               invalidPkce ||
-              !auth.scope.includes("poros:read") ||
-              auth.scope.some((s) => !scopes.includes(s))
+              !auth.scope.includes(readScope) ||
+              auth.scope.some(
+                (s) => !supportedScopes.some((scope) => scope === s),
+              )
             ) {
               return new Response(null, {
                 status: 303,
@@ -887,6 +901,9 @@ export function registerOAuth(
               method: c.req.method,
               route: routeLabel,
               status: exchanged.telemetry.status,
+              refreshTokenIssued: exchanged.telemetry.refreshTokenIssued,
+              accessTokenExpiresIn: exchanged.telemetry.accessTokenExpiresIn,
+              offlineAccessGranted: exchanged.telemetry.offlineAccessGranted,
               durationMs: elapsedMs(),
               ...(exchanged.telemetry.errorCode !== undefined
                 ? { errorCode: exchanged.telemetry.errorCode }

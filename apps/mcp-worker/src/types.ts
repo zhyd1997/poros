@@ -54,10 +54,13 @@ export interface McpWorkerBindings {
   RL_MCP_PRINCIPAL?: RateLimiterBinding;
 }
 
-export interface AuthenticatedMcpCaller {
+export interface McpPrincipal {
+  readonly principalId: string;
+}
+
+export interface AuthenticatedMcpCaller extends McpPrincipal {
   readonly delegatedFetch?: typeof fetch;
   readonly scopes?: readonly string[];
-  readonly principalId: string;
   readonly token: string;
   readonly capabilities: CapabilitiesResponse;
 }
@@ -72,7 +75,13 @@ export type McpWorkerRouteLabel =
   | "/.well-known/oauth-protected-resource"
   | "unknown";
 
-export interface McpWorkerLogEntry {
+export interface OAuthTokenDiagnostics {
+  readonly refreshTokenIssued?: boolean;
+  readonly accessTokenExpiresIn?: number;
+  readonly offlineAccessGranted?: boolean;
+}
+
+export interface McpWorkerLogEntry extends OAuthTokenDiagnostics {
   readonly event: string;
   readonly requestId: string;
   readonly gatewayRequestId?: string;
@@ -97,6 +106,7 @@ export interface McpWorkerLogEntry {
 }
 
 export interface McpWorkerConfig {
+  readonly authMode: "bearer" | "oauth" | "hybrid";
   readonly env: "local" | "production";
   readonly gatewayTransport: McpGatewayTransportMode;
   readonly gatewayBaseUrl: string;
@@ -126,7 +136,7 @@ export interface McpWorkerVariables {
   requestId: string;
   startedAtMs: number;
   config: McpWorkerConfig;
-  caller?: AuthenticatedMcpCaller;
+  caller?: McpPrincipal;
 }
 
 export type McpWorkerAppEnv = {

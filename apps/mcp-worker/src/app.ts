@@ -15,7 +15,7 @@ import {
   type McpRequestAuthenticator,
 } from "./auth.js";
 import { resolveMcpIdentity } from "./identity.js";
-import { defaultResourceChallengeScope } from "./oauth-provider.js";
+import { resourceChallengeScope, searchScope } from "./oauth-scopes.js";
 import {
   createRequestHygieneMiddleware,
   emitMcpLog,
@@ -33,10 +33,20 @@ import {
   resolveGatewayTransport,
 } from "./transport.js";
 import type {
+  McpPrincipal,
   McpWorkerAppEnv,
   McpWorkerRuntimeDeps,
   ResolvedGatewayTransport,
 } from "./types.js";
+
+const authBoundaries = {
+  bearer:
+    "The MCP Worker verifies Bearer tokens through the Gateway. OAuth is disabled for this deployment.",
+  oauth:
+    "The MCP Worker handles OAuth 2.1 and uses short-lived signed delegation to the Gateway.",
+  hybrid:
+    "The MCP Worker verifies Bearer tokens through the Gateway and handles OAuth 2.1. OAuth requests use short-lived signed delegation to the Gateway.",
+};
 
 export interface CreateMcpWorkerAppOptions extends McpWorkerRuntimeDeps {
   readonly authenticator?: McpRequestAuthenticator;
@@ -91,14 +101,14 @@ function createPerRequestTransportResolver(
   };
 }
 
-async function runBoundedAuth(
-  authenticator: McpRequestAuthenticator,
+async function runBoundedAuth<Caller extends McpPrincipal>(
+  authenticator: McpRequestAuthenticator<Caller>,
   request: Request,
   c: Context<McpWorkerAppEnv>,
   lifecycle: RequestLifecycle,
   deps: McpWorkerRuntimeDeps,
   transportContext: McpAuthTransportContext,
-): Promise<McpAuthResult> {
+): Promise<McpAuthResult<Caller>> {
   const config = c.get("config");
   try {
     return await raceWithSignal(
@@ -145,6 +155,8 @@ async function runBoundedAuth(
 
 export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
   const authenticator = options.authenticator ?? modeAuthenticator();
+  const methodAuthenticator =
+    options.authenticator ?? modeAuthenticator("reject-method");
   const makeMcpHandler = options.createMcpHandlerFn ?? createMcpHandler;
   const responseMode = options.responseMode ?? "auto";
   const app = new Hono<McpWorkerAppEnv>();
@@ -187,7 +199,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
 
     try {
       const authResult = await runBoundedAuth(
-        authenticator,
+        methodAuthenticator,
         c.req.raw,
         c,
         lifecycle,
@@ -348,7 +360,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         return lifecycleAbortResponse(c, lifecycle, "request_body", options);
       }
 
-      if (caller.scopes && !caller.scopes.includes("poros:search")) {
+      if (caller.scopes && !caller.scopes.includes(searchScope)) {
         let payload;
         try {
           payload = JSON.parse(new TextDecoder().decode(bodyResult.bytes));
@@ -367,11 +379,11 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
             code: "AUTHORIZATION_FAILED",
             message: "Search permission required.",
             event: "mcp.oauth.insufficient_scope",
-            requiredScope: defaultResourceChallengeScope,
-            missingScope: "poros:search",
+            requiredScope: resourceChallengeScope,
+            missingScope: searchScope,
             wwwAuthenticate: challenge(
               c.env,
-              defaultResourceChallengeScope,
+              resourceChallengeScope,
               "insufficient_scope",
             ),
             deps: options,
@@ -464,6 +476,8 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           required: true,
           scheme: caller.scopes ? "oauth" : "bearer-token",
           credentialSource: "http-authorization-header",
+          oauthSupported: config.authMode !== "bearer",
+          oauthExtensionBoundary: authBoundaries[config.authMode],
         },
         version: POROS_VERSION,
       });

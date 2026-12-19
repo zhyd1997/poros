@@ -7,14 +7,15 @@ import {
   ttl,
   type OAuthErrorInfo,
 } from "./oauth-provider.js";
-import type { McpWorkerBindings } from "./types.js";
+import { offlineScope } from "./oauth-scopes.js";
+import type { McpWorkerBindings, OAuthTokenDiagnostics } from "./types.js";
 
 export type OAuthTokenGrantType =
   | "authorization_code"
   | "refresh_token"
   | "revocation";
 
-export interface OAuthTokenExchangeTelemetry {
+export interface OAuthTokenExchangeTelemetry extends OAuthTokenDiagnostics {
   readonly event:
     | "mcp.oauth.token.issued"
     | "mcp.oauth.token.refreshed"
@@ -27,6 +28,27 @@ export interface OAuthTokenExchangeTelemetry {
   readonly errorCode?: string;
   readonly oauthCategory?: string;
   readonly oauthReason?: string;
+}
+
+/** Project only safe diagnostics from the provider's successful token response. */
+export function tokenDiagnostics(tokens: {
+  refresh_token?: unknown;
+  expires_in?: unknown;
+  scope?: unknown;
+}): OAuthTokenDiagnostics {
+  const { refresh_token: refreshToken, expires_in: expiresIn, scope } = tokens;
+  return {
+    refreshTokenIssued:
+      typeof refreshToken === "string" && refreshToken.length > 0,
+    ...(typeof expiresIn === "number" &&
+    Number.isFinite(expiresIn) &&
+    expiresIn >= 0
+      ? { accessTokenExpiresIn: expiresIn }
+      : {}),
+    ...(typeof scope === "string"
+      ? { offlineAccessGranted: scope.split(/\s+/).includes(offlineScope) }
+      : {}),
+  };
 }
 
 class ConcurrentRefreshConflictError extends Error {
@@ -536,6 +558,7 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
         access_token: string;
         refresh_token?: string;
         expires_in: number;
+        scope?: string;
       }>();
       const accessKey = await digest(tokens.access_token);
       const refreshKey =
@@ -581,6 +604,7 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
             ? "mcp.oauth.token.refreshed"
             : "mcp.oauth.token.issued",
           grantType,
+          ...tokenDiagnostics(tokens),
           status: response.status,
         },
       };

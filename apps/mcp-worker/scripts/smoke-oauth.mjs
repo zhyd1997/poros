@@ -21,7 +21,7 @@ assert.ok(
 assert.ok(
   challenge.headers
     .get("www-authenticate")
-    ?.includes('scope="poros:read poros:search"'),
+    ?.includes('scope="poros:read poros:search offline_access"'),
 );
 const resource = await (await fetch(metadata, options)).json();
 assert.equal(resource.resource, endpoint.href);

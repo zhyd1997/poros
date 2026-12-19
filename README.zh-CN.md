@@ -11,7 +11,7 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.1-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.2-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -294,7 +294,7 @@ Poros 支持两种传输：
 | Cursor Cloud | 有条件 | 有条件。没有已记录的 OAuth 会话 | 有条件（Shell） | **有条件** |
 | Grok Bot / Grok Build | 有条件（CLI） | v0.3.1 生产 Bearer `initialize` 已验证。完整工具流与 OAuth 未验证 | `.grok/skills/poros/` | **有条件** |
 | Claude | 协议兼容 | Bearer 未验证。OAuth 未验证 | `.claude/skills/poros/` | **协议兼容** |
-| Gemini | 无已记录会话 | 无已记录会话 | — | **未验证** |
+| Gemini | 无已记录会话 | OAuth 令牌刷新 | — | **运营者确认生产环境刷新成功，后续已认证请求正常（2026-12-19）** |
 | Codex | 协议兼容 | Bearer 未验证。OAuth 未验证 | Skill 目录 | **协议兼容** |
 | Google Antigravity | 协议兼容 | 若支持 Bearer 则为有条件。OAuth 未验证 | Skills 目录 | **协议兼容** |
 
@@ -390,7 +390,7 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 
 ## 路线图
 
-**当前状态（`v0.5.0`）：** 在 v0.4.x 搜索/Gateway/OAuth 平台基础上的工程质量与可维护性版本 —— 模块化重构 Core 引擎（`engine/`、`scheduler/`、`verification/`、`expansion/`）与结果处理流水线（`processing/`），建立覆盖率门禁（`pnpm test:coverage`）、AST 复杂度与循环依赖检查（`pnpm analyze:quality`）、确定性 `fast-check` 属性测试、自动化安全扫描（`pnpm security:scan`、CodeQL、Dependabot）及安全回归测试，并提供 14 场景零付费成本并发负载测试（`pnpm test:load`）。自动化生产部署 CI 仍由运营方控制。运营方报告 2026-12-11 已完成一次生产 ChatGPT OAuth 连接和一次真实搜索。Gemini 重新连接尚未现场验证。
+**当前状态（`v0.5.2`）** — 改进 OAuth 长期连接的权限发现、宿主认证元数据和令牌刷新诊断。[发布说明](CHANGELOG.md#052) · [生产验证](docs/oauth.md#verify-an-existing-oauth-deployment)
 
 **已完成里程碑**（见 [`docs/roadmap.md`](docs/roadmap.md)）：
 

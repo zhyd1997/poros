@@ -11,7 +11,7 @@ Local searches need no database, web server, or LLM key. Cloudflare Workers powe
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.1-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.2-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -276,6 +276,8 @@ Exact client config keys vary by host. That JSON block is the Bearer path. ChatG
 | OAuth 2.1 | The client registers itself and can open a browser. PKCE `S256` and Dynamic Client Registration are implemented. ChatGPT uses this path |
 | Hybrid | One MCP URL must accept both. Legacy tokens must be listed by SHA-256 digest |
 
+For a persistent connection, check that consent includes **Maintain connection** (`offline_access`). Read and search work without it until access expires. Older connections may need a one-time reconnect. `poros_get_capabilities` reports the caller’s scheme and whether the host supports OAuth, including on hybrid hosts. See [verification and rollback](docs/oauth.md#verify-an-existing-oauth-deployment) and [refresh diagnostics](docs/troubleshooting.md#oauth-connection-diagnostics).
+
 Guides: [`docs/agents/README.md`](docs/agents/README.md), [`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md), [`docs/agents/chatgpt.md`](docs/agents/chatgpt.md), [`docs/oauth.md`](docs/oauth.md), [`docs/troubleshooting.md`](docs/troubleshooting.md).
 
 ---
@@ -294,7 +296,7 @@ Legend: **Verified** (offline / production init as noted) · **Protocol-compatib
 | Cursor Cloud | Conditional | Conditional. No recorded OAuth session | Conditional (shell) | **Conditional** |
 | Grok Bot / Grok Build | Conditional (CLI) | Production Bearer `initialize` on v0.3.1. Full workflow and OAuth unverified | `.grok/skills/poros/` | **Conditional** |
 | Claude | Protocol-compatible | Bearer path unverified. OAuth unverified | `.claude/skills/poros/` | **Protocol-compatible** |
-| Gemini | No recorded session | No recorded session | — | **Unverified** |
+| Gemini | No recorded session | OAuth refresh | — | **Operator-reported production refresh and subsequent authenticated requests (2026-12-19)** |
 | Codex | Protocol-compatible | Bearer path unverified. OAuth unverified | Skill directory | **Protocol-compatible** |
 | Google Antigravity | Protocol-compatible | Conditional if Bearer is supported. OAuth unverified | Skills directory | **Protocol-compatible** |
 
@@ -390,7 +392,7 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 
 ## Roadmap
 
-**Current status (`v0.5.0`):** Engineering Quality & Maintainability release on top of the v0.4.x search/Gateway/OAuth platform — modularized Core engine (`engine/`, `scheduler/`, `verification/`, `expansion/`) and processing pipeline (`processing/`), unified coverage gates (`pnpm test:coverage`), AST complexity & cycle checks (`pnpm analyze:quality`), deterministic `fast-check` property-based testing, automated security scanning (`pnpm security:scan`, CodeQL, Dependabot) and regression tests, and a 14-scenario zero-cost concurrent load harness (`pnpm test:load`). Automated production deploy CI remains operator-controlled. An operator reported a production ChatGPT OAuth connection and one real search on 2026-12-11. Live Gemini reconnect remains unverified.
+**Current status (`v0.5.2`)** — OAuth discovery for persistent connections, host-aware authentication metadata and refresh diagnostics. [Release notes](CHANGELOG.md#052) · [Production verification](docs/oauth.md#verify-an-existing-oauth-deployment)
 
 **Completed milestones** (see [`docs/roadmap.md`](docs/roadmap.md)):
 

@@ -202,7 +202,7 @@ Confirm the dry run shows service binding `GATEWAY`. A public Gateway URL can be
 
 1. `POROS_MCP_URL` is HTTPS and the URL with query and hash removed is exactly `<origin>/mcp`.
 2. `POST` that URL with no token returns HTTP 401.
-3. `WWW-Authenticate` contains `resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp"` and `scope="poros:read poros:search"`.
+3. `WWW-Authenticate` contains `resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp"` and `scope="poros:read poros:search offline_access"`.
 4. That document’s `resource` is the MCP URL, `authorization_servers` is `[origin]`, and `scopes_supported` is `["poros:read","poros:search"]`.
 5. Authorization-server metadata `issuer` is the origin, `code_challenge_methods_supported` is `["S256"]`, `registration_endpoint` is `<origin>/oauth/register`, and `scopes_supported` includes `poros:read`, `poros:search`, and `offline_access`.
 
@@ -213,6 +213,25 @@ If `POROS_OAUTH_ACCESS_TOKEN` is set, the script also connects with the official
 **Resolution.** Enable `oauth` or `hybrid`, set `POROS_MCP_URL` to the canonical resource, and rerun. Supply an access token only when you want the authenticated half. A failing assertion after a 401 usually means the issuer origin and the public URL differ.
 
 **Security.** The access token in the environment is a credential. Do not commit shell history or CI logs that expand it.
+
+## OAuth connection diagnostics
+
+Use the Worker’s sanitized event fields, status and request ID. Compare a single controlled session over time. Each HTTP request has its own ID. Do not collect raw URLs, Authorization headers, cookies, form bodies, token responses or secrets.
+
+| Event and status                            | Diagnostic                                                        | Interpretation and action                                                                                                                      |
+| ------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mcp.oauth.unauthorized` 401                | `oauthReason=token_missing`                                       | Expected on initial discovery. Repeated missing credentials after consent warrant checking client storage and header forwarding.               |
+| `mcp.oauth.unauthorized` 401                | `token_invalid_or_expired`                                        | Active ledger entry but provider validation failed. Refresh if eligible. Check issuer, KV availability and expiry if persistent.               |
+| `mcp.oauth.unauthorized` 401                | `token_expired`                                                   | Worker expiry check failed. Refresh using the current credential.                                                                              |
+| `mcp.oauth.unauthorized` 401                | `token_inactive_or_revoked`                                       | No active ledger entry. This includes expired, unknown and revoked tokens. Try an eligible refresh, then reconnect if the grant is inactive.   |
+| `mcp.oauth.error` 400                       | `refresh_token_not_active`                                        | Unknown, expired or revoked refresh token. Stop retries and reconnect.                                                                         |
+| `mcp.oauth.refresh_replay_revoked` 400      | `refresh_token_replayed`                                          | Reuse after rotation revoked the family. Investigate possible exposure or stale storage and obtain new consent.                                |
+| `mcp.oauth.refresh_concurrent_conflict` 400 | `refresh_token_concurrent_conflict`                               | Overlapping refresh lost the race. Use the winner’s saved credentials and serialize refresh. Never retry the spent token.                      |
+| `mcp.oauth.insufficient_scope` 403          | `error="insufficient_scope"` in challenge, `missingScope` in logs | Approve the required resource permissions, preserving prior scopes. Offline access cannot authorize search.                                    |
+| `mcp.oauth.token.issued` 200                | `refreshTokenIssued=false`                                        | With `offlineAccessGranted=false`, the code exchange yielded an access token alone. Reconnect once with a client that requests offline access. |
+| `mcp.oauth.token.refreshed` 200             | `oauthGrantType=refresh_token`                                    | Check `refreshTokenIssued=true` and subsequent authenticated calls. Persist the rotated credentials together.                                  |
+
+`accessTokenExpiresIn` is the response lifetime in seconds. `offlineAccessGranted` reflects the effective scope returned for that exchange, which may be narrower than the original grant. `refreshTokenIssued` reports whether the provider actually returned a refresh token. Missing fields on older versions or errors are unknown. See the [live checklist](oauth.md#verify-an-existing-oauth-deployment).
 
 ## HTTP 401, 403, and 503
 

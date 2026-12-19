@@ -3,10 +3,13 @@ import {
   env,
   runInDurableObject,
 } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import * as gatewayClient from "@workspace/gateway-client";
+import { describe, expect, it, vi } from "vitest";
 import { createMcpWorkerApp } from "../src/app.js";
 import type { McpWorkerBindings, McpWorkerLogEntry } from "../src/types.js";
 import { coordinator, digest } from "../src/oauth-provider.js";
+import { tokenDiagnostics } from "../src/oauth-state.js";
+import { emitMcpLog } from "../src/middleware/security.js";
 import {
   presentedResourceMatches,
   redirectMatchesRegistration,
@@ -218,6 +221,75 @@ describe("presented resource", () => {
   });
 });
 
+describe("OAuth token diagnostics", () => {
+  it("reports issuance only for a non-empty refresh token string", () => {
+    expect(
+      tokenDiagnostics({ refresh_token: "synthetic-refresh" }),
+    ).toStrictEqual({ refreshTokenIssued: true });
+    expect(tokenDiagnostics({})).toStrictEqual({ refreshTokenIssued: false });
+    for (const refresh_token of ["", null, 1, true, ["unexpected"]]) {
+      expect(tokenDiagnostics({ refresh_token })).toStrictEqual({
+        refreshTokenIssued: false,
+      });
+    }
+  });
+
+  it("accepts finite nonnegative lifetimes without coercion or defaults", () => {
+    for (const expires_in of [0, 321]) {
+      expect(tokenDiagnostics({ expires_in }).accessTokenExpiresIn).toBe(
+        expires_in,
+      );
+    }
+    for (const expires_in of [-1, "900", null, NaN, Infinity, -Infinity]) {
+      expect(tokenDiagnostics({ expires_in })).not.toHaveProperty(
+        "accessTokenExpiresIn",
+      );
+    }
+  });
+
+  it.each([
+    ["poros:read", false],
+    ["poros:read poros:search", false],
+    ["poros:read offline_access", true],
+    ["poros:read poros:search offline_access", true],
+    ["  poros:read\t offline_access\nporos:search  ", true],
+    ["not_offline_access offline_access_extra OFFLINE_ACCESS", false],
+  ] as const)("matches the exact granted scope in %j", (scope, granted) => {
+    expect(tokenDiagnostics({ scope }).offlineAccessGranted).toBe(granted);
+  });
+
+  it("omits unknown values and preserves false and zero in structured logs", () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const base = {
+      event: "mcp.oauth.token.issued",
+      requestId: "test",
+      status: 200,
+      durationMs: 1,
+    };
+    for (const scope of [null, 42, ["offline_access"], {}]) {
+      const diagnostics = tokenDiagnostics({ scope, expires_in: "900" });
+      expect(diagnostics).not.toHaveProperty("offlineAccessGranted");
+      emitMcpLog({ ...base, ...diagnostics }, (entry) => logs.push(entry));
+      expect(logs.at(-1)).toStrictEqual({ ...base, refreshTokenIssued: false });
+    }
+    const response = {
+      access_token: "synthetic-access",
+      refresh_token: "",
+      scope: "poros:read",
+      expires_in: 0,
+    };
+    emitMcpLog({ ...base, ...tokenDiagnostics(response) }, (entry) =>
+      logs.push(entry),
+    );
+    expect(logs.at(-1)).toStrictEqual({
+      ...base,
+      refreshTokenIssued: false,
+      accessTokenExpiresIn: 0,
+      offlineAccessGranted: false,
+    });
+  });
+});
+
 describe("OAuth connection", () => {
   it("expires an issued code before the storage cleanup alarm", async () => {
     const store = coordinator(bindings);
@@ -291,8 +363,9 @@ describe("OAuth connection", () => {
     expect(unauthChallenge).toContain(
       "/.well-known/oauth-protected-resource/mcp",
     );
-    expect(unauthChallenge).toContain('scope="poros:read poros:search"');
-    expect(unauthChallenge).not.toContain("offline_access");
+    expect(unauthChallenge).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search offline_access"`,
+    );
     const reg = await call("/oauth/register", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -311,6 +384,9 @@ describe("OAuth connection", () => {
         headers: { authorization: "Bearer " + unauthorized },
       });
       expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).not.toContain(
+        "offline_access",
+      );
       expect(response.headers.get("www-authenticate")).toContain(
         "invalid_token",
       );
@@ -352,6 +428,19 @@ describe("OAuth connection", () => {
     expect(
       new URL(plainPage.headers.get("location")!).searchParams.get("error"),
     ).toBe("invalid_request");
+    for (const scope of [
+      "poros:read unknown",
+      "offline_access",
+      "poros:search",
+    ]) {
+      const invalidScope = new URLSearchParams(query);
+      invalidScope.set("scope", scope);
+      const denied = await call("/authorize?" + invalidScope);
+      expect(denied.status).toBe(303);
+      expect(
+        new URL(denied.headers.get("location")!).searchParams.get("error"),
+      ).toBe("invalid_scope");
+    }
     const denyPage = await call("/authorize?" + query);
     expect(denyPage.headers.get("referrer-policy")).toBe("same-origin");
     const styleHash = await oauthUiStyleHash();
@@ -1322,6 +1411,26 @@ describe("OAuth connection", () => {
         access_token: string;
         refresh_token: string;
       }>();
+      const failed = ex1.status === 400 ? ex1 : ex2;
+      const failureLogs = logs.filter(
+        (l) => l.requestId === failed.headers.get("x-request-id"),
+      );
+      expect(failureLogs).toMatchObject([
+        { event: "mcp.oauth.error", status: 400 },
+      ]);
+      expect(failureLogs[0]).not.toHaveProperty("refreshTokenIssued");
+      expect(failureLogs[0]).not.toHaveProperty("accessTokenExpiresIn");
+      expect(failureLogs[0]).not.toHaveProperty("offlineAccessGranted");
+      for (const secret of [
+        code,
+        verifier,
+        "replay-check",
+        basic,
+        tokens.access_token,
+        tokens.refresh_token,
+      ]) {
+        if (secret) expect(JSON.stringify(logs)).not.toContain(secret);
+      }
       return { client, basic, tokens };
     }
 
@@ -1342,6 +1451,16 @@ describe("OAuth connection", () => {
       refresh_token: string;
     }>();
 
+    expect(
+      logs.find((l) => l.requestId === r1Res.headers.get("x-request-id")),
+    ).toMatchObject({
+      event: "mcp.oauth.token.refreshed",
+      oauthGrantType: "refresh_token",
+      status: 200,
+      refreshTokenIssued: true,
+      accessTokenExpiresIn: 900,
+      offlineAccessGranted: true,
+    });
     // Unauthenticated replay attempts against RT0 (previous) MUST return 401/400 WITHOUT revoking RT1/AT1.
     const wrongSecret =
       "Basic " +
@@ -1514,6 +1633,8 @@ describe("OAuth connection", () => {
     const serializedLogs = JSON.stringify(logs);
     expect(serializedLogs).not.toContain(conf.client.client_secret!);
     expect(serializedLogs).not.toContain(rt0);
+    expect(serializedLogs).not.toContain(await digest(rt0));
+    expect(serializedLogs).not.toContain(await digest(t2.access_token));
     expect(serializedLogs).not.toContain(t2.access_token);
     expect(serializedLogs).not.toContain(proof);
   });
@@ -1894,6 +2015,9 @@ describe("OAuth connection", () => {
       createExecutionContext(),
     );
     expect(delegation401.status).toBe(401);
+    expect(delegation401.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search", error="invalid_token"`,
+    );
     expect(
       logs.some(
         (l) =>
@@ -2238,6 +2362,7 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
     env: McpWorkerBindings,
     scope: string,
     logs?: McpWorkerLogEntry[],
+    exchangeScope?: string,
   ) {
     const localApp = createMcpWorkerApp(
       logs ? { logSink: (entry) => logs.push(entry) } : undefined,
@@ -2302,10 +2427,223 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
         resource,
         redirect_uri: redirect,
         code_verifier: verifier,
+        ...(exchangeScope ? { scope: exchangeScope } : {}),
       })
-    ).json<{ access_token: string; refresh_token?: string; scope?: string }>();
+    ).json<{
+      access_token: string;
+      refresh_token?: string;
+      expires_in: number;
+      scope?: string;
+    }>();
     return { request, form, client, html, tokens, scope };
   }
+
+  async function rpc(
+    env: McpWorkerBindings,
+    token: string,
+    method: string,
+    params: object,
+  ) {
+    return app.request(
+      resource,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      },
+      env,
+      createExecutionContext(),
+    );
+  }
+
+  it.each([
+    ["bearer", "bearer-token", false],
+    ["oauth", "oauth", true],
+    ["hybrid", "bearer-token", true],
+    ["hybrid", "oauth", true],
+  ] as const)(
+    "reports %s host capabilities for a %s caller",
+    async (mode, scheme, oauthSupported) => {
+      const env = await withDelegationKeys({
+        ...bindings,
+        MCP_AUTH_MODE: mode,
+        MCP_LEGACY_TOKEN_DIGESTS: await digest(proof),
+      });
+      const token =
+        scheme === "oauth"
+          ? (await registerAndAuthorize(env, "poros:read")).tokens.access_token
+          : proof;
+      const response = await rpc(env, token, "tools/call", {
+        name: "poros_get_capabilities",
+        arguments: {},
+      });
+      expect(response.status).toBe(200);
+      const data = (await response.text()).match(/^data: (.+)$/m);
+      expect(data).toBeTruthy();
+      const { result } = JSON.parse(data![1]!);
+      const auth = result.structuredContent.authentication;
+      expect(auth).toMatchObject({
+        required: true,
+        scheme,
+        credentialSource: "http-authorization-header",
+        oauthSupported,
+      });
+      expect(auth.oauthExtensionBoundary).toContain(
+        oauthSupported ? "signed delegation" : "OAuth is disabled",
+      );
+      if (mode === "hybrid")
+        expect(auth.oauthExtensionBoundary).toContain("Bearer");
+      const text = result.content[0]!.text;
+      expect(text).toContain(`scheme=${scheme}`);
+      expect(text).toContain(`oauthSupported=${oauthSupported}`);
+      expect(text).toContain(auth.oauthExtensionBoundary);
+      expect(JSON.stringify(result)).not.toMatch(/v0\.3|OIDC|planned behind/);
+    },
+  );
+
+  it.each(["oauth", "hybrid", "bearer"])(
+    "checks unsupported methods in %s mode",
+    async (mode) => {
+      const paths: string[] = [];
+      const executions = { value: 0 };
+      const logs: McpWorkerLogEntry[] = [];
+      const env = await withDelegationKeys({
+        ...bindings,
+        MCP_AUTH_MODE: mode,
+        MCP_LEGACY_TOKEN_DIGESTS: await digest(proof),
+        GATEWAY: gatewayWithSearch(executions, paths),
+      });
+      const grant =
+        mode === "bearer"
+          ? undefined
+          : await registerAndAuthorize(env, "poros:read");
+      const store = coordinator(env);
+      let active = 0;
+      const observed = {
+        ...env,
+        OAUTH_STATE: {
+          getByName: () => ({
+            active(id: string) {
+              active++;
+              return store.active(id);
+            },
+          }),
+        } as unknown as McpWorkerBindings["OAUTH_STATE"],
+      };
+      const deny = { limit: async () => ({ success: false }) };
+      let time = Date.now();
+      const worker = createMcpWorkerApp({
+        logSink: (entry) => logs.push(entry),
+        now: () => new Date(time),
+      });
+      const clients = vi.spyOn(gatewayClient, "GatewayClient");
+      try {
+        async function probe(
+          method: string,
+          token: string | undefined,
+          status: number,
+          overrides: Partial<McpWorkerBindings> = {},
+          requestOrigin?: string,
+        ) {
+          paths.length = active = logs.length = 0;
+          clients.mockClear();
+          const response = await worker.request(
+            resource,
+            {
+              method,
+              headers: {
+                ...(token ? { authorization: "Bearer " + token } : {}),
+                ...(requestOrigin ? { origin: requestOrigin } : {}),
+              },
+            },
+            { ...observed, ...overrides },
+            createExecutionContext(),
+          );
+          expect(response.status).toBe(status);
+          const requestId = response.headers.get("x-request-id");
+          expect(requestId).toBeTruthy();
+          expect(await response.json()).toMatchObject({ requestId });
+          expect(logs).toMatchObject([{ method, requestId, status }]);
+          expect(response.headers.get("allow")).toBe(
+            status === 405 ? "POST" : null,
+          );
+          expect(response.headers.get("cache-control")).toBe("no-store");
+          expect(response.headers.get("x-content-type-options")).toBe(
+            "nosniff",
+          );
+          if (status === 405)
+            expect(logs[0]).toMatchObject({
+              event: "mcp.method_not_allowed",
+              principalId: caps.principalId,
+            });
+          if (status === 429)
+            expect(response.headers.has("retry-after")).toBe(true);
+          const header = response.headers.get("www-authenticate");
+          if (status !== 401) expect(header).toBeNull();
+          else if (token) expect(header).toContain('error="invalid_token"');
+          else if (mode === "bearer")
+            expect(header).toBe('Bearer realm="poros-mcp"');
+          else
+            expect(header).toBe(
+              `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search offline_access"`,
+            );
+          const verified = token && !requestOrigin && !overrides.RL_MCP_PREAUTH;
+          const bearer =
+            verified &&
+            (mode === "bearer" || (mode === "hybrid" && token === proof));
+          const oauth = verified && !bearer;
+          const expectedPaths = bearer ? ["GET /v1/capabilities"] : [];
+          expect({
+            active,
+            paths,
+            clients: clients.mock.calls.length,
+            upstream: executions.value,
+          }).toEqual({
+            active: oauth ? 1 : 0,
+            paths: expectedPaths,
+            clients: expectedPaths.length,
+            upstream: 0,
+          });
+        }
+        for (const method of ["GET", "DELETE"]) {
+          await probe(method, undefined, 401);
+          await probe(method, undefined, 429, { RL_MCP_UNAUTHENTICATED: deny });
+          const valid = grant?.tokens.access_token ?? proof;
+          await probe(method, valid, 403, {}, "https://denied.example");
+          await probe(method, valid, 429, { RL_MCP_PREAUTH: deny });
+          await probe(method, "invalid-token", 401);
+          if (mode !== "oauth") await probe(method, proof, 405);
+          if (grant) {
+            await probe(method, valid, 405);
+            time += (grant.tokens.expires_in + 1) * 1000;
+            await probe(method, valid, 401);
+            expect(logs[0]?.oauthReason).toBe("token_expired");
+            time -= (grant.tokens.expires_in + 1) * 1000;
+          }
+        }
+        if (grant) {
+          expect(
+            (
+              await grant.form("/oauth/token", {
+                client_id: grant.client,
+                token: grant.tokens.access_token,
+              })
+            ).status,
+          ).toBe(200);
+          for (const method of ["GET", "DELETE"]) {
+            await probe(method, grant.tokens.access_token, 401);
+            expect(logs[0]?.oauthReason).toBe("token_inactive_or_revoked");
+          }
+        }
+      } finally {
+        clients.mockRestore();
+      }
+    },
+  );
 
   it("discovers read and search from protected-resource metadata and the initial challenge", async () => {
     const env = await withDelegationKeys({ ...bindings });
@@ -2335,9 +2673,213 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
     );
     expect(challengeResponse.status).toBe(401);
     const header = challengeResponse.headers.get("www-authenticate") ?? "";
-    expect(header).toContain('scope="poros:read poros:search"');
-    expect(header).toContain("resource_metadata=");
-    expect(header).not.toContain("offline_access");
+    expect(header).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search offline_access"`,
+    );
+  });
+
+  it.each([
+    ["poros:read", false, false],
+    ["poros:read poros:search", true, false],
+    ["poros:read offline_access", false, true],
+    ["poros:read poros:search offline_access", true, true],
+  ] as const)("honors consent for %s", async (scope, search, offline) => {
+    const executions = { value: 0 };
+    const env = await withDelegationKeys({
+      ...bindings,
+      GATEWAY: gatewayWithSearch(executions),
+    });
+    const logs: McpWorkerLogEntry[] = [];
+    const { html, tokens } = await registerAndAuthorize(env, scope, logs);
+    expect(logs.filter((l) => l.route === "/oauth/token")).toMatchObject([
+      {
+        event: "mcp.oauth.token.issued",
+        status: 200,
+        oauthGrantType: "authorization_code",
+        refreshTokenIssued: offline,
+        accessTokenExpiresIn: tokens.expires_in,
+        offlineAccessGranted: offline,
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toMatch(
+      /gemini-sim|code_verifier|authorization=|grant_type=|client_secret|code_challenge/,
+    );
+    expect(JSON.stringify(logs)).not.toContain(tokens.access_token);
+    expect(tokens.access_token).toBeTruthy();
+    expect(tokens.scope).toBe(scope);
+    expect(tokens.expires_in).toBe(900);
+    if (offline) {
+      expect(tokens.refresh_token).toBeTruthy();
+      expect(html).toContain("new access tokens");
+      expect(html).toContain("revoke");
+    } else {
+      expect(tokens).not.toHaveProperty("refresh_token");
+      expect(html).not.toContain("offline_access");
+      expect(html).not.toContain("Maintain connection");
+    }
+    const call = (method: string, params: object) =>
+      rpc(env, tokens.access_token, method, params);
+    const initialized = await call("initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "scope-test", version: "1" },
+    });
+    expect(initialized.status).toBe(200);
+    expect(await initialized.text()).toContain("serverInfo");
+    expect(await (await call("tools/list", {})).text()).toContain(
+      "poros_search",
+    );
+    const args = { query: "Platform Engineer", providers: ["mock"] };
+    const validation = await call("tools/call", {
+      name: "poros_validate_request",
+      arguments: args,
+    });
+    expect(await validation.text()).toContain('"valid":true');
+    const result = await call("tools/call", {
+      name: "poros_search",
+      arguments: args,
+    });
+    expect(result.status).toBe(search ? 200 : 403);
+    expect(executions.value).toBe(search ? 1 : 0);
+    if (search)
+      expect(await result.text()).toContain("Synthetic Platform Engineer");
+    else
+      expect(result.headers.get("www-authenticate")).toBe(
+        `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search", error="insufficient_scope"`,
+      );
+  });
+
+  it("challenges only for read when a downscoped token lacks read access", async () => {
+    const env = await withDelegationKeys({ ...bindings });
+    const { tokens } = await registerAndAuthorize(
+      env,
+      "poros:read poros:search",
+      undefined,
+      "poros:search",
+    );
+    expect(tokens.scope).toBe("poros:search");
+    const denied = await rpc(env, tokens.access_token, "tools/list", {});
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read", error="insufficient_scope"`,
+    );
+  });
+
+  it("reports the effective token scope after downscoping at exchange", async () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const env = await withDelegationKeys({ ...bindings });
+    const { tokens } = await registerAndAuthorize(
+      env,
+      "poros:read offline_access",
+      logs,
+      "poros:read",
+    );
+    expect(tokens.scope).toBe("poros:read");
+    expect(tokens.refresh_token).toBeUndefined();
+    expect(
+      logs.find((l) => l.event === "mcp.oauth.token.issued"),
+    ).toMatchObject({
+      refreshTokenIssued: false,
+      offlineAccessGranted: false,
+    });
+  });
+
+  it("discovers a persistent connection and recovers from access expiry without new consent", async () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const executions = { value: 0 };
+    const env = await withDelegationKeys({
+      ...bindings,
+      GATEWAY: gatewayWithSearch(executions),
+    });
+    const fetchLocal = (url: string, init?: RequestInit) =>
+      app.request(url, init, env, createExecutionContext());
+    const first = await fetchLocal(resource, { method: "POST" });
+    expect(first.status).toBe(401);
+    const header = first.headers.get("www-authenticate")!;
+    const metadata = header.match(/resource_metadata="([^"]+)"/)![1]!;
+    const scope = header.match(/scope="([^"]+)"/)![1]!;
+    const protectedResource = await (
+      await fetchLocal(metadata)
+    ).json<{
+      resource: string;
+      authorization_servers: string[];
+    }>();
+    expect(protectedResource.resource).toBe(resource);
+    const issuer = protectedResource.authorization_servers[0]!;
+    expect(issuer).toBe(origin);
+    const server = await (
+      await fetchLocal(issuer + "/.well-known/oauth-authorization-server")
+    ).json<{
+      issuer: string;
+      registration_endpoint: string;
+      authorization_endpoint: string;
+      token_endpoint: string;
+      scopes_supported: string[];
+    }>();
+    expect(server).toMatchObject({
+      issuer,
+      registration_endpoint: issuer + "/oauth/register",
+      authorization_endpoint: issuer + "/authorize",
+      token_endpoint: issuer + "/oauth/token",
+    });
+    expect(server.scopes_supported).toEqual(
+      expect.arrayContaining(scope.split(" ")),
+    );
+    const search = (token: string) =>
+      rpc(env, token, "tools/call", {
+        name: "poros_search",
+        arguments: { query: "Platform Engineer", providers: ["mock"] },
+      });
+
+    // Keep real I/O timers while advancing the provider, ledger and Worker together.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { tokens, client, form } = await registerAndAuthorize(
+        env,
+        scope,
+        logs,
+      );
+      expect(tokens.scope).toBe(scope);
+      expect(tokens.refresh_token).toBeTruthy();
+      expect(await (await search(tokens.access_token)).text()).toContain(
+        "Synthetic Platform Engineer",
+      );
+      vi.setSystemTime(Date.now() + (tokens.expires_in + 1) * 1000);
+      const expired = await search(tokens.access_token);
+      expect(expired.status).toBe(401);
+      expect(expired.headers.get("www-authenticate")).toContain(
+        'error="invalid_token"',
+      );
+      expect(expired.headers.get("www-authenticate")).toBe(
+        `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search", error="invalid_token"`,
+      );
+      expect(executions.value).toBe(1);
+      const refreshed = await form(new URL(server.token_endpoint).pathname, {
+        grant_type: "refresh_token",
+        refresh_token: tokens.refresh_token!,
+        client_id: client,
+        resource,
+      });
+      expect(refreshed.status).toBe(200);
+      const next = await refreshed.json<{
+        access_token: string;
+        refresh_token: string;
+        scope: string;
+      }>();
+      expect(next.scope).toBe(scope);
+      expect(next.access_token).not.toBe(tokens.access_token);
+      expect(next.refresh_token).toBeTruthy();
+      expect(next.refresh_token).not.toBe(tokens.refresh_token);
+      expect(await (await search(next.access_token)).text()).toContain(
+        "Synthetic Platform Engineer",
+      );
+      expect(executions.value).toBe(2);
+      expect(
+        logs.filter((l) => l.route === "/oauth/token").map((l) => l.event),
+      ).toEqual(["mcp.oauth.token.issued", "mcp.oauth.token.refreshed"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("authorizes search without step-up when the client follows discovery scopes", async () => {
