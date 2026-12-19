@@ -3,7 +3,7 @@ import {
   OAUTH_SCOPE_OFFLINE_ACCESS,
   OAUTH_SCOPE_READ,
   OAUTH_SCOPE_SEARCH,
-} from "../oauth-provider.js";
+} from "../oauth-scopes.js";
 import {
   displayClientName,
   displayHostname,
