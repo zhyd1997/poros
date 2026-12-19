@@ -4,10 +4,10 @@ import {
   dcrLimit,
   digest,
   oauthServer,
-  offlineScope,
   ttl,
   type OAuthErrorInfo,
 } from "./oauth-provider.js";
+import { offlineScope } from "./oauth-scopes.js";
 import type { McpWorkerBindings, OAuthTokenDiagnostics } from "./types.js";
 
 export type OAuthTokenGrantType =

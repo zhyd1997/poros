@@ -1,18 +1,6 @@
 import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
+import { offlineScope, supportedScopes } from "./oauth-scopes.js";
 import type { McpWorkerBindings } from "./types.js";
-
-export const readScope = "poros:read";
-export const searchScope = "poros:search";
-export const offlineScope = "offline_access";
-
-export const resourceScopes = [readScope, searchScope] as const;
-export const supportedScopes = [...resourceScopes, offlineScope] as const;
-
-// A persistent search connection needs refresh. Execution and step-up do not.
-export const initialConnectionScope = [...resourceScopes, offlineScope].join(
-  " ",
-);
-export const resourceChallengeScope = resourceScopes.join(" ");
 
 export const metadataPath = "/.well-known/oauth-protected-resource/mcp";
 

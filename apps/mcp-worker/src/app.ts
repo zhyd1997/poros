@@ -15,7 +15,7 @@ import {
   type McpRequestAuthenticator,
 } from "./auth.js";
 import { resolveMcpIdentity } from "./identity.js";
-import { resourceChallengeScope, searchScope } from "./oauth-provider.js";
+import { resourceChallengeScope, searchScope } from "./oauth-scopes.js";
 import {
   createRequestHygieneMiddleware,
   emitMcpLog,

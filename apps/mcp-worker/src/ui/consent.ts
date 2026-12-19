@@ -1,22 +1,28 @@
 import { html } from "hono/html";
 import {
+  offlineScope,
+  readScope,
+  searchScope,
+  type OAuthScope,
+} from "../oauth-scopes.js";
+import {
   displayClientName,
   displayHostname,
   docsFooter,
   oauthDocument,
 } from "./layout.js";
 
-const SCOPE_COPY: Record<string, { label: string; description: string }> = {
-  "poros:read": {
+const SCOPE_COPY: Record<OAuthScope, { label: string; description: string }> = {
+  [readScope]: {
     label: "Discover Poros tools",
     description: "Discover Poros tools and search capabilities.",
   },
-  "poros:search": {
+  [searchScope]: {
     label: "Search job opportunities",
     description:
       "Search job opportunities using your allocated provider quota.",
   },
-  offline_access: {
+  [offlineScope]: {
     label: "Maintain connection",
     description:
       "This client can stay connected and obtain new access tokens without repeated manual authorization. You can revoke this authorization.",
@@ -31,9 +37,11 @@ export type ConsentPageInput = {
 };
 
 function permissionItems(scopes: string[]) {
-  const requested = scopes.filter((scope) => SCOPE_COPY[scope]);
+  const requested = scopes.filter((scope): scope is OAuthScope =>
+    Object.hasOwn(SCOPE_COPY, scope),
+  );
   return requested.map((scope) => {
-    const copy = SCOPE_COPY[scope]!;
+    const copy = SCOPE_COPY[scope];
     return html`<li>
       <span class="perm-label">${copy.label}</span>
       <span class="perm-desc">${copy.description}</span>
@@ -46,7 +54,7 @@ export function consentDocument(input: ConsentPageInput) {
   const name = displayClientName(input.clientName);
   const host = displayHostname(input.redirectHost);
   const permissions = permissionItems(input.scopes);
-  const showsSearch = input.scopes.includes("poros:search");
+  const showsSearch = input.scopes.includes(searchScope);
 
   return oauthDocument({
     title: "Connect to Poros",

@@ -1940,6 +1940,9 @@ describe("OAuth connection", () => {
       createExecutionContext(),
     );
     expect(delegation401.status).toBe(401);
+    expect(delegation401.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search", error="invalid_token"`,
+    );
     expect(
       logs.some(
         (l) =>
@@ -2671,6 +2674,22 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
       );
   });
 
+  it("challenges only for read when a downscoped token lacks read access", async () => {
+    const env = await withDelegationKeys({ ...bindings });
+    const { tokens } = await registerAndAuthorize(
+      env,
+      "poros:read poros:search",
+      undefined,
+      "poros:search",
+    );
+    expect(tokens.scope).toBe("poros:search");
+    const denied = await rpc(env, tokens.access_token, "tools/list", {});
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read", error="insufficient_scope"`,
+    );
+  });
+
   it("reports the effective token scope after downscoping at exchange", async () => {
     const logs: McpWorkerLogEntry[] = [];
     const env = await withDelegationKeys({ ...bindings });
@@ -2755,6 +2774,9 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
       expect(expired.status).toBe(401);
       expect(expired.headers.get("www-authenticate")).toContain(
         'error="invalid_token"',
+      );
+      expect(expired.headers.get("www-authenticate")).toBe(
+        `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search", error="invalid_token"`,
       );
       expect(executions.value).toBe(1);
       const refreshed = await form(new URL(server.token_endpoint).pathname, {

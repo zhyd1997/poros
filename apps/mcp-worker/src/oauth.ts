@@ -17,18 +17,20 @@ import {
 } from "./auth.js";
 import {
   coordinator,
-  resourceChallengeScope,
   digest,
   hasControlCharacter,
   issuer,
   metadataPath,
   oauthServer,
-  resourceScopes,
-  supportedScopes,
+} from "./oauth-provider.js";
+import {
   initialConnectionScope,
   readScope,
+  resourceChallengeScope,
+  resourceScopes,
   searchScope,
-} from "./oauth-provider.js";
+  supportedScopes,
+} from "./oauth-scopes.js";
 import {
   checkEdgeRateLimit,
   classifyRoute,
