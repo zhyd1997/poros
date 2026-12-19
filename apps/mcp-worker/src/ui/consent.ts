@@ -1,5 +1,10 @@
 import { html } from "hono/html";
 import {
+  OAUTH_SCOPE_OFFLINE_ACCESS,
+  OAUTH_SCOPE_READ,
+  OAUTH_SCOPE_SEARCH,
+} from "../oauth-provider.js";
+import {
   displayClientName,
   displayHostname,
   docsFooter,
@@ -7,19 +12,19 @@ import {
 } from "./layout.js";
 
 const SCOPE_COPY: Record<string, { label: string; description: string }> = {
-  "poros:read": {
+  [OAUTH_SCOPE_READ]: {
     label: "Discover Poros tools",
     description: "Discover Poros tools and search capabilities.",
   },
-  "poros:search": {
+  [OAUTH_SCOPE_SEARCH]: {
     label: "Search job opportunities",
     description:
       "Search job opportunities using your allocated provider quota.",
   },
-  offline_access: {
+  [OAUTH_SCOPE_OFFLINE_ACCESS]: {
     label: "Maintain connection",
     description:
-      "Maintain the connection by refreshing authorization without reconnecting manually.",
+      "Maintain the connection by obtaining new access tokens without repeated manual authorization. You can revoke this authorization at any time.",
   },
 };
 
@@ -46,7 +51,7 @@ export function consentDocument(input: ConsentPageInput) {
   const name = displayClientName(input.clientName);
   const host = displayHostname(input.redirectHost);
   const permissions = permissionItems(input.scopes);
-  const showsSearch = input.scopes.includes("poros:search");
+  const showsSearch = input.scopes.includes(OAUTH_SCOPE_SEARCH);
 
   return oauthDocument({
     title: "Connect to Poros",

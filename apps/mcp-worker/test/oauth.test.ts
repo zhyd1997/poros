@@ -289,10 +289,12 @@ describe("OAuth connection", () => {
     expect(unauth.status).toBe(401);
     const unauthChallenge = unauth.headers.get("www-authenticate") ?? "";
     expect(unauthChallenge).toContain(
-      "/.well-known/oauth-protected-resource/mcp",
+      `resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
     );
-    expect(unauthChallenge).toContain('scope="poros:read poros:search"');
-    expect(unauthChallenge).not.toContain("offline_access");
+    expect(unauthChallenge).toContain(
+      'scope="poros:read poros:search offline_access"',
+    );
+    expect(unauthChallenge).not.toContain("error=");
     const reg = await call("/oauth/register", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2335,9 +2337,197 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
     );
     expect(challengeResponse.status).toBe(401);
     const header = challengeResponse.headers.get("www-authenticate") ?? "";
-    expect(header).toContain('scope="poros:read poros:search"');
-    expect(header).toContain("resource_metadata=");
-    expect(header).not.toContain("offline_access");
+    expect(header).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search offline_access"`,
+    );
+  });
+
+  it("enforces refresh token eligibility and execution permissions across all four valid scope combinations and rejects invalid scopes", async () => {
+    const executeCount = { value: 0 };
+    const env = await withDelegationKeys({
+      ...bindings,
+      GATEWAY: gatewayWithSearch(executeCount),
+    });
+
+    const cases = [
+      {
+        scope: "poros:read",
+        expectRefresh: false,
+        expectSearchOk: false,
+        expectConsentOffline: false,
+      },
+      {
+        scope: "poros:read poros:search",
+        expectRefresh: false,
+        expectSearchOk: true,
+        expectConsentOffline: false,
+      },
+      {
+        scope: "poros:read offline_access",
+        expectRefresh: true,
+        expectSearchOk: false,
+        expectConsentOffline: true,
+      },
+      {
+        scope: "poros:read poros:search offline_access",
+        expectRefresh: true,
+        expectSearchOk: true,
+        expectConsentOffline: true,
+      },
+    ] as const;
+
+    let expectedExecutes = 0;
+    for (const tc of cases) {
+      const { request, html, tokens } = await registerAndAuthorize(
+        env,
+        tc.scope,
+      );
+      expect(html.includes("offline_access"), tc.scope).toBe(
+        tc.expectConsentOffline,
+      );
+      if (tc.expectConsentOffline) {
+        expect(html).toContain("Maintain connection");
+        expect(html).toContain("revoke this authorization");
+      } else {
+        expect(html).not.toContain("Maintain connection");
+      }
+
+      expect(Boolean(tokens.access_token), tc.scope).toBe(true);
+      expect(Boolean(tokens.refresh_token), tc.scope).toBe(tc.expectRefresh);
+      expect(tokens.scope?.split(" ").sort(), tc.scope).toEqual(
+        tc.scope.split(" ").sort(),
+      );
+
+      // All valid combinations can initialize, list tools, and validate requests.
+      const initRes = await request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + tokens.access_token,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "scope-matrix-client", version: "1" },
+          },
+        }),
+      });
+      expect(initRes.status, `${tc.scope} initialize`).toBe(200);
+
+      const validateRes = await request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + tokens.access_token,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "poros_validate_request",
+            arguments: { query: "Platform Engineer", providers: ["mock"] },
+          },
+        }),
+      });
+      expect(validateRes.status, `${tc.scope} validate`).toBe(200);
+
+      const searchRes = await request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + tokens.access_token,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "poros_search",
+            arguments: { query: "Platform Engineer", providers: ["mock"] },
+          },
+        }),
+      });
+      if (tc.expectSearchOk) {
+        expectedExecutes += 1;
+        expect(searchRes.status, `${tc.scope} search`).toBe(200);
+        expect(executeCount.value).toBe(expectedExecutes);
+      } else {
+        expect(searchRes.status, `${tc.scope} search`).toBe(403);
+        const challengeHeader = searchRes.headers.get("www-authenticate") ?? "";
+        expect(challengeHeader).toContain('error="insufficient_scope"');
+        expect(challengeHeader).toContain('scope="poros:read poros:search"');
+        expect(challengeHeader).not.toContain("offline_access");
+      }
+    }
+
+    // Unknown or missing-read scopes are rejected at /authorize with invalid_scope.
+    const regRes = await app.request(
+      origin + "/oauth/register",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_name: "Invalid Scope Client",
+          redirect_uris: [redirect],
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code"],
+        }),
+      },
+      env,
+      createExecutionContext(),
+    );
+    const { client_id: clientId } = await regRes.json<{ client_id: string }>();
+    const verifier = "i".repeat(48);
+    const codeChallenge = btoa(
+      String.fromCharCode(
+        ...new Uint8Array(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(verifier),
+          ),
+        ),
+      ),
+    )
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+
+    for (const badScope of [
+      "poros:search",
+      "offline_access",
+      "poros:read unknown:scope",
+    ]) {
+      const rejected = await app.request(
+        origin +
+          "/authorize?" +
+          new URLSearchParams({
+            client_id: clientId,
+            redirect_uri: redirect,
+            response_type: "code",
+            scope: badScope,
+            resource,
+            state: "bad-scope",
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+          }),
+        undefined,
+        env,
+        createExecutionContext(),
+      );
+      expect(rejected.status, badScope).toBe(303);
+      expect(
+        new URL(rejected.headers.get("location")!).searchParams.get("error"),
+        badScope,
+      ).toBe("invalid_scope");
+    }
   });
 
   it("authorizes search without step-up when the client follows discovery scopes", async () => {

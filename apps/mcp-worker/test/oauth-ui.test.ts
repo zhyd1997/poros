@@ -228,9 +228,24 @@ describe("client identity presentation", () => {
     expect(html).toContain("Discover Poros tools");
     expect(html).toContain("Search job opportunities");
     expect(html).toContain("Maintain connection");
+    expect(html).toContain("obtaining new access tokens");
+    expect(html).toContain("revoke this authorization");
     expect(html).toContain("poros:read");
     expect(html).toContain("poros:search");
     expect(html).toContain("offline_access");
     expect(html).toContain("allocated provider quota");
+
+    const withoutOfflineHtml = String(
+      await consentDocument({
+        handle: "handle",
+        clientName: "Access Token Only Client",
+        redirectHost: "client.example",
+        scopes: ["poros:read", "poros:search"],
+      }),
+    );
+    expect(withoutOfflineHtml).toContain("Discover Poros tools");
+    expect(withoutOfflineHtml).toContain("Search job opportunities");
+    expect(withoutOfflineHtml).not.toContain("Maintain connection");
+    expect(withoutOfflineHtml).not.toContain("offline_access");
   });
 });
