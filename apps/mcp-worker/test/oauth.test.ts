@@ -291,8 +291,9 @@ describe("OAuth connection", () => {
     expect(unauthChallenge).toContain(
       "/.well-known/oauth-protected-resource/mcp",
     );
-    expect(unauthChallenge).toContain('scope="poros:read poros:search"');
-    expect(unauthChallenge).not.toContain("offline_access");
+    expect(unauthChallenge).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search offline_access"`,
+    );
     const reg = await call("/oauth/register", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -311,6 +312,9 @@ describe("OAuth connection", () => {
         headers: { authorization: "Bearer " + unauthorized },
       });
       expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).not.toContain(
+        "offline_access",
+      );
       expect(response.headers.get("www-authenticate")).toContain(
         "invalid_token",
       );
@@ -352,6 +356,19 @@ describe("OAuth connection", () => {
     expect(
       new URL(plainPage.headers.get("location")!).searchParams.get("error"),
     ).toBe("invalid_request");
+    for (const scope of [
+      "poros:read unknown",
+      "offline_access",
+      "poros:search",
+    ]) {
+      const invalidScope = new URLSearchParams(query);
+      invalidScope.set("scope", scope);
+      const denied = await call("/authorize?" + invalidScope);
+      expect(denied.status).toBe(303);
+      expect(
+        new URL(denied.headers.get("location")!).searchParams.get("error"),
+      ).toBe("invalid_scope");
+    }
     const denyPage = await call("/authorize?" + query);
     expect(denyPage.headers.get("referrer-policy")).toBe("same-origin");
     const styleHash = await oauthUiStyleHash();
@@ -2303,7 +2320,12 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
         redirect_uri: redirect,
         code_verifier: verifier,
       })
-    ).json<{ access_token: string; refresh_token?: string; scope?: string }>();
+    ).json<{
+      access_token: string;
+      refresh_token?: string;
+      expires_in: number;
+      scope?: string;
+    }>();
     return { request, form, client, html, tokens, scope };
   }
 
@@ -2402,9 +2424,65 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
     );
     expect(challengeResponse.status).toBe(401);
     const header = challengeResponse.headers.get("www-authenticate") ?? "";
-    expect(header).toContain('scope="poros:read poros:search"');
-    expect(header).toContain("resource_metadata=");
-    expect(header).not.toContain("offline_access");
+    expect(header).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search offline_access"`,
+    );
+  });
+
+  it.each([
+    ["poros:read", false, false],
+    ["poros:read poros:search", true, false],
+    ["poros:read offline_access", false, true],
+    ["poros:read poros:search offline_access", true, true],
+  ] as const)("honors consent for %s", async (scope, search, offline) => {
+    const executions = { value: 0 };
+    const env = await withDelegationKeys({
+      ...bindings,
+      GATEWAY: gatewayWithSearch(executions),
+    });
+    const { html, tokens } = await registerAndAuthorize(env, scope);
+    expect(tokens.access_token).toBeTruthy();
+    expect(tokens.scope).toBe(scope);
+    expect(tokens.expires_in).toBe(900);
+    if (offline) {
+      expect(tokens.refresh_token).toBeTruthy();
+      expect(html).toContain("new access tokens");
+      expect(html).toContain("revoke");
+    } else {
+      expect(tokens).not.toHaveProperty("refresh_token");
+      expect(html).not.toContain("offline_access");
+      expect(html).not.toContain("Maintain connection");
+    }
+    const call = (method: string, params: object) =>
+      rpc(env, tokens.access_token, method, params);
+    const initialized = await call("initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "scope-test", version: "1" },
+    });
+    expect(initialized.status).toBe(200);
+    expect(await initialized.text()).toContain("serverInfo");
+    expect(await (await call("tools/list", {})).text()).toContain(
+      "poros_search",
+    );
+    const args = { query: "Platform Engineer", providers: ["mock"] };
+    const validation = await call("tools/call", {
+      name: "poros_validate_request",
+      arguments: args,
+    });
+    expect(await validation.text()).toContain('"valid":true');
+    const result = await call("tools/call", {
+      name: "poros_search",
+      arguments: args,
+    });
+    expect(result.status).toBe(search ? 200 : 403);
+    expect(executions.value).toBe(search ? 1 : 0);
+    if (search)
+      expect(await result.text()).toContain("Synthetic Platform Engineer");
+    else
+      expect(result.headers.get("www-authenticate")).toBe(
+        `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search", error="insufficient_scope"`,
+      );
   });
 
   it("authorizes search without step-up when the client follows discovery scopes", async () => {

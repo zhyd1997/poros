@@ -15,7 +15,7 @@ import {
   type McpRequestAuthenticator,
 } from "./auth.js";
 import { resolveMcpIdentity } from "./identity.js";
-import { defaultResourceChallengeScope } from "./oauth-provider.js";
+import { resourceChallengeScope, searchScope } from "./oauth-provider.js";
 import {
   createRequestHygieneMiddleware,
   emitMcpLog,
@@ -357,7 +357,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         return lifecycleAbortResponse(c, lifecycle, "request_body", options);
       }
 
-      if (caller.scopes && !caller.scopes.includes("poros:search")) {
+      if (caller.scopes && !caller.scopes.includes(searchScope)) {
         let payload;
         try {
           payload = JSON.parse(new TextDecoder().decode(bodyResult.bytes));
@@ -376,11 +376,11 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
             code: "AUTHORIZATION_FAILED",
             message: "Search permission required.",
             event: "mcp.oauth.insufficient_scope",
-            requiredScope: defaultResourceChallengeScope,
-            missingScope: "poros:search",
+            requiredScope: resourceChallengeScope,
+            missingScope: searchScope,
             wwwAuthenticate: challenge(
               c.env,
-              defaultResourceChallengeScope,
+              resourceChallengeScope,
               "insufficient_scope",
             ),
             deps: options,

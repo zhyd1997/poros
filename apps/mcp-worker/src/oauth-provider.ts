@@ -1,18 +1,18 @@
 import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import type { McpWorkerBindings } from "./types.js";
 
-/** All scopes the authorization server accepts, including offline refresh. */
-export const scopes = ["poros:read", "poros:search", "offline_access"];
+export const readScope = "poros:read";
+export const searchScope = "poros:search";
+export const offlineScope = "offline_access";
 
-/**
- * Resource execution permissions advertised on protected-resource metadata and
- * the default MCP WWW-Authenticate challenge. `offline_access` is intentionally
- * excluded: it is a refresh grant, not a resource permission.
- */
-export const resourceScopes = ["poros:read", "poros:search"] as const;
+export const resourceScopes = [readScope, searchScope] as const;
+export const supportedScopes = [...resourceScopes, offlineScope] as const;
 
-/** Space-delimited challenge scope for initial MCP authentication and search step-up. */
-export const defaultResourceChallengeScope = resourceScopes.join(" ");
+// A persistent search connection needs refresh. Execution and step-up do not.
+export const initialConnectionScope = [...resourceScopes, offlineScope].join(
+  " ",
+);
+export const resourceChallengeScope = resourceScopes.join(" ");
 
 export const metadataPath = "/.well-known/oauth-protected-resource/mcp";
 
@@ -107,7 +107,7 @@ export function oauthServer(
   return new OAuthAuthorizationServer<McpWorkerBindings>({
     issuer: origin,
     resources: [origin + "/mcp"],
-    scopesSupported: scopes,
+    scopesSupported: [...supportedScopes],
     clientRegistrationEndpoint: "/oauth/register",
     clientIdMetadataDocumentEnabled: false,
     accessTokenTTL: ttl(env.MCP_OAUTH_ACCESS_TTL, 900, 3600),
@@ -164,7 +164,7 @@ export function oauthServer(
           grantId: callbackOptions.grantId,
         });
       }
-      return callbackOptions.requestedScope.includes("offline_access")
+      return callbackOptions.requestedScope.includes(offlineScope)
         ? {}
         : { refreshTokenTTL: 0 };
     },

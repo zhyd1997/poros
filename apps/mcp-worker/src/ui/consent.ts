@@ -19,7 +19,7 @@ const SCOPE_COPY: Record<string, { label: string; description: string }> = {
   offline_access: {
     label: "Maintain connection",
     description:
-      "Maintain the connection by refreshing authorization without reconnecting manually.",
+      "This client can stay connected and obtain new access tokens without repeated manual authorization. You can revoke this authorization.",
   },
 };
 
