@@ -37,6 +37,37 @@ function cleanEnv(overrides = {}) {
   return { ...env, ...overrides };
 }
 
+function assertLocalAuth(result, scheme) {
+  const auth = result.structuredContent.authentication;
+  assert.equal(auth.scheme, scheme);
+  assert.equal(auth.oauthSupported, false);
+  assert.match(auth.oauthExtensionBoundary, /Gateway|direct|fixture/);
+  assert.ok(result.content[0].text.includes(`scheme=${scheme}`));
+  assert.ok(result.content[0].text.includes("oauthSupported=false"));
+  assert.ok(result.content[0].text.includes(auth.oauthExtensionBoundary));
+  assert.doesNotMatch(JSON.stringify(result), /v0\.3|OIDC|planned behind/);
+}
+
+test("stdio Direct reports no MCP authentication", async () => {
+  const client = new Client({ name: "direct", version: "1" });
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [mcpBin],
+        env: cleanEnv({ POROS_EXECUTION_MODE: "direct" }),
+        stderr: "pipe",
+      }),
+    );
+    assertLocalAuth(
+      await client.callTool({ name: "poros_get_capabilities", arguments: {} }),
+      "none",
+    );
+  } finally {
+    await client.close();
+  }
+});
+
 test("stdio MCP negotiates protocol (2025 & 2026), discovers all 4 tools, runs fixture search with CLI parity, and keeps stdout protocol-pure", async () => {
   for (const negotiationMode of ["legacy", "auto"]) {
     const transport = new StdioClientTransport({
@@ -79,6 +110,7 @@ test("stdio MCP negotiates protocol (2025 & 2026), discovers all 4 tools, runs f
         arguments: {},
       });
       assert.notEqual(capsRes.isError, true);
+      assertLocalAuth(capsRes, "none");
       const caps = capsRes.structuredContent;
       assert.equal(caps.schemaVersion, 1);
       assert.equal(caps.porosVersion, "0.5.1");
@@ -186,6 +218,7 @@ test("stdio MCP defaults to gateway mode with zero silent Direct fallback and ne
       arguments: {},
     });
     assert.equal(caps.structuredContent.executionMode, "gateway");
+    assertLocalAuth(caps, "bearer-token");
 
     // Search must fail cleanly without falling back to Direct/Mock
     const search = await client.callTool({

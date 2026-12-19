@@ -95,7 +95,7 @@ export function loadMcpWorkerConfig(env: McpWorkerBindings): McpWorkerConfig {
   const gatewayTransport = parseGatewayTransport(env.MCP_GATEWAY_TRANSPORT);
 
   const authMode = env.MCP_AUTH_MODE ?? "bearer";
-  if (!["bearer", "oauth", "hybrid"].includes(authMode))
+  if (authMode !== "bearer" && authMode !== "oauth" && authMode !== "hybrid")
     throw new Error("Invalid MCP_AUTH_MODE");
   if (authMode !== "bearer") {
     issuer(env);
@@ -155,6 +155,7 @@ export function loadMcpWorkerConfig(env: McpWorkerBindings): McpWorkerConfig {
 
   return {
     env: mode,
+    authMode,
     gatewayTransport,
     gatewayBaseUrl,
     allowInsecureLocalhost,

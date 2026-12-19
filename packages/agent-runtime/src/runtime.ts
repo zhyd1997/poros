@@ -112,14 +112,9 @@ export interface AgentCallContext {
   readonly measureResponseBytes?: (candidate: ProjectedSearchResult) => number;
 }
 
-export interface AgentRuntimeAuthMetadata {
-  readonly required: boolean;
-  readonly scheme: "bearer-token" | "oauth" | "none";
-  readonly credentialSource:
-    | "http-authorization-header"
-    | "runtime-environment"
-    | "none";
-}
+export type AgentRuntimeAuthMetadata = Readonly<
+  AgentCapabilitiesResult["authentication"]
+>;
 
 export interface AgentRuntimeOptions {
   readonly executionConfig: ResolvedExecutionConfig;
@@ -634,7 +629,13 @@ export class AgentRuntime {
       ? [...this.#options.availableExecutionModes]
       : [this.executionMode];
 
-    const auth = this.#options.authMetadata ?? {
+    const authentication: AgentRuntimeAuthMetadata = this.#options
+      .authMetadata ?? {
+      oauthSupported: false,
+      oauthExtensionBoundary:
+        this.executionMode === "gateway"
+          ? "The runtime uses a Bearer token from its environment to authenticate with the Gateway."
+          : `Local ${this.executionMode} mode requires no MCP authentication.`,
       required: this.executionMode === "gateway",
       scheme: this.executionMode === "gateway" ? "bearer-token" : "none",
       credentialSource:
@@ -759,12 +760,7 @@ export class AgentRuntime {
         fixtureMode: availableExecutionModes.includes("fixture"),
         publicationVerification: this.hostBounds.allowPublicationVerification,
       },
-      authentication: {
-        ...auth,
-        oauthSupported: false,
-        oauthExtensionBoundary:
-          "Bearer token authentication is supported in v0.3; OAuth 2.1 / OIDC identity verification is planned behind McpRequestAuthenticator.",
-      },
+      authentication,
     };
   }
 

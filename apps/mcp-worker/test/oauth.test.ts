@@ -2307,6 +2307,73 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
     return { request, form, client, html, tokens, scope };
   }
 
+  async function rpc(
+    env: McpWorkerBindings,
+    token: string,
+    method: string,
+    params: object,
+  ) {
+    return app.request(
+      resource,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      },
+      env,
+      createExecutionContext(),
+    );
+  }
+
+  it.each([
+    ["bearer", "bearer-token", false],
+    ["oauth", "oauth", true],
+    ["hybrid", "bearer-token", true],
+    ["hybrid", "oauth", true],
+  ] as const)(
+    "reports %s host capabilities for a %s caller",
+    async (mode, scheme, oauthSupported) => {
+      const env = await withDelegationKeys({
+        ...bindings,
+        MCP_AUTH_MODE: mode,
+        MCP_LEGACY_TOKEN_DIGESTS: await digest(proof),
+      });
+      const token =
+        scheme === "oauth"
+          ? (await registerAndAuthorize(env, "poros:read")).tokens.access_token
+          : proof;
+      const response = await rpc(env, token, "tools/call", {
+        name: "poros_get_capabilities",
+        arguments: {},
+      });
+      expect(response.status).toBe(200);
+      const data = (await response.text()).match(/^data: (.+)$/m);
+      expect(data).toBeTruthy();
+      const { result } = JSON.parse(data![1]!);
+      const auth = result.structuredContent.authentication;
+      expect(auth).toMatchObject({
+        required: true,
+        scheme,
+        credentialSource: "http-authorization-header",
+        oauthSupported,
+      });
+      expect(auth.oauthExtensionBoundary).toContain(
+        oauthSupported ? "signed delegation" : "OAuth is disabled",
+      );
+      if (mode === "hybrid")
+        expect(auth.oauthExtensionBoundary).toContain("Bearer");
+      const text = result.content[0]!.text;
+      expect(text).toContain(`scheme=${scheme}`);
+      expect(text).toContain(`oauthSupported=${oauthSupported}`);
+      expect(text).toContain(auth.oauthExtensionBoundary);
+      expect(JSON.stringify(result)).not.toMatch(/v0\.3|OIDC|planned behind/);
+    },
+  );
+
   it("discovers read and search from protected-resource metadata and the initial challenge", async () => {
     const env = await withDelegationKeys({ ...bindings });
     const metadata = await app.request(

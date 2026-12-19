@@ -97,6 +97,7 @@ export interface McpWorkerLogEntry {
 }
 
 export interface McpWorkerConfig {
+  readonly authMode: "bearer" | "oauth" | "hybrid";
   readonly env: "local" | "production";
   readonly gatewayTransport: McpGatewayTransportMode;
   readonly gatewayBaseUrl: string;

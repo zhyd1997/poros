@@ -38,6 +38,15 @@ import type {
   ResolvedGatewayTransport,
 } from "./types.js";
 
+const authBoundaries = {
+  bearer:
+    "The MCP Worker verifies Bearer tokens through the Gateway. OAuth is disabled for this deployment.",
+  oauth:
+    "The MCP Worker handles OAuth 2.1 and uses short-lived signed delegation to the Gateway.",
+  hybrid:
+    "The MCP Worker verifies Bearer tokens through the Gateway and handles OAuth 2.1. OAuth requests use short-lived signed delegation to the Gateway.",
+};
+
 export interface CreateMcpWorkerAppOptions extends McpWorkerRuntimeDeps {
   readonly authenticator?: McpRequestAuthenticator;
   /**
@@ -464,6 +473,8 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           required: true,
           scheme: caller.scopes ? "oauth" : "bearer-token",
           credentialSource: "http-authorization-header",
+          oauthSupported: config.authMode !== "bearer",
+          oauthExtensionBoundary: authBoundaries[config.authMode],
         },
         version: POROS_VERSION,
       });

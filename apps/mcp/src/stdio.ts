@@ -55,12 +55,6 @@ export function startPorosStdioServer(
     availableExecutionModes: ["gateway", "direct", "fixture"],
     hostBounds: options.hostBounds,
     directEnv: executionConfig.mode === "direct" ? env : undefined,
-    authMetadata: {
-      required: executionConfig.mode === "gateway",
-      scheme: executionConfig.mode === "gateway" ? "bearer-token" : "none",
-      credentialSource:
-        executionConfig.mode === "gateway" ? "runtime-environment" : "none",
-    },
     version: POROS_VERSION,
   });
 
