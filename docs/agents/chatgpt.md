@@ -28,6 +28,8 @@ On 2026-12-19 an observed ChatGPT authorization requested read and search withou
 
 The initial challenge now requests all three scopes. Protected-resource metadata lists only read and search. If an old connection has no refresh token, disconnect Poros once in ChatGPT, reconnect using the steps above and look for **Maintain connection** before approving. If absent, the client can still connect for the approved operations. The server cannot add offline access to an existing authorization. Ask the operator to check [issuance and refresh events](../troubleshooting.md#oauth-connection-diagnostics). A read-only grant still receives 403 on search.
 
+[View the consent page with all three permissions](../images/oauth-consent.png). The screenshot uses a synthetic client and a local callback.
+
 ## Confirm the connection
 
 A successful OAuth connection shows:
