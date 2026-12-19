@@ -2632,4 +2632,225 @@ describe("bearer mode", () => {
     expect(body).toContain("poros");
     expect(body).not.toContain(proof);
   });
+
+  it("reports accurate poros_get_capabilities authentication metadata across bearer, oauth, and hybrid modes", async () => {
+    const parseMcpToolPayload = async (response: Response) => {
+      const raw = await response.text();
+      const dataLine = raw
+        .split("\n")
+        .find((line) => line.startsWith("data: "));
+      const rpc = JSON.parse(dataLine ? dataLine.slice(6) : raw) as {
+        result: {
+          content: { type: string; text: string }[];
+          structuredContent: {
+            authentication: {
+              required: boolean;
+              scheme: string;
+              credentialSource: string;
+              oauthSupported: boolean;
+              oauthExtensionBoundary: string;
+            };
+          };
+        };
+      };
+      return rpc.result;
+    };
+
+    const callCapabilities = async (
+      targetEnv: McpWorkerBindings,
+      bearerToken: string,
+    ) => {
+      const response = await app.request(
+        origin + "/mcp",
+        {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + bearerToken,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "poros_get_capabilities", arguments: {} },
+          }),
+        },
+        targetEnv,
+        createExecutionContext(),
+      );
+      expect(response.status).toBe(200);
+      return parseMcpToolPayload(response);
+    };
+
+    const registerAndExchange = async (targetEnv: McpWorkerBindings) => {
+      const req = (path: string, init?: RequestInit) =>
+        app.request(origin + path, init, targetEnv, createExecutionContext());
+      const reg = await req("/oauth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_name: "Auth Matrix Client",
+          redirect_uris: [redirect],
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+        }),
+      });
+      const { client_id: clientId } = await reg.json<{ client_id: string }>();
+      const verifier = "c".repeat(48);
+      const codeChallenge = btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(verifier),
+            ),
+          ),
+        ),
+      )
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replaceAll("=", "");
+      const page = await req(
+        "/authorize?" +
+          new URLSearchParams({
+            client_id: clientId,
+            redirect_uri: redirect,
+            response_type: "code",
+            scope: "poros:read poros:search",
+            resource,
+            state: "cap-matrix",
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+          }),
+      );
+      const html = await page.text();
+      const handle = html.match(/name="handle"\s+value="([^"]+)"/)?.[1];
+      const approved = await req("/authorize", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin,
+          cookie: page.headers.get("set-cookie")!.split(";")[0]!,
+        },
+        body: new URLSearchParams({
+          decision: "approve",
+          handle: handle!,
+          credential: proof,
+        }),
+      });
+      const callback = await expectCompletion(approved, await approved.text());
+      const exchanged = await req("/oauth/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: callback.searchParams.get("code")!,
+          client_id: clientId,
+          resource,
+          redirect_uri: redirect,
+          code_verifier: verifier,
+        }),
+      });
+      expect(exchanged.status).toBe(200);
+      return (await exchanged.json<{ access_token: string }>()).access_token;
+    };
+
+    const keys = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    if (!("privateKey" in keys)) throw new Error("Expected key pair");
+    const privateJwk = JSON.stringify(
+      await crypto.subtle.exportKey("jwk", keys.privateKey),
+    );
+
+    // 1. MCP Worker bearer mode
+    const bearerEnv: McpWorkerBindings = {
+      ...bindings,
+      MCP_AUTH_MODE: "bearer",
+    };
+    const bearerCaps = await callCapabilities(bearerEnv, proof);
+    expect(bearerCaps.structuredContent.authentication).toMatchObject({
+      required: true,
+      scheme: "bearer-token",
+      credentialSource: "http-authorization-header",
+      oauthSupported: false,
+    });
+    expect(bearerCaps.content[0]?.text).toContain("scheme=bearer-token");
+    expect(bearerCaps.content[0]?.text).toContain("oauthSupported=false");
+    expect(
+      bearerCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).not.toContain("v0.3");
+    expect(
+      bearerCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).not.toContain("OIDC");
+
+    // 2. MCP Worker oauth mode
+    const oauthEnv: McpWorkerBindings = {
+      ...bindings,
+      MCP_AUTH_MODE: "oauth",
+      MCP_DELEGATION_PRIVATE_JWK: privateJwk,
+    };
+    const oauthToken = await registerAndExchange(oauthEnv);
+    const oauthCaps = await callCapabilities(oauthEnv, oauthToken);
+    expect(oauthCaps.structuredContent.authentication).toMatchObject({
+      required: true,
+      scheme: "oauth",
+      credentialSource: "http-authorization-header",
+      oauthSupported: true,
+    });
+    expect(oauthCaps.content[0]?.text).toContain("scheme=oauth");
+    expect(oauthCaps.content[0]?.text).toContain("oauthSupported=true");
+    expect(
+      oauthCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).toContain("OAuth 2.1");
+    expect(
+      oauthCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).not.toContain("v0.3");
+    expect(
+      oauthCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).not.toContain("OIDC");
+
+    // 3. MCP Worker hybrid mode — both Bearer caller and OAuth caller report oauthSupported: true
+    const hybridEnv: McpWorkerBindings = {
+      ...bindings,
+      MCP_AUTH_MODE: "hybrid",
+      MCP_LEGACY_TOKEN_DIGESTS: await digest(proof),
+      MCP_DELEGATION_PRIVATE_JWK: privateJwk,
+    };
+    const hybridBearerCaps = await callCapabilities(hybridEnv, proof);
+    expect(hybridBearerCaps.structuredContent.authentication).toMatchObject({
+      required: true,
+      scheme: "bearer-token",
+      credentialSource: "http-authorization-header",
+      oauthSupported: true,
+    });
+    expect(hybridBearerCaps.content[0]?.text).toContain("scheme=bearer-token");
+    expect(hybridBearerCaps.content[0]?.text).toContain("oauthSupported=true");
+    expect(
+      hybridBearerCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).not.toContain("v0.3");
+    expect(
+      hybridBearerCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).not.toContain("OIDC");
+
+    const hybridOAuthToken = await registerAndExchange(hybridEnv);
+    const hybridOAuthCaps = await callCapabilities(hybridEnv, hybridOAuthToken);
+    expect(hybridOAuthCaps.structuredContent.authentication).toMatchObject({
+      required: true,
+      scheme: "oauth",
+      credentialSource: "http-authorization-header",
+      oauthSupported: true,
+    });
+    expect(hybridOAuthCaps.content[0]?.text).toContain("scheme=oauth");
+    expect(hybridOAuthCaps.content[0]?.text).toContain("oauthSupported=true");
+    expect(
+      hybridOAuthCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).not.toContain("v0.3");
+    expect(
+      hybridOAuthCaps.structuredContent.authentication.oauthExtensionBoundary,
+    ).not.toContain("OIDC");
+  });
 });

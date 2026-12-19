@@ -50,6 +50,13 @@ export function startPorosStdioServer(
     deferMissingGatewayCredentials: true,
   });
 
+  const oauthExtensionBoundary =
+    executionConfig.mode === "gateway"
+      ? "Gateway Bearer token authentication is configured via the local stdio runtime environment. OAuth is not enabled on stdio transport."
+      : executionConfig.mode === "direct"
+        ? "Direct local stdio mode uses provider credentials from the runtime environment. Host authentication and OAuth are not enabled."
+        : "Offline fixture stdio mode uses synthetic data without host authentication or OAuth.";
+
   const runtime = createAgentRuntime({
     executionConfig,
     availableExecutionModes: ["gateway", "direct", "fixture"],
@@ -60,6 +67,8 @@ export function startPorosStdioServer(
       scheme: executionConfig.mode === "gateway" ? "bearer-token" : "none",
       credentialSource:
         executionConfig.mode === "gateway" ? "runtime-environment" : "none",
+      oauthSupported: false,
+      oauthExtensionBoundary,
     },
     version: POROS_VERSION,
   });

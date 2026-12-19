@@ -342,3 +342,158 @@ test("gateway mode validates capabilities, enforces principal authz, preserves r
   assert.equal(cancelledResult.metadata.providers[0]?.stopReason, "cancelled");
   assert.equal(executeCalls, 1);
 });
+
+test("getCapabilities reports host-configured OAuth capability metadata without legacy v0.3 roadmap text", () => {
+  const cases = [
+    {
+      name: "fixture default",
+      options: { executionConfig: { mode: "fixture" } },
+      expected: {
+        required: false,
+        scheme: "none",
+        credentialSource: "none",
+        oauthSupported: false,
+      },
+    },
+    {
+      name: "direct default",
+      options: { executionConfig: { mode: "direct" } },
+      expected: {
+        required: false,
+        scheme: "none",
+        credentialSource: "none",
+        oauthSupported: false,
+      },
+    },
+    {
+      name: "stdio gateway default",
+      options: {
+        executionConfig: {
+          mode: "gateway",
+          gateway: {
+            baseUrl: "https://gateway.example.com",
+            token: "pgw_cap_test_token_0123456789",
+            timeoutMs: 5000,
+            maxResponseBytes: 1024 * 1024,
+          },
+        },
+      },
+      expected: {
+        required: true,
+        scheme: "bearer-token",
+        credentialSource: "runtime-environment",
+        oauthSupported: false,
+      },
+    },
+    {
+      name: "HTTP bearer-only host",
+      options: {
+        executionConfig: { mode: "gateway", gateway: null },
+        authMetadata: {
+          required: true,
+          scheme: "bearer-token",
+          credentialSource: "http-authorization-header",
+          oauthSupported: false,
+        },
+      },
+      expected: {
+        required: true,
+        scheme: "bearer-token",
+        credentialSource: "http-authorization-header",
+        oauthSupported: false,
+      },
+    },
+    {
+      name: "HTTP oauth host",
+      options: {
+        executionConfig: { mode: "gateway", gateway: null },
+        authMetadata: {
+          required: true,
+          scheme: "oauth",
+          credentialSource: "http-authorization-header",
+          oauthSupported: true,
+        },
+      },
+      expected: {
+        required: true,
+        scheme: "oauth",
+        credentialSource: "http-authorization-header",
+        oauthSupported: true,
+      },
+    },
+    {
+      name: "HTTP hybrid host with Bearer caller keeps oauthSupported true",
+      options: {
+        executionConfig: { mode: "gateway", gateway: null },
+        authMetadata: {
+          required: true,
+          scheme: "bearer-token",
+          credentialSource: "http-authorization-header",
+          oauthSupported: true,
+        },
+      },
+      expected: {
+        required: true,
+        scheme: "bearer-token",
+        credentialSource: "http-authorization-header",
+        oauthSupported: true,
+      },
+    },
+    {
+      name: "explicit custom oauthExtensionBoundary is preserved",
+      options: {
+        executionConfig: { mode: "gateway", gateway: null },
+        authMetadata: {
+          required: true,
+          scheme: "oauth",
+          credentialSource: "http-authorization-header",
+          oauthSupported: true,
+          oauthExtensionBoundary:
+            "OAuth 2.1 authentication is handled by the custom host.",
+        },
+      },
+      expected: {
+        required: true,
+        scheme: "oauth",
+        credentialSource: "http-authorization-header",
+        oauthSupported: true,
+        oauthExtensionBoundary:
+          "OAuth 2.1 authentication is handled by the custom host.",
+      },
+    },
+  ];
+
+  for (const tc of cases) {
+    const runtime = createAgentRuntime(tc.options);
+    const caps = runtime.getCapabilities();
+    const parsed = agentCapabilitiesResultSchema.parse(caps);
+    assert.equal(parsed.authentication.required, tc.expected.required, tc.name);
+    assert.equal(parsed.authentication.scheme, tc.expected.scheme, tc.name);
+    assert.equal(
+      parsed.authentication.credentialSource,
+      tc.expected.credentialSource,
+      tc.name,
+    );
+    assert.equal(
+      parsed.authentication.oauthSupported,
+      tc.expected.oauthSupported,
+      tc.name,
+    );
+    assert.ok(parsed.authentication.oauthExtensionBoundary.length > 0, tc.name);
+    if (tc.expected.oauthExtensionBoundary) {
+      assert.equal(
+        parsed.authentication.oauthExtensionBoundary,
+        tc.expected.oauthExtensionBoundary,
+        tc.name,
+      );
+    }
+    assert.ok(
+      !parsed.authentication.oauthExtensionBoundary.includes("v0.3"),
+      `${tc.name} must not include legacy v0.3 text`,
+    );
+    assert.ok(
+      !parsed.authentication.oauthExtensionBoundary.includes("OIDC"),
+      `${tc.name} must not claim unimplemented OIDC support`,
+    );
+  }
+});

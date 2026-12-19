@@ -358,3 +358,64 @@ test("stdio MCP shuts down gracefully on SIGTERM and aborts in-flight gateway se
     await new Promise((resolve) => slowGateway.close(resolve));
   }
 });
+
+test("stdio MCP reports accurate authentication capability metadata for gateway, direct, and fixture modes", async () => {
+  const modes = [
+    {
+      mode: "gateway",
+      required: true,
+      scheme: "bearer-token",
+      credentialSource: "runtime-environment",
+    },
+    {
+      mode: "direct",
+      required: false,
+      scheme: "none",
+      credentialSource: "none",
+    },
+    {
+      mode: "fixture",
+      required: false,
+      scheme: "none",
+      credentialSource: "none",
+    },
+  ];
+
+  for (const entry of modes) {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [mcpBin],
+      env: cleanEnv({ POROS_EXECUTION_MODE: entry.mode }),
+      stderr: "pipe",
+    });
+    const client = new Client({
+      name: `poros-auth-cap-${entry.mode}`,
+      version: "0.5.1",
+    });
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({
+        name: "poros_get_capabilities",
+        arguments: {},
+      });
+      assert.notEqual(res.isError, true);
+      const auth = res.structuredContent.authentication;
+      assert.equal(auth.required, entry.required, entry.mode);
+      assert.equal(auth.scheme, entry.scheme, entry.mode);
+      assert.equal(auth.credentialSource, entry.credentialSource, entry.mode);
+      assert.equal(auth.oauthSupported, false, entry.mode);
+      assert.ok(auth.oauthExtensionBoundary.length > 0, entry.mode);
+      assert.ok(!auth.oauthExtensionBoundary.includes("v0.3"), entry.mode);
+      assert.ok(!auth.oauthExtensionBoundary.includes("OIDC"), entry.mode);
+      const summaryText = res.content[0].text;
+      assert.ok(
+        summaryText.includes(`scheme=${entry.scheme}`) &&
+          summaryText.includes("oauthSupported=false"),
+        `${entry.mode} text summary: ${summaryText}`,
+      );
+      assert.ok(!summaryText.includes("v0.3"), entry.mode);
+    } finally {
+      await client.close().catch(() => {});
+    }
+  }
+});

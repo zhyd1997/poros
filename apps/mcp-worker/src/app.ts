@@ -5,6 +5,7 @@ import {
   createAgentRuntime,
   createRequestLifecycle,
   raceWithSignal,
+  type AgentRuntimeAuthMetadata,
   type RequestLifecycle,
 } from "@workspace/agent-runtime";
 import { Hono, type Context } from "hono";
@@ -33,10 +34,33 @@ import {
   resolveGatewayTransport,
 } from "./transport.js";
 import type {
+  AuthenticatedMcpCaller,
+  McpAuthMode,
   McpWorkerAppEnv,
   McpWorkerRuntimeDeps,
   ResolvedGatewayTransport,
 } from "./types.js";
+
+function resolveWorkerAuthMetadata(
+  authMode: McpAuthMode,
+  caller: AuthenticatedMcpCaller,
+): AgentRuntimeAuthMetadata {
+  const oauthSupported = authMode !== "bearer";
+  const scheme = caller.scopes ? "oauth" : "bearer-token";
+  const oauthExtensionBoundary =
+    authMode === "bearer"
+      ? "Bearer token authentication is handled by the MCP Worker. OAuth is disabled for this deployment."
+      : authMode === "oauth"
+        ? "OAuth 2.1 authentication is handled by the MCP Worker. Authorized requests use short-lived signed delegation to the Gateway."
+        : "OAuth 2.1 and allowlisted legacy Bearer token authentication are handled by the MCP Worker. OAuth-authorized requests use short-lived signed delegation to the Gateway.";
+  return {
+    required: true,
+    scheme,
+    credentialSource: "http-authorization-header",
+    oauthSupported,
+    oauthExtensionBoundary,
+  };
+}
 
 export interface CreateMcpWorkerAppOptions extends McpWorkerRuntimeDeps {
   readonly authenticator?: McpRequestAuthenticator;
@@ -460,11 +484,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           correlationId: c.get("requestId"),
           ...(options.now ? { now: () => options.now!().getTime() } : {}),
         },
-        authMetadata: {
-          required: true,
-          scheme: caller.scopes ? "oauth" : "bearer-token",
-          credentialSource: "http-authorization-header",
-        },
+        authMetadata: resolveWorkerAuthMetadata(config.authMode, caller),
         version: POROS_VERSION,
       });
 

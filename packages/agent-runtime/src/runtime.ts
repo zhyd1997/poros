@@ -119,6 +119,16 @@ export interface AgentRuntimeAuthMetadata {
     | "http-authorization-header"
     | "runtime-environment"
     | "none";
+  /**
+   * Whether the enclosing host supports OAuth authentication (for example,
+   * an MCP Worker in `oauth` or `hybrid` mode), independent of the current
+   * caller's `scheme`.
+   */
+  readonly oauthSupported?: boolean;
+  /**
+   * Stable, human-readable description of the host's authentication boundary.
+   */
+  readonly oauthExtensionBoundary?: string;
 }
 
 export interface AgentRuntimeOptions {
@@ -291,6 +301,42 @@ function buildListProvidersSummary(
     unauthorizedProviders,
     disabledProviders,
     blockedProviders,
+  };
+}
+
+function resolveAuthenticationCapability(
+  auth: AgentRuntimeAuthMetadata,
+  executionMode: ExecutionMode,
+): AgentCapabilitiesResult["authentication"] {
+  const oauthSupported = auth.oauthSupported ?? auth.scheme === "oauth";
+  const explicitBoundary = auth.oauthExtensionBoundary?.trim();
+  let oauthExtensionBoundary: string;
+  if (explicitBoundary) {
+    oauthExtensionBoundary = explicitBoundary;
+  } else if (oauthSupported) {
+    oauthExtensionBoundary =
+      auth.scheme === "oauth"
+        ? "OAuth 2.1 authentication is handled by the host. Authorized requests use short-lived signed delegation to the Gateway."
+        : "OAuth 2.1 and Bearer token authentication are handled by the host. OAuth-authorized requests use short-lived signed delegation to the Gateway.";
+  } else if (auth.credentialSource === "http-authorization-header") {
+    oauthExtensionBoundary =
+      "Bearer token authentication is handled by the host. OAuth is disabled for this deployment.";
+  } else if (executionMode === "gateway") {
+    oauthExtensionBoundary =
+      "Gateway Bearer token authentication is configured via the local runtime environment. OAuth is not enabled for this host.";
+  } else if (executionMode === "direct") {
+    oauthExtensionBoundary =
+      "Direct local mode uses provider credentials from the local runtime environment. Host authentication and OAuth are not enabled.";
+  } else {
+    oauthExtensionBoundary =
+      "Offline fixture mode uses synthetic data without host authentication or OAuth.";
+  }
+  return {
+    required: auth.required,
+    scheme: auth.scheme,
+    credentialSource: auth.credentialSource,
+    oauthSupported,
+    oauthExtensionBoundary,
   };
 }
 
@@ -759,12 +805,7 @@ export class AgentRuntime {
         fixtureMode: availableExecutionModes.includes("fixture"),
         publicationVerification: this.hostBounds.allowPublicationVerification,
       },
-      authentication: {
-        ...auth,
-        oauthSupported: false,
-        oauthExtensionBoundary:
-          "Bearer token authentication is supported in v0.3; OAuth 2.1 / OIDC identity verification is planned behind McpRequestAuthenticator.",
-      },
+      authentication: resolveAuthenticationCapability(auth, this.executionMode),
     };
   }
 
