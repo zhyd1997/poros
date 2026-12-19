@@ -2690,6 +2690,101 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
     });
   });
 
+  it("discovers a persistent connection and recovers from access expiry without new consent", async () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const executions = { value: 0 };
+    const env = await withDelegationKeys({
+      ...bindings,
+      GATEWAY: gatewayWithSearch(executions),
+    });
+    const fetchLocal = (url: string, init?: RequestInit) =>
+      app.request(url, init, env, createExecutionContext());
+    const first = await fetchLocal(resource, { method: "POST" });
+    expect(first.status).toBe(401);
+    const header = first.headers.get("www-authenticate")!;
+    const metadata = header.match(/resource_metadata="([^"]+)"/)![1]!;
+    const scope = header.match(/scope="([^"]+)"/)![1]!;
+    const protectedResource = await (
+      await fetchLocal(metadata)
+    ).json<{
+      resource: string;
+      authorization_servers: string[];
+    }>();
+    expect(protectedResource.resource).toBe(resource);
+    const issuer = protectedResource.authorization_servers[0]!;
+    expect(issuer).toBe(origin);
+    const server = await (
+      await fetchLocal(issuer + "/.well-known/oauth-authorization-server")
+    ).json<{
+      issuer: string;
+      registration_endpoint: string;
+      authorization_endpoint: string;
+      token_endpoint: string;
+      scopes_supported: string[];
+    }>();
+    expect(server).toMatchObject({
+      issuer,
+      registration_endpoint: issuer + "/oauth/register",
+      authorization_endpoint: issuer + "/authorize",
+      token_endpoint: issuer + "/oauth/token",
+    });
+    expect(server.scopes_supported).toEqual(
+      expect.arrayContaining(scope.split(" ")),
+    );
+    const search = (token: string) =>
+      rpc(env, token, "tools/call", {
+        name: "poros_search",
+        arguments: { query: "Platform Engineer", providers: ["mock"] },
+      });
+
+    // Keep real I/O timers while advancing the provider, ledger and Worker together.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { tokens, client, form } = await registerAndAuthorize(
+        env,
+        scope,
+        logs,
+      );
+      expect(tokens.scope).toBe(scope);
+      expect(tokens.refresh_token).toBeTruthy();
+      expect(await (await search(tokens.access_token)).text()).toContain(
+        "Synthetic Platform Engineer",
+      );
+      vi.setSystemTime(Date.now() + (tokens.expires_in + 1) * 1000);
+      const expired = await search(tokens.access_token);
+      expect(expired.status).toBe(401);
+      expect(expired.headers.get("www-authenticate")).toContain(
+        'error="invalid_token"',
+      );
+      expect(executions.value).toBe(1);
+      const refreshed = await form(new URL(server.token_endpoint).pathname, {
+        grant_type: "refresh_token",
+        refresh_token: tokens.refresh_token!,
+        client_id: client,
+        resource,
+      });
+      expect(refreshed.status).toBe(200);
+      const next = await refreshed.json<{
+        access_token: string;
+        refresh_token: string;
+        scope: string;
+      }>();
+      expect(next.scope).toBe(scope);
+      expect(next.access_token).not.toBe(tokens.access_token);
+      expect(next.refresh_token).toBeTruthy();
+      expect(next.refresh_token).not.toBe(tokens.refresh_token);
+      expect(await (await search(next.access_token)).text()).toContain(
+        "Synthetic Platform Engineer",
+      );
+      expect(executions.value).toBe(2);
+      expect(
+        logs.filter((l) => l.route === "/oauth/token").map((l) => l.event),
+      ).toEqual(["mcp.oauth.token.issued", "mcp.oauth.token.refreshed"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("authorizes search without step-up when the client follows discovery scopes", async () => {
     const executeCount = { value: 0 };
     const seenPaths: string[] = [];
