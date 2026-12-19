@@ -23,7 +23,7 @@ jobs:
           install: false
 
       - name: Install Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 22.21.1
           cache: "pnpm"
@@ -63,7 +63,7 @@ jobs:
           install: false
 
       - name: Install Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 22.21.1
           cache: "pnpm"
@@ -97,7 +97,7 @@ jobs:
           install: false
 
       - name: Install Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 22.21.1
           cache: "pnpm"
@@ -141,7 +141,7 @@ jobs:
           install: false
 
       - name: Install Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 22.21.1
           cache: "pnpm"
