@@ -59,7 +59,7 @@ export interface AuthenticatedMcpCaller {
   readonly scopes?: readonly string[];
   readonly principalId: string;
   readonly token: string;
-  readonly capabilities: CapabilitiesResponse;
+  readonly capabilities?: CapabilitiesResponse;
 }
 
 export type McpWorkerRouteLabel =

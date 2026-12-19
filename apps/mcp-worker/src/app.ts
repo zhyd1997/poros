@@ -223,6 +223,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           env: c.env,
           resolveTransport,
           correlationId: c.get("requestId"),
+          resolveGatewayCapabilities: false,
         },
       );
       if (!authResult.ok) {
@@ -425,14 +426,16 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
       }
 
       // Build an isolated per-request AgentRuntime (gateway-only, caller-scoped token).
-      const llmCap = caller.capabilities.providers.find(
+      // POST /mcp always runs full Gateway capability verification during auth.
+      const callerCapabilities = caller.capabilities!;
+      const llmCap = callerCapabilities.providers.find(
         (p) => p.id === "openai-compatible",
       );
       const principalAllowsLlm = Boolean(
         llmCap && llmCap.available && llmCap.operations.includes("expand"),
       );
       const gatewayProviderTimeouts =
-        caller.capabilities.limits.providerMaxTimeoutMs ?? {};
+        callerCapabilities.limits.providerMaxTimeoutMs ?? {};
       const effectiveProviderMaxTimeouts: Record<string, number> = {};
       for (const [id, gwMs] of Object.entries(gatewayProviderTimeouts)) {
         const hostOverride = options.hostBounds?.providerMaxTimeouts?.[id];
@@ -445,7 +448,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
         );
       }
       const gatewayClientTimeoutMs = Math.max(
-        caller.capabilities.limits.maxTimeoutMs,
+        callerCapabilities.limits.maxTimeoutMs,
         ...Object.values(effectiveProviderMaxTimeouts),
       );
 
@@ -456,7 +459,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
             baseUrl: gatewayTransport.baseUrl,
             token: caller.token,
             timeoutMs: gatewayClientTimeoutMs,
-            maxResponseBytes: caller.capabilities.limits.maxResponseBodyBytes,
+            maxResponseBytes: callerCapabilities.limits.maxResponseBodyBytes,
           },
         },
         availableExecutionModes: ["gateway"],
@@ -466,13 +469,13 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
           maxResponseBytes: config.maxResponseBodyBytes,
           maxProviderPageSize: Math.min(
             options.hostBounds?.maxProviderPageSize ??
-              caller.capabilities.limits.maxPageSize,
-            caller.capabilities.limits.maxPageSize,
+              callerCapabilities.limits.maxPageSize,
+            callerCapabilities.limits.maxPageSize,
           ),
           maxTimeoutMs: Math.min(
             options.hostBounds?.maxTimeoutMs ??
-              caller.capabilities.limits.maxTimeoutMs,
-            caller.capabilities.limits.maxTimeoutMs,
+              callerCapabilities.limits.maxTimeoutMs,
+            callerCapabilities.limits.maxTimeoutMs,
           ),
           ...(Object.keys(effectiveProviderMaxTimeouts).length > 0
             ? { providerMaxTimeouts: effectiveProviderMaxTimeouts }
@@ -499,7 +502,7 @@ export function createMcpWorkerApp(options: CreateMcpWorkerAppOptions = {}) {
             runtime,
             getCallContext: () => ({
               gatewayToken: caller.token,
-              gatewayCapabilities: caller.capabilities,
+              gatewayCapabilities: callerCapabilities,
               signal: c.req.raw.signal,
               deadlineAtMs: lifecycle.deadlineAtMs,
             }),

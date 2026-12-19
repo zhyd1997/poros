@@ -426,6 +426,16 @@ export function modeAuthenticator(): McpRequestAuthenticator {
         };
       const principalId = (verified.props as { principalId: string })
         .principalId;
+      if (context?.resolveGatewayCapabilities === false) {
+        return {
+          ok: true,
+          caller: {
+            principalId,
+            token: "",
+            scopes: verified.scope,
+          },
+        };
+      }
       const transport = resolveGatewayTransport(env, config, deps);
       const marker = "poros-delegation-context";
       const remainingMs = lifecycle?.remainingMs();

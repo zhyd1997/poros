@@ -62,6 +62,13 @@ export interface McpAuthTransportContext {
   readonly env?: McpWorkerBindings;
   readonly resolveTransport?: () => ResolvedGatewayTransport;
   readonly correlationId?: string;
+  /**
+   * When false (e.g., unsupported GET/DELETE requests on `/mcp`), OAuth
+   * authentication completes after local token, revocation, expiry, audience,
+   * and scope verification without issuing Gateway `/health` or
+   * `/v1/capabilities` calls. Defaults to true.
+   */
+  readonly resolveGatewayCapabilities?: boolean;
 }
 
 /**
