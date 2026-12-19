@@ -2530,6 +2530,233 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
     }
   });
 
+  it("emits safe token issuance and refresh telemetry without leaking secrets or fabricating values on failures", async () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const loggedApp = createMcpWorkerApp({
+      logSink: (entry) => logs.push(entry),
+    });
+    const env = await withDelegationKeys({ ...bindings });
+    const req = (path: string, init?: RequestInit) =>
+      loggedApp.request(origin + path, init, env, createExecutionContext());
+
+    // Register a confidential client so client_secret leakage is also tested.
+    const reg = await req("/oauth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Telemetry Client",
+        redirect_uris: [redirect],
+        token_endpoint_auth_method: "client_secret_basic",
+        grant_types: ["authorization_code", "refresh_token"],
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const { client_id: clientId, client_secret: clientSecret } =
+      await reg.json<{ client_id: string; client_secret: string }>();
+    const basicAuth =
+      "Basic " +
+      btoa(
+        `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`,
+      );
+
+    const sensitiveValues: string[] = [proof, clientSecret];
+
+    const authorizeAndExchange = async (
+      scope: string,
+      stateValue: string,
+      verifier: string,
+      exchangeVerifierOverride?: string,
+    ) => {
+      sensitiveValues.push(stateValue, verifier);
+      const codeChallenge = btoa(
+        String.fromCharCode(
+          ...new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(verifier),
+            ),
+          ),
+        ),
+      )
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replaceAll("=", "");
+      const page = await req(
+        "/authorize?" +
+          new URLSearchParams({
+            client_id: clientId,
+            redirect_uri: redirect,
+            response_type: "code",
+            scope,
+            resource,
+            state: stateValue,
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+          }),
+      );
+      const html = await page.text();
+      const handle = html.match(/name="handle"\s+value="([^"]+)"/)?.[1];
+      const approved = await req("/authorize", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin,
+          cookie: page.headers.get("set-cookie")!.split(";")[0]!,
+        },
+        body: new URLSearchParams({
+          decision: "approve",
+          handle: handle!,
+          credential: proof,
+        }),
+      });
+      const callback = await expectCompletion(approved, await approved.text());
+      const code = callback.searchParams.get("code")!;
+      sensitiveValues.push(code);
+      const exchanged = await req("/oauth/token", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          authorization: basicAuth,
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          resource,
+          redirect_uri: redirect,
+          code_verifier: exchangeVerifierOverride ?? verifier,
+        }),
+      });
+      return exchanged;
+    };
+
+    // 1. Authorization code exchange WITH offline_access
+    const withOfflineRes = await authorizeAndExchange(
+      "poros:read poros:search offline_access",
+      "telemetry-state-with-offline",
+      "v".repeat(48),
+    );
+    expect(withOfflineRes.status).toBe(200);
+    const withOfflineTokens = await withOfflineRes.json<{
+      access_token: string;
+      refresh_token?: string;
+      expires_in: number;
+    }>();
+    expect(withOfflineTokens.refresh_token).toBeTruthy();
+    sensitiveValues.push(
+      withOfflineTokens.access_token,
+      withOfflineTokens.refresh_token!,
+    );
+
+    const issuedWithOffline = logs.find(
+      (entry) =>
+        entry.event === "mcp.oauth.token.issued" &&
+        entry.refreshTokenIssued === true,
+    );
+    expect(issuedWithOffline).toMatchObject({
+      event: "mcp.oauth.token.issued",
+      status: 200,
+      oauthGrantType: "authorization_code",
+      refreshTokenIssued: true,
+      accessTokenExpiresIn: 900,
+      offlineAccessGranted: true,
+    });
+
+    // 2. Authorization code exchange WITHOUT offline_access (access-token-only)
+    const withoutOfflineRes = await authorizeAndExchange(
+      "poros:read poros:search",
+      "telemetry-state-access-only",
+      "w".repeat(48),
+    );
+    expect(withoutOfflineRes.status).toBe(200);
+    const withoutOfflineTokens = await withoutOfflineRes.json<{
+      access_token: string;
+      refresh_token?: string;
+      expires_in: number;
+    }>();
+    expect(withoutOfflineTokens.refresh_token).toBeUndefined();
+    sensitiveValues.push(withoutOfflineTokens.access_token);
+
+    const issuedWithoutOffline = logs.find(
+      (entry) =>
+        entry.event === "mcp.oauth.token.issued" &&
+        entry.refreshTokenIssued === false,
+    );
+    expect(issuedWithoutOffline).toMatchObject({
+      event: "mcp.oauth.token.issued",
+      status: 200,
+      oauthGrantType: "authorization_code",
+      refreshTokenIssued: false,
+      accessTokenExpiresIn: 900,
+      offlineAccessGranted: false,
+    });
+
+    // 3. Refresh token exchange preserves mcp.oauth.token.refreshed and exposes safe diagnostics
+    const refreshedRes = await req("/oauth/token", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        authorization: basicAuth,
+      },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: withOfflineTokens.refresh_token!,
+        resource,
+      }),
+    });
+    expect(refreshedRes.status).toBe(200);
+    const refreshedTokens = await refreshedRes.json<{
+      access_token: string;
+      refresh_token: string;
+    }>();
+    sensitiveValues.push(
+      refreshedTokens.access_token,
+      refreshedTokens.refresh_token,
+    );
+
+    const refreshedLog = logs.find(
+      (entry) => entry.event === "mcp.oauth.token.refreshed",
+    );
+    expect(refreshedLog).toMatchObject({
+      event: "mcp.oauth.token.refreshed",
+      status: 200,
+      oauthGrantType: "refresh_token",
+      refreshTokenIssued: true,
+      accessTokenExpiresIn: 900,
+      offlineAccessGranted: true,
+    });
+
+    // 4. Failed exchange (wrong PKCE verifier) never emits mcp.oauth.token.issued
+    const issuedCountBeforeFail = logs.filter(
+      (entry) => entry.event === "mcp.oauth.token.issued",
+    ).length;
+    const failedRes = await authorizeAndExchange(
+      "poros:read poros:search offline_access",
+      "telemetry-state-pkce-fail",
+      "y".repeat(48),
+      "z".repeat(48),
+    );
+    expect(failedRes.status).toBe(400);
+    expect(
+      logs.filter((entry) => entry.event === "mcp.oauth.token.issued").length,
+    ).toBe(issuedCountBeforeFail);
+    const failedLog = logs.find(
+      (entry) =>
+        entry.event === "mcp.oauth.error" &&
+        entry.oauthGrantType === "authorization_code" &&
+        entry.status === 400,
+    );
+    expect(failedLog).toBeDefined();
+    expect(failedLog?.refreshTokenIssued).toBeUndefined();
+    expect(failedLog?.offlineAccessGranted).toBeUndefined();
+    expect(failedLog?.accessTokenExpiresIn).toBeUndefined();
+
+    // 5. No sensitive credentials, tokens, codes, verifiers, or state appear in any log entry
+    const serializedLogs = JSON.stringify(logs);
+    for (const secret of sensitiveValues) {
+      expect(serializedLogs).not.toContain(secret);
+    }
+  });
+
   it("authorizes search without step-up when the client follows discovery scopes", async () => {
     const executeCount = { value: 0 };
     const seenPaths: string[] = [];

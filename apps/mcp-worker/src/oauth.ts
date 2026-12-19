@@ -904,6 +904,21 @@ export function registerOAuth(
               ...(exchanged.telemetry.oauthReason !== undefined
                 ? { oauthReason: exchanged.telemetry.oauthReason }
                 : {}),
+              ...(exchanged.telemetry.refreshTokenIssued !== undefined
+                ? { refreshTokenIssued: exchanged.telemetry.refreshTokenIssued }
+                : {}),
+              ...(exchanged.telemetry.accessTokenExpiresIn !== undefined
+                ? {
+                    accessTokenExpiresIn:
+                      exchanged.telemetry.accessTokenExpiresIn,
+                  }
+                : {}),
+              ...(exchanged.telemetry.offlineAccessGranted !== undefined
+                ? {
+                    offlineAccessGranted:
+                      exchanged.telemetry.offlineAccessGranted,
+                  }
+                : {}),
             },
             deps.logSink,
           );

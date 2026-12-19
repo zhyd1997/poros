@@ -91,6 +91,15 @@ function buildSafeLogEntry(entry: McpWorkerLogEntry): McpWorkerLogEntry {
     ...(entry.oauthReason !== undefined
       ? { oauthReason: entry.oauthReason }
       : {}),
+    ...(entry.refreshTokenIssued !== undefined
+      ? { refreshTokenIssued: entry.refreshTokenIssued }
+      : {}),
+    ...(entry.accessTokenExpiresIn !== undefined
+      ? { accessTokenExpiresIn: entry.accessTokenExpiresIn }
+      : {}),
+    ...(entry.offlineAccessGranted !== undefined
+      ? { offlineAccessGranted: entry.offlineAccessGranted }
+      : {}),
   };
 }
 

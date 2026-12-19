@@ -94,6 +94,9 @@ export interface McpWorkerLogEntry {
     | "revocation";
   readonly oauthCategory?: string;
   readonly oauthReason?: string;
+  readonly refreshTokenIssued?: boolean;
+  readonly accessTokenExpiresIn?: number;
+  readonly offlineAccessGranted?: boolean;
 }
 
 export type McpAuthMode = "bearer" | "oauth" | "hybrid";

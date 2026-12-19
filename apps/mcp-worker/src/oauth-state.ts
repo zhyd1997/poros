@@ -3,6 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   dcrLimit,
   digest,
+  hasOfflineAccessScope,
   oauthServer,
   ttl,
   type OAuthErrorInfo,
@@ -27,6 +28,9 @@ export interface OAuthTokenExchangeTelemetry {
   readonly errorCode?: string;
   readonly oauthCategory?: string;
   readonly oauthReason?: string;
+  readonly refreshTokenIssued?: boolean;
+  readonly accessTokenExpiresIn?: number;
+  readonly offlineAccessGranted?: boolean;
 }
 
 class ConcurrentRefreshConflictError extends Error {
@@ -536,10 +540,23 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
         access_token: string;
         refresh_token?: string;
         expires_in: number;
+        scope?: string;
       }>();
       const accessKey = await digest(tokens.access_token);
       const refreshKey =
         tokens.refresh_token && (await digest(tokens.refresh_token));
+      const refreshTokenIssued =
+        typeof tokens.refresh_token === "string" &&
+        tokens.refresh_token.length > 0;
+      const accessTokenExpiresIn =
+        typeof tokens.expires_in === "number" &&
+        Number.isFinite(tokens.expires_in)
+          ? tokens.expires_in
+          : undefined;
+      const offlineAccessGranted =
+        typeof tokens.scope === "string"
+          ? hasOfflineAccessScope(tokens.scope.split(/\s+/).filter(Boolean))
+          : undefined;
       const family = refresh ? old!.family : crypto.randomUUID();
       const now = Date.now();
       const expires = refresh
@@ -582,6 +599,13 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
             : "mcp.oauth.token.issued",
           grantType,
           status: response.status,
+          refreshTokenIssued,
+          ...(accessTokenExpiresIn !== undefined
+            ? { accessTokenExpiresIn }
+            : {}),
+          ...(offlineAccessGranted !== undefined
+            ? { offlineAccessGranted }
+            : {}),
         },
       };
     });
