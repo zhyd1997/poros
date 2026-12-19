@@ -2,7 +2,19 @@
 
 Poros records release notes in this file and keeps detailed engineering reports in `docs/release-0.5.0.md` and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.1`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.2`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.2
+
+OAuth Interoperability & Authentication Metadata Fixes
+
+- Initial OAuth discovery requests `poros:read poros:search offline_access` for a persistent connection. Resource permissions remain read and search. Refresh requires explicit consent. Access-token-only grants remain valid until expiry and may need a one-time reconnect for renewal.
+- `poros_get_capabilities` reports host OAuth support separately from the caller scheme, including both hybrid paths. The human-readable summary includes the authentication boundary.
+- Token issuance and refresh events report refresh token presence, lifetime in seconds for the access token and effective offline scope without logging credentials.
+- Authenticated OAuth GET and DELETE on `/mcp` return 405 after token checks without Gateway calls. Bearer verification and POST authorization remain unchanged.
+- Offline regression tests cover discovery through expiry, refresh rotation and continued access. Live reconnect and renewal checks on this version remain pending.
+
+Deploy only the MCP Worker using the existing OAuth configuration. No storage migration, new secrets, contract change or schema change is required. [Verification and rollback](docs/oauth.md#verify-an-existing-oauth-deployment)
 
 ## 0.5.1
 
