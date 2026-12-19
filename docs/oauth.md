@@ -26,9 +26,15 @@ Field names, which Worker owns them, and the Wrangler inheritance rule are in [C
 | Signed Gateway delegation                                                    | Implemented on contract `1.2.0`                          |
 | Client ID Metadata Documents, OIDC claims, separate authorization Worker     | Not implemented                                          |
 
-Protected-resource metadata advertises `scopes_supported: ["poros:read", "poros:search"]` and `bearer_methods_supported: ["header"]`. The initial `401` WWW-Authenticate challenge on `/mcp` requests `scope="poros:read poros:search"`. The authorization server also supports `offline_access` for refresh tokens. `offline_access` is not a resource execution permission and is not listed on protected-resource metadata.
+Protected-resource metadata (`/.well-known/oauth-protected-resource/mcp`) advertises `scopes_supported: ["poros:read", "poros:search"]` and `bearer_methods_supported: ["header"]`. The authorization server (`/.well-known/oauth-authorization-server`) advertises `scopes_supported: ["poros:read", "poros:search", "offline_access"]`. The initial `401` `WWW-Authenticate` challenge on `/mcp` advertises `scope="poros:read poros:search offline_access"` so clients that follow the MCP Scope Selection Strategy (initial challenge scope before protected-resource fallback) can discover both resource execution permissions and `offline_access` for refresh tokens.
 
-This default discovery path exists so MCP clients that select scopes from the protected-resource document or the initial challenge (and that do not reliably perform step-up authorization) can obtain both discovery and search permissions in one consent. Clients that still request only `poros:read` keep working for initialize and tool listing; `poros_search` continues to return `403` with `insufficient_scope` until the user approves `poros:search`.
+`offline_access` remains separate from resource execution permissions:
+
+- Protected-resource metadata lists only resource permissions (`poros:read`, `poros:search`).
+- Runtime `403 insufficient_scope` challenges request only the resource permissions required for the operation (`poros:read` or `poros:read poros:search`) and never force `offline_access`.
+- Consent displays `offline_access` (`Maintain connection`) only when the client explicitly requests it, explains that the client may obtain new access tokens without repeated manual authorization and that the user can revoke the authorization, and never silently grants refresh tokens when `offline_access` is omitted.
+- Clients that omit `offline_access` receive access-token-only grants (`refreshTokenIssued: false`) and can still initialize, discover tools, validate requests, and execute authorized searches until the access token expires.
+- Clients that still request only `poros:read` keep working for initialize, capability discovery, provider listing, and validation; `poros_search` continues to return `403` with `insufficient_scope` until the user approves `poros:search`.
 
 ## OAuth authorization
 
@@ -208,6 +214,48 @@ Sending form data to 'https://<issuer>/authorize' violates the following Content
 The POST has already reached the worker. The failure is the later hop. Direct callbacks, including the ChatGPT redirect verified on the previous build, have no second hop, so they complete. A headless Chrome 157 reproduction on this tree showed the same split: the authorize POST carried the credential and a real `Origin`; the relay received a GET with the code and state, no credential, and no `Referer`; the following origin was never requested.
 
 Approve and Deny now return `200` HTML from the canonical origin. A per-response nonce allows one inline script to call `location.replace` with the exact registered redirect URI. A same-tab link is the fallback. That navigation is a new document load, so `form-action` does not follow the client’s later redirects. The consent form allows `form-action 'self'` only. The completion document uses `form-action 'none'`, `script-src` with that nonce, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. The Gateway credential remains in the same-origin POST body. It is not copied into the callback URL, the HTML, or logs. The worker checks that the callback is the stored registered URI plus OAuth response parameters (`code`, `state`, `iss`, `error`, `error_description`, `error_uri`) before writing the page. Registered non-OAuth query parameters must match with exact multiset equality. Unexpected non-OAuth parameters and ambiguous response combinations such as both `code` and `error`, or duplicate reserved response keys, are rejected.
+
+## OAuth connection persistence, telemetry, and metadata (v0.5.2)
+
+### Why some MCP clients required repeated reauthorization
+
+Poros issues short-lived access tokens (default 900 seconds) and issues a refresh token only when the explicitly approved authorization grant includes `offline_access`.
+
+- **Observed Gemini behavior (2026-12-19)**: Live Gemini connections requested `offline_access` and performed a live `refresh_token` exchange against production (`mcp.oauth.token.refreshed`, `status: 200`, `oauthGrantType: "refresh_token"`), followed by successful MCP calls.
+- **Observed ChatGPT behavior (2026-12-19)**: A live ChatGPT authorization request sent `scope=poros:read+poros:search` without `offline_access`, matching the pre-v0.5.2 initial `401` `WWW-Authenticate` challenge (`scope="poros:read poros:search"`). Because `offline_access` was absent, Poros issued an access-token-only grant with no refresh token. A strongly supported hypothesis is that ChatGPT follows the initial `WWW-Authenticate` `scope` literally without automatically appending `offline_access` from authorization-server metadata; live ChatGPT reauthorization behavior after v0.5.2 must still be verified directly against production rather than inferred from simulated tests.
+
+In v0.5.2, the initial `401` `WWW-Authenticate` challenge on `/mcp` advertises `scope="poros:read poros:search offline_access"` while keeping protected-resource metadata (`scopes_supported: ["poros:read", "poros:search"]`) and `403 insufficient_scope` challenges restricted to resource execution permissions.
+
+Existing valid grants remain usable until their access token expires. Existing connections that were authorized without `offline_access` will need a one-time disconnect and reconnect after deploying the v0.5.2 MCP Worker so the client can re-read the initial challenge and explicitly request `offline_access` at consent.
+
+### Verifying token issuance and refresh in Worker logs
+
+Successful `/oauth/token` responses emit secret-free diagnostic fields derived from the authoritative token response:
+
+- **Authorization code with refresh token** (`mcp.oauth.token.issued`): `status: 200`, `oauthGrantType: "authorization_code"`, `refreshTokenIssued: true`, `accessTokenExpiresIn: 900`, `offlineAccessGranted: true`.
+- **Authorization code without refresh token** (`mcp.oauth.token.issued`): `status: 200`, `oauthGrantType: "authorization_code"`, `refreshTokenIssued: false`, `accessTokenExpiresIn: 900`, `offlineAccessGranted: false`.
+- **Automatic refresh exchange** (`mcp.oauth.token.refreshed`): `status: 200`, `oauthGrantType: "refresh_token"`, `refreshTokenIssued: true`, `accessTokenExpiresIn: 900`, `offlineAccessGranted: true`.
+- **Initial unauthenticated discovery probe** (`mcp.oauth.unauthorized`): `status: 401`, `oauthCategory: "protected-resource"`, `oauthReason: "token_missing"`. This is expected at the start of OAuth discovery and should be distinguished from genuine failures (`token_expired`, `token_invalid_or_expired`, `token_inactive_or_revoked`, `delegation_rejected`).
+
+See the [OAuth connection persistence troubleshooting table](troubleshooting.md#oauth-connection-persistence-and-telemetry) for every failure reason and operator action.
+
+### Authentication capability metadata (`poros_get_capabilities`)
+
+`poros_get_capabilities` reports both the caller's active authentication `scheme` and whether the enclosing host supports OAuth (`oauthSupported`):
+
+| Host configuration | `scheme` | `oauthSupported` |
+| --- | --- | --- |
+| MCP Worker `bearer` | `bearer-token` | `false` |
+| MCP Worker `oauth` | `oauth` | `true` |
+| MCP Worker `hybrid`, OAuth caller | `oauth` | `true` |
+| MCP Worker `hybrid`, Bearer caller | `bearer-token` | `true` |
+| Local stdio Gateway | `bearer-token` | `false` |
+| Local stdio Direct | `none` | `false` |
+| Offline fixture | `none` | `false` |
+
+### Unsupported HTTP methods (`GET` / `DELETE /mcp`)
+
+Poros serves a stateless Streamable HTTP MCP endpoint that accepts `POST` only. Clients probing `GET /mcp` or `DELETE /mcp` receive `405 METHOD_NOT_ALLOWED` with `Allow: POST` after Origin, rate-limit, and authentication verification. For OAuth-authenticated `GET` / `DELETE` requests, v0.5.2 verifies the OAuth access token locally (resource match, `OAuthState.active` revocation check, token decryption, audience, expiry, and `poros:read` scope) and returns `405` without calling Gateway `/health` or `/v1/capabilities`. Bearer-authenticated `GET` / `DELETE` requests still verify the credential via Gateway `/v1/capabilities` because the MCP Worker does not store `GATEWAY_PRINCIPALS_JSON`.
 
 ## OAuth scope discovery for Gemini-class clients (v0.4.2)
 

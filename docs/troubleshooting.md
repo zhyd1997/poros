@@ -202,7 +202,7 @@ Confirm the dry run shows service binding `GATEWAY`. A public Gateway URL can be
 
 1. `POROS_MCP_URL` is HTTPS and the URL with query and hash removed is exactly `<origin>/mcp`.
 2. `POST` that URL with no token returns HTTP 401.
-3. `WWW-Authenticate` contains `resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp"` and `scope="poros:read poros:search"`.
+3. `WWW-Authenticate` contains `resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp"` and `scope="poros:read poros:search offline_access"`.
 4. That document’s `resource` is the MCP URL, `authorization_servers` is `[origin]`, and `scopes_supported` is `["poros:read","poros:search"]`.
 5. Authorization-server metadata `issuer` is the origin, `code_challenge_methods_supported` is `["S256"]`, `registration_endpoint` is `<origin>/oauth/register`, and `scopes_supported` includes `poros:read`, `poros:search`, and `offline_access`.
 
@@ -213,6 +213,23 @@ If `POROS_OAUTH_ACCESS_TOKEN` is set, the script also connects with the official
 **Resolution.** Enable `oauth` or `hybrid`, set `POROS_MCP_URL` to the canonical resource, and rerun. Supply an access token only when you want the authenticated half. A failing assertion after a 401 usually means the issuer origin and the public URL differ.
 
 **Security.** The access token in the environment is a credential. Do not commit shell history or CI logs that expand it.
+
+## OAuth connection persistence and telemetry
+
+Use MCP Worker structured logs to diagnose discovery probes, token issuance, refresh persistence, and revocations without inspecting or logging credentials.
+
+| Signal / `oauthReason` | Event name | HTTP | Diagnostic fields | Meaning & operator action |
+| --- | --- | ---: | --- | --- |
+| `token_missing` | `mcp.oauth.unauthorized` | 401 | `oauthCategory="protected-resource"`, `oauthReason="token_missing"` | Expected unauthenticated discovery probe (no `Authorization` header). Response includes `WWW-Authenticate` with `resource_metadata` and `scope="poros:read poros:search offline_access"`. Not an incident by itself. |
+| `token_invalid_or_expired` | `mcp.oauth.unauthorized` | 401 | `oauthCategory="protected-resource"`, `oauthReason="token_invalid_or_expired"` | Token was present in the Durable Object allowlist, but `OAUTH_KV` validation failed or the KV token record already expired. Client should refresh (if holding a refresh token) or reauthorize. |
+| `token_expired` | `mcp.oauth.unauthorized` | 401 | `oauthCategory="protected-resource"`, `oauthReason="token_expired"` | Access token passed lookup but its `expiresAt` timestamp has elapsed (default 900s). A client with `offline_access` should automatically call `/oauth/token` with `grant_type=refresh_token`. |
+| `token_inactive_or_revoked` | `mcp.oauth.unauthorized` | 401 | `oauthCategory="protected-resource"`, `oauthReason="token_inactive_or_revoked"` | Presented token is unknown, expired in the `OAuthState` SQLite ledger, or explicitly revoked (including after refresh replay revocation). Client must reauthorize if refresh also fails. |
+| `refresh_token_not_active` | `mcp.oauth.error` | 400 | `oauthGrantType="refresh_token"`, `errorCode="invalid_grant"`, `oauthCategory="refresh-token-grant"`, `oauthReason="refresh_token_not_active"` | Presented refresh token does not exist in `OAuthState`, already expired, or belonged to a revoked family. User must reconnect and complete consent again. |
+| `refresh_token_replayed` | `mcp.oauth.refresh_replay_revoked` | 400 | `oauthGrantType="refresh_token"`, `errorCode="invalid_grant"`, `oauthCategory="refresh-token-grant"`, `oauthReason="refresh_token_replayed"` | A previously rotated refresh token was replayed after rotation completed. Poros authenticated the client and revoked the entire token family in SQLite and `OAUTH_KV`. Investigate client retry/persistence bugs or token theft; user must reauthorize. |
+| `refresh_token_concurrent_conflict` | `mcp.oauth.refresh_concurrent_conflict` | 400 | `oauthGrantType="refresh_token"`, `errorCode="invalid_grant"`, `oauthCategory="refresh-token-grant"`, `oauthReason="refresh_token_concurrent_conflict"` | Two concurrent refresh requests raced on the same active refresh token. The winning request succeeded and its newly rotated tokens stay valid; the losing request received `400 invalid_grant` without revoking the family. |
+| `insufficient_scope` | `mcp.oauth.insufficient_scope` | 403 | `errorCode="AUTHORIZATION_FAILED"`, `requiredScope`, `missingScope` | Valid token lacks `poros:read` or `poros:search`. Challenge requests only the required resource permission (`poros:read` or `poros:read poros:search`) without forcing `offline_access`. Reauthorize with the missing scope. |
+| Successful issuance without a refresh token | `mcp.oauth.token.issued` | 200 | `oauthGrantType="authorization_code"`, `refreshTokenIssued=false`, `accessTokenExpiresIn=900`, `offlineAccessGranted=false` | Client omitted `offline_access` (access-token-only grant). Connection works until access token expiry (default 900s), then requires reauthorization. If persistence is expected, verify the v0.5.2 MCP Worker is deployed and disconnect/reconnect the client once. |
+| Successful refresh token exchange | `mcp.oauth.token.refreshed` | 200 | `oauthGrantType="refresh_token"`, `refreshTokenIssued=true`, `accessTokenExpiresIn=900`, `offlineAccessGranted=true` | Healthy automatic refresh and rotation. Confirm subsequent `POST /mcp` calls log `mcp.request.completed` with `status: 200`. |
 
 ## HTTP 401, 403, and 503
 

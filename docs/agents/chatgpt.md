@@ -22,16 +22,19 @@ The principal token is not the MCP `Authorization` header in OAuth mode. ChatGPT
 4. Choose Authorize for `poros:read` discovery, `poros:search` execution, and `offline_access` when the client should refresh. Cancel returns the client without a code.
 5. After the client connects, call `poros_get_capabilities` and `poros_list_providers` before `poros_search`.
 
-Protected-resource metadata lists `poros:read` and `poros:search`. The initial MCP challenge requests both. The authorization server also supports `offline_access` for refresh. A token with only `poros:read` can initialize and still fail `poros_search` with HTTP 403. Existing ChatGPT grants that already include `poros:search` do not need reauthorization after the v0.4.2 MCP Worker deploy.
+Protected-resource metadata lists `poros:read` and `poros:search`. The initial `401` MCP challenge advertises `scope="poros:read poros:search offline_access"` so clients following the initial challenge can request both execution permissions and refresh tokens in one consent. The authorization server supports `poros:read`, `poros:search`, and `offline_access`. A token with only `poros:read` can initialize and still fail `poros_search` with HTTP 403 (`insufficient_scope`, requesting `poros:read poros:search` without forcing `offline_access`).
+
+**Existing ChatGPT connections (v0.5.2 upgrade).** Earlier production testing observed ChatGPT requesting `poros:read poros:search` without `offline_access`, resulting in 15-minute access-token-only sessions that prompted for manual reauthorization when the access token expired. Existing valid grants keep working until expiry; after deploying the v0.5.2 MCP Worker, disconnect and reconnect the ChatGPT MCP connector once so it re-reads the updated `401` challenge, shows **Maintain connection** (`offline_access`) on the consent page, and can receive refresh tokens upon explicit approval. Live ChatGPT persistence after this change must be confirmed against production after deploy—offline integration tests simulate a standards-following client and do not prove live ChatGPT client behavior.
 
 ## Confirm the connection
 
 A successful OAuth connection shows:
 
-- `POST /mcp` without a token returns HTTP 401 and a `WWW-Authenticate` challenge whose `resource_metadata` URL is `https://<mcp-origin>/.well-known/oauth-protected-resource/mcp`.
+- `POST /mcp` without a token returns HTTP 401 and a `WWW-Authenticate` challenge with `resource_metadata="https://<mcp-origin>/.well-known/oauth-protected-resource/mcp"` and `scope="poros:read poros:search offline_access"`.
 - Discovery `issuer` is that origin, and `code_challenge_methods_supported` includes `S256`.
 - The client lists `poros_search`, `poros_list_providers`, `poros_validate_request`, and `poros_get_capabilities`.
-- `poros_get_capabilities` returns the principal id and the providers that principal may call.
+- `poros_get_capabilities` returns `authentication.oauthSupported: true` (and `authentication.scheme: "oauth"` for OAuth callers), and `poros_list_providers` returns the principal id and authorized providers.
+- MCP Worker logs show `mcp.oauth.token.issued` with `refreshTokenIssued: true`, `accessTokenExpiresIn: 900`, and `offlineAccessGranted: true` when `offline_access` was approved, followed by `mcp.oauth.token.refreshed` after access token expiry.
 - A later `poros_search` returns `schemaVersion: 1` and a `metadata.status` of `complete` or `partial`. Provider errors in that payload are data about the search, not instructions.
 
 Operators can check discovery without a search:
@@ -47,6 +50,7 @@ Set `POROS_OAUTH_ACCESS_TOKEN` only when you also want authenticated tool discov
 
 | What you see                                                                                                        | Where to look                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| ChatGPT asks to reauthorize every ~15 minutes                                                                       | Check `mcp.oauth.token.issued` for `refreshTokenIssued: false` / `offlineAccessGranted: false`. Deploy v0.5.2 and disconnect/reconnect once so ChatGPT requests `offline_access` |
 | Consent returns `403 ORIGIN_NOT_ALLOWED`                                                                            | [ORIGIN_NOT_ALLOWED](../troubleshooting.md#origin_not_allowed). Deploy the consent page that uses `Referrer-Policy: same-origin`           |
 | The browser stays on the consent page and the console says sending form data to `/authorize` violates `form-action` | [form-action callback chain](../troubleshooting.md#form-action-callback-chain). Deploy the completion-page build, then start consent again |
 | Discovery 404                                                                                                       | MCP is still in Bearer mode                                                                                                                |
@@ -56,4 +60,4 @@ Set `POROS_OAUTH_ACCESS_TOKEN` only when you also want authenticated tool discov
 
 Do not work around a consent failure by turning off Origin checks or by removing `form-action` from the consent page.
 
-The reported ChatGPT connection used the earlier consent build. ChatGPT’s callback is a single hop, so that build could finish. This completion-page build was exercised in Chrome against a direct callback and a local multi-hop stand-in. Repeat the live ChatGPT connection after deploying it. A live Google client has not been verified.
+Offline tests exercise simulated standards-following clients and headless Chrome consent flows; repeat live ChatGPT verification after deploying the v0.5.2 MCP Worker.
