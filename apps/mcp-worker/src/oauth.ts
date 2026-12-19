@@ -888,6 +888,9 @@ export function registerOAuth(
               method: c.req.method,
               route: routeLabel,
               status: exchanged.telemetry.status,
+              refreshTokenIssued: exchanged.telemetry.refreshTokenIssued,
+              accessTokenExpiresIn: exchanged.telemetry.accessTokenExpiresIn,
+              offlineAccessGranted: exchanged.telemetry.offlineAccessGranted,
               durationMs: elapsedMs(),
               ...(exchanged.telemetry.errorCode !== undefined
                 ? { errorCode: exchanged.telemetry.errorCode }

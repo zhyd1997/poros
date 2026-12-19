@@ -4,17 +4,18 @@ import {
   dcrLimit,
   digest,
   oauthServer,
+  offlineScope,
   ttl,
   type OAuthErrorInfo,
 } from "./oauth-provider.js";
-import type { McpWorkerBindings } from "./types.js";
+import type { McpWorkerBindings, OAuthTokenDiagnostics } from "./types.js";
 
 export type OAuthTokenGrantType =
   | "authorization_code"
   | "refresh_token"
   | "revocation";
 
-export interface OAuthTokenExchangeTelemetry {
+export interface OAuthTokenExchangeTelemetry extends OAuthTokenDiagnostics {
   readonly event:
     | "mcp.oauth.token.issued"
     | "mcp.oauth.token.refreshed"
@@ -536,6 +537,7 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
         access_token: string;
         refresh_token?: string;
         expires_in: number;
+        scope?: string;
       }>();
       const accessKey = await digest(tokens.access_token);
       const refreshKey =
@@ -581,6 +583,9 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
             ? "mcp.oauth.token.refreshed"
             : "mcp.oauth.token.issued",
           grantType,
+          refreshTokenIssued: Boolean(refreshKey),
+          accessTokenExpiresIn: tokens.expires_in,
+          offlineAccessGranted: tokens.scope?.split(" ").includes(offlineScope),
           status: response.status,
         },
       };

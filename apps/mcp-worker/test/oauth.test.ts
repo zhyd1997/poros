@@ -1339,6 +1339,24 @@ describe("OAuth connection", () => {
         access_token: string;
         refresh_token: string;
       }>();
+      const failed = ex1.status === 400 ? ex1 : ex2;
+      const failureLogs = logs.filter(
+        (l) => l.requestId === failed.headers.get("x-request-id"),
+      );
+      expect(failureLogs).toMatchObject([
+        { event: "mcp.oauth.error", status: 400 },
+      ]);
+      expect(failureLogs[0]).not.toHaveProperty("refreshTokenIssued");
+      for (const secret of [
+        code,
+        verifier,
+        "replay-check",
+        basic,
+        tokens.access_token,
+        tokens.refresh_token,
+      ]) {
+        if (secret) expect(JSON.stringify(logs)).not.toContain(secret);
+      }
       return { client, basic, tokens };
     }
 
@@ -1359,6 +1377,16 @@ describe("OAuth connection", () => {
       refresh_token: string;
     }>();
 
+    expect(
+      logs.find((l) => l.requestId === r1Res.headers.get("x-request-id")),
+    ).toMatchObject({
+      event: "mcp.oauth.token.refreshed",
+      oauthGrantType: "refresh_token",
+      status: 200,
+      refreshTokenIssued: true,
+      accessTokenExpiresIn: 900,
+      offlineAccessGranted: true,
+    });
     // Unauthenticated replay attempts against RT0 (previous) MUST return 401/400 WITHOUT revoking RT1/AT1.
     const wrongSecret =
       "Basic " +
@@ -2255,6 +2283,7 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
     env: McpWorkerBindings,
     scope: string,
     logs?: McpWorkerLogEntry[],
+    exchangeScope?: string,
   ) {
     const localApp = createMcpWorkerApp(
       logs ? { logSink: (entry) => logs.push(entry) } : undefined,
@@ -2319,6 +2348,7 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
         resource,
         redirect_uri: redirect,
         code_verifier: verifier,
+        ...(exchangeScope ? { scope: exchangeScope } : {}),
       })
     ).json<{
       access_token: string;
@@ -2440,7 +2470,22 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
       ...bindings,
       GATEWAY: gatewayWithSearch(executions),
     });
-    const { html, tokens } = await registerAndAuthorize(env, scope);
+    const logs: McpWorkerLogEntry[] = [];
+    const { html, tokens } = await registerAndAuthorize(env, scope, logs);
+    expect(logs.filter((l) => l.route === "/oauth/token")).toMatchObject([
+      {
+        event: "mcp.oauth.token.issued",
+        status: 200,
+        oauthGrantType: "authorization_code",
+        refreshTokenIssued: offline,
+        accessTokenExpiresIn: tokens.expires_in,
+        offlineAccessGranted: offline,
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toMatch(
+      /gemini-sim|code_verifier|authorization=|grant_type=|client_secret|code_challenge/,
+    );
+    expect(JSON.stringify(logs)).not.toContain(tokens.access_token);
     expect(tokens.access_token).toBeTruthy();
     expect(tokens.scope).toBe(scope);
     expect(tokens.expires_in).toBe(900);
@@ -2483,6 +2528,25 @@ describe("Gemini-style OAuth compatibility (simulated; not a live Gemini session
       expect(result.headers.get("www-authenticate")).toBe(
         `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search", error="insufficient_scope"`,
       );
+  });
+
+  it("reports the effective token scope after downscoping at exchange", async () => {
+    const logs: McpWorkerLogEntry[] = [];
+    const env = await withDelegationKeys({ ...bindings });
+    const { tokens } = await registerAndAuthorize(
+      env,
+      "poros:read offline_access",
+      logs,
+      "poros:read",
+    );
+    expect(tokens.scope).toBe("poros:read");
+    expect(tokens.refresh_token).toBeUndefined();
+    expect(
+      logs.find((l) => l.event === "mcp.oauth.token.issued"),
+    ).toMatchObject({
+      refreshTokenIssued: false,
+      offlineAccessGranted: false,
+    });
   });
 
   it("authorizes search without step-up when the client follows discovery scopes", async () => {

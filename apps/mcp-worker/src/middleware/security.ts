@@ -82,6 +82,15 @@ function buildSafeLogEntry(entry: McpWorkerLogEntry): McpWorkerLogEntry {
     ...(entry.missingScope !== undefined
       ? { missingScope: entry.missingScope }
       : {}),
+    ...(entry.refreshTokenIssued !== undefined
+      ? { refreshTokenIssued: entry.refreshTokenIssued }
+      : {}),
+    ...(entry.accessTokenExpiresIn !== undefined
+      ? { accessTokenExpiresIn: entry.accessTokenExpiresIn }
+      : {}),
+    ...(entry.offlineAccessGranted !== undefined
+      ? { offlineAccessGranted: entry.offlineAccessGranted }
+      : {}),
     ...(entry.oauthGrantType !== undefined
       ? { oauthGrantType: entry.oauthGrantType }
       : {}),

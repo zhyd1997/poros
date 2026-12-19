@@ -72,7 +72,13 @@ export type McpWorkerRouteLabel =
   | "/.well-known/oauth-protected-resource"
   | "unknown";
 
-export interface McpWorkerLogEntry {
+export interface OAuthTokenDiagnostics {
+  readonly refreshTokenIssued?: boolean;
+  readonly accessTokenExpiresIn?: number;
+  readonly offlineAccessGranted?: boolean;
+}
+
+export interface McpWorkerLogEntry extends OAuthTokenDiagnostics {
   readonly event: string;
   readonly requestId: string;
   readonly gatewayRequestId?: string;
