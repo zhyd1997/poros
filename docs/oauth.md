@@ -26,9 +26,32 @@ Field names, which Worker owns them, and the Wrangler inheritance rule are in [C
 | Signed Gateway delegation                                                    | Implemented on contract `1.2.0`                          |
 | Client ID Metadata Documents, OIDC claims, separate authorization Worker     | Not implemented                                          |
 
-Protected-resource metadata advertises `scopes_supported: ["poros:read", "poros:search"]` and `bearer_methods_supported: ["header"]`. The initial `401` WWW-Authenticate challenge on `/mcp` requests `scope="poros:read poros:search"`. The authorization server also supports `offline_access` for refresh tokens. `offline_access` is not a resource execution permission and is not listed on protected-resource metadata.
+## Connection scopes and authentication metadata
 
-This default discovery path exists so MCP clients that select scopes from the protected-resource document or the initial challenge (and that do not reliably perform step-up authorization) can obtain both discovery and search permissions in one consent. Clients that still request only `poros:read` keep working for initialize and tool listing; `poros_search` continues to return `403` with `insufficient_scope` until the user approves `poros:search`.
+| Surface                                                                                | Scopes and behavior                                                                                                                                                             |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Authorization server metadata](https://www.rfc-editor.org/rfc/rfc8414.html#section-2) | `poros:read`, `poros:search`, `offline_access` are supported.                                                                                                                   |
+| [Protected resource metadata](https://www.rfc-editor.org/rfc/rfc9728.html#section-2)   | Only `poros:read` and `poros:search` govern operations. Credentials travel in the Authorization header.                                                                         |
+| Initial 401 without credentials                                                        | `WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search offline_access"`                 |
+| Invalid token                                                                          | 401 with `error="invalid_token"` and resource scopes. Refresh an eligible grant before starting a new consent flow.                                                             |
+| Insufficient scope                                                                     | 403 with `error="insufficient_scope"`. The read check requests read. Search requires read and search together. Clients should preserve existing grants when requesting step-up. |
+
+[MCP scope selection](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#scope-selection-strategy) gives the initial challenge priority and permits a superset of resource metadata. Poros uses that challenge for establishing a persistent search connection. Its scope list is broader than the minimum for a single read. There is no optional-scope marker in a [Bearer challenge](https://www.rfc-editor.org/rfc/rfc6750.html#section-3). Clients following the challenge may request all three, while clients using resource metadata or their own scope policy may omit offline access. Individual tools require only their operation permissions. [OpenAI authentication guidance](https://developers.openai.com/plugins/build/auth) covers discovery and tool security schemes but does not guarantee a particular client will request offline access.
+
+Poros grants only the scopes approved in browser consent. In the installed `@cloudflare/workers-oauth-provider@1.4.2`, code exchange limits `requestedScope` to the consented grant, optionally narrowed by the token request. Without `offline_access` in that effective set, Poros returns `refreshTokenTTL: 0` and the provider omits the refresh token. Refresh exchanges rotate an existing credential separately under the original grant. Use the newest token and serialize refreshes to avoid reuse detection ([RFC 9700 §4.14](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14)). Clients must register for the refresh grant to use it. The default access lifetime remains 900 seconds.
+
+`poros_get_capabilities` returns the caller’s `scheme` and the host’s `oauthSupported` in structured content and text. The `oauthExtensionBoundary` describes the host. Only OAuth calls use signed Gateway delegation.
+
+| Host and caller              | scheme       | oauthSupported | credentialSource          |
+| ---------------------------- | ------------ | -------------- | ------------------------- |
+| Worker bearer                | bearer-token | false          | http-authorization-header |
+| Worker oauth                 | oauth        | true           | http-authorization-header |
+| Worker hybrid, OAuth         | oauth        | true           | http-authorization-header |
+| Worker hybrid, legacy Bearer | bearer-token | true           | http-authorization-header |
+| stdio Gateway                | bearer-token | false          | runtime-environment       |
+| stdio Direct or fixture      | none         | false          | none                      |
+
+See [production verification](#verify-an-existing-oauth-deployment) and [diagnostics](troubleshooting.md#oauth-connection-diagnostics).
 
 ## OAuth authorization
 
@@ -209,27 +232,57 @@ The POST has already reached the worker. The failure is the later hop. Direct ca
 
 Approve and Deny now return `200` HTML from the canonical origin. A per-response nonce allows one inline script to call `location.replace` with the exact registered redirect URI. A same-tab link is the fallback. That navigation is a new document load, so `form-action` does not follow the client’s later redirects. The consent form allows `form-action 'self'` only. The completion document uses `form-action 'none'`, `script-src` with that nonce, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. The Gateway credential remains in the same-origin POST body. It is not copied into the callback URL, the HTML, or logs. The worker checks that the callback is the stored registered URI plus OAuth response parameters (`code`, `state`, `iss`, `error`, `error_description`, `error_uri`) before writing the page. Registered non-OAuth query parameters must match with exact multiset equality. Unexpected non-OAuth parameters and ambiguous response combinations such as both `code` and `error`, or duplicate reserved response keys, are rejected.
 
-## OAuth scope discovery for Gemini-class clients (v0.4.2)
+## Verify an existing OAuth deployment
 
-Before v0.4.2, protected-resource metadata advertised only `poros:read`, and the initial MCP challenge requested only that scope. ChatGPT still requested search during authorization. Clients that follow discovery literally, such as the observed Google Gemini connector, could approve `poros:read` and `offline_access` only, then receive HTTP 403 on `poros_search` because step-up was not completed.
+On 2026-12-19 the operator observed a production Gemini `mcp.oauth.token.refreshed` event with HTTP 200 followed by successful MCP calls. The observed ChatGPT request asked for read and search only, matching the old initial challenge. That explains eligibility for an access token alone and could explain repeated authorization. It does not establish how ChatGPT chose its scopes or handles renewal. Offline tests simulate discovery, consent, expiry, rotation and a subsequent mock search. Live validation of the new build is pending for both clients.
 
-After deploying the MCP Worker build for v0.4.2:
+### Owner deployment
 
-1. Disconnect the Gemini (or similar) MCP connection.
-2. Reconnect so the client re-reads protected-resource metadata and the `401` challenge.
-3. On consent, confirm **Discover Poros tools**, **Search job opportunities**, and **Maintain connection** when the client requests all three supported scopes.
-4. Call `poros_get_capabilities` and then `poros_search`.
+Only the MCP Worker needs deployment for these fixes. Gateway contract 1.2.0, secrets, runtime settings, KV, Durable Object schema and migration history are unchanged. Existing grants remain valid. The repository's named production environment defaults to Bearer and omits OAuth bindings. **Use the existing operator configuration** containing the actual issuer, auth mode, delegation settings, rate limits, service binding, OAuth KV and Durable Object bindings and migrations. In this example it is `apps/mcp-worker/wrangler.production.local.jsonc`. Adjust the filename to the private config in use. Keep its version label in sync with the release. Never substitute the local storage placeholder.
 
-Existing ChatGPT connections that already hold `poros:search` do not need reauthorization. Read-only access tokens remain valid for discovery and receive `mcp.oauth.insufficient_scope` with `missingScope=poros:search` in Cloudflare Worker logs when search is attempted. Operators can filter that event separately from `mcp.oauth.unauthorized`, `mcp.auth.forbidden`, `mcp.origin.rejected`, and `mcp.rate_limit.*`.
-
-Deploy only the MCP Worker. No secret, binding, Gateway, or credential change is required. Do not deploy automatically from this tree.
+From the repository root, build and record the current production version ID for rollback. Inspect the dry run for the expected bindings before proceeding.
 
 ```sh
-pnpm --filter @workspace/mcp-worker test
-pnpm --filter @workspace/mcp-worker test:oauth-browser
-pnpm --filter @workspace/mcp-worker test:e2e
-pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production
-pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
+pnpm install --frozen-lockfile
+pnpm --filter poros-mcp... build
+export MCP_CONFIG="$PWD/apps/mcp-worker/wrangler.production.local.jsonc"
+pnpm --filter @workspace/mcp-worker exec wrangler deployments list --env production --config "$MCP_CONFIG"
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production --config "$MCP_CONFIG" --outdir dist
+```
+
+Deploy only after confirming the configuration.
+
+```sh
+pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production --config "$MCP_CONFIG"
+```
+
+### Discovery and live clients
+
+Replace the example origin with the configured HTTPS issuer. These probes use no credentials and perform no search.
+
+```sh
+export MCP_ORIGIN=https://mcp.example.com
+export POROS_MCP_URL="$MCP_ORIGIN/mcp"
+curl -sS -D - -o /dev/null -X POST "$POROS_MCP_URL"
+curl -fsS "$MCP_ORIGIN/.well-known/oauth-protected-resource/mcp"
+curl -fsS "$MCP_ORIGIN/.well-known/oauth-authorization-server"
+env -u POROS_OAUTH_ACCESS_TOKEN pnpm --filter @workspace/mcp-worker smoke:oauth
+```
+
+1. Check the 401 challenge and both documents against the [scope table](#connection-scopes-and-authentication-metadata). A discovery `token_missing` is expected.
+2. In ChatGPT, disconnect the existing Poros connection and reconnect the same canonical URL using OAuth and DCR. This one-time step lets an access-token-only connection request a new grant. Do not revoke unrelated grants. Check only the scope names and S256 method. Avoid recording URLs, codes, state, cookies, headers or credentials.
+3. For a persistent connection expect `poros:read poros:search offline_access` and **Discover Poros tools**, **Search job opportunities**, **Maintain connection**. Check the callback host and issuer before approving. If the last permission is missing, record the scope selection. Reconnecting cannot force a client to request it.
+4. Check sanitized Worker events for `mcp.oauth.token.issued`, status 200, `oauthGrantType=authorization_code`, `refreshTokenIssued=true`, `offlineAccessGranted=true` and `accessTokenExpiresIn=900` by default. Call `poros_get_capabilities` and check the table above, including `required=true`. Call `poros_list_providers` to verify Gateway access without a paid search.
+5. Keep the connection open through the reported lifetime. Repeat the calls and look for `mcp.oauth.token.refreshed`, status 200, `oauthGrantType=refresh_token`, a rotated token indicated by `refreshTokenIssued=true` and successful authenticated POSTs without a new consent. Clients may refresh proactively or on the next call.
+6. Repeat in Gemini, first checking that an existing refresh-enabled connection still renews. Use a fresh connection to check discovery and consent. Authenticated GET or DELETE can return 405 with `Allow: POST`. Confirm no associated Gateway requests in sampled traces.
+7. In hybrid or Bearer mode, supply the existing scoped `POROS_GATEWAY_TOKEN` through a secure environment and set `POROS_GATEWAY_URL` to the Gateway origin. Run `POROS_SMOKE_ENABLE_REAL_SEARCH=false pnpm smoke:mcp-production` with `POROS_MCP_URL` still set. Confirm the expected Bearer row using `poros_get_capabilities`. In OAuth-only mode a legacy credential should be rejected.
+
+### Patch rollback
+
+Set `PREVIOUS_VERSION_ID` to the single known-good OAuth-enabled Worker version recorded above. Confirm the target in Wrangler, preserve storage and signing keys, and repeat discovery and authenticated probes. The previous challenge omits offline access, so the updated smoke assertion will intentionally fail against that version. Use the previous smoke script or inspect the header manually.
+
+```sh
+pnpm --filter @workspace/mcp-worker exec wrangler rollback "$PREVIOUS_VERSION_ID" --env production --config "$MCP_CONFIG"
 ```
 
 ## Authorization UI (v0.4.1)
@@ -241,14 +294,6 @@ Credential field name remains `credential`. Decision values remain `approve` and
 After an invalid token, the one-time consent handle may already be consumed. The HTML error page instructs the user to restart from the requesting application rather than resubmitting the same page.
 
 GET failures, including a PKCE method other than S256, still use `303`. Those navigations are not form submissions. Bearer authentication is unchanged: with `MCP_AUTH_MODE=bearer`, the OAuth routes stay disabled.
-
-A local multi-hop stand-in is not a live Google or Gemini connection. Do not treat this build as compatible with a Google client until an operator completes one. After deploy, repeat the existing ChatGPT consent with a Gateway principal token.
-
-Deploy only the MCP Worker. No secret, binding, Gateway, or credential change is required. Do not deploy automatically from this tree.
-
-```sh
-pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
-```
 
 Consent pages already open from the previous build can still receive a `303`. Start those attempts again after the new worker is serving `/authorize`.
 
@@ -274,14 +319,14 @@ For OAuth, the Worker keeps the request deadline, the Durable Object revocation 
 
 The same local Service Binding transport and constructor spy measured each valid GET or DELETE before and after the change.
 
-| Count | OAuth before | OAuth after | Legacy Bearer before and after |
-| --- | ---: | ---: | ---: |
-| OAuthState.active | 1 | 1 | 0 |
-| Gateway health | 1 | 0 | 0 |
-| Gateway capabilities | 1 | 0 | 1 |
-| Service Binding requests (health + capabilities) | 2 | 0 | 1 |
-| GatewayClient constructions | 2 | 0 | 1 |
-| Upstream provider executions | 0 | 0 | 0 |
-| Total counted operations (active + binding requests + constructions + executions) | 5 | 1 | 2 |
+| Count                                                                             | OAuth before | OAuth after | Legacy Bearer before and after |
+| --------------------------------------------------------------------------------- | -----------: | ----------: | -----------------------------: |
+| OAuthState.active                                                                 |            1 |           1 |                              0 |
+| Gateway health                                                                    |            1 |           0 |                              0 |
+| Gateway capabilities                                                              |            1 |           0 |                              1 |
+| Service Binding requests (health + capabilities)                                  |            2 |           0 |                              1 |
+| GatewayClient constructions                                                       |            2 |           0 |                              1 |
+| Upstream provider executions                                                      |            0 |           0 |                              0 |
+| Total counted operations (active + binding requests + constructions + executions) |            5 |           1 |                              2 |
 
 The total counts each binding request once and excludes unchanged KV, cryptography, middleware and rate limiting. The local counts do not predict production latency. Skipping the remaining authentication work would change revocation, discovery or error behavior.

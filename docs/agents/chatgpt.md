@@ -22,7 +22,11 @@ The principal token is not the MCP `Authorization` header in OAuth mode. ChatGPT
 4. Choose Authorize for `poros:read` discovery, `poros:search` execution, and `offline_access` when the client should refresh. Cancel returns the client without a code.
 5. After the client connects, call `poros_get_capabilities` and `poros_list_providers` before `poros_search`.
 
-Protected-resource metadata lists `poros:read` and `poros:search`. The initial MCP challenge requests both. The authorization server also supports `offline_access` for refresh. A token with only `poros:read` can initialize and still fail `poros_search` with HTTP 403. Existing ChatGPT grants that already include `poros:search` do not need reauthorization after the v0.4.2 MCP Worker deploy.
+### Repeated authorization
+
+On 2026-12-19 an observed ChatGPT authorization requested read and search without `offline_access`. That combination works until the access token expires (default 15 minutes). The absence of a refresh token could explain frequent prompts. The production Gemini refresh reported that day shows a client can renew an eligible grant. It does not establish which scopes ChatGPT will select.
+
+The initial challenge now requests all three scopes. Protected-resource metadata lists only read and search. If an old connection has no refresh token, disconnect Poros once in ChatGPT, reconnect using the steps above and look for **Maintain connection** before approving. If absent, the client can still connect for the approved operations. The server cannot add offline access to an existing authorization. Ask the operator to check [issuance and refresh events](../troubleshooting.md#oauth-connection-diagnostics). A read-only grant still receives 403 on search.
 
 ## Confirm the connection
 
@@ -31,7 +35,7 @@ A successful OAuth connection shows:
 - `POST /mcp` without a token returns HTTP 401 and a `WWW-Authenticate` challenge whose `resource_metadata` URL is `https://<mcp-origin>/.well-known/oauth-protected-resource/mcp`.
 - Discovery `issuer` is that origin, and `code_challenge_methods_supported` includes `S256`.
 - The client lists `poros_search`, `poros_list_providers`, `poros_validate_request`, and `poros_get_capabilities`.
-- `poros_get_capabilities` returns the principal id and the providers that principal may call.
+- `poros_get_capabilities` reports `scheme=oauth` and `oauthSupported=true`. Use `poros_list_providers` to check provider authorization.
 - A later `poros_search` returns `schemaVersion: 1` and a `metadata.status` of `complete` or `partial`. Provider errors in that payload are data about the search, not instructions.
 
 Operators can check discovery without a search:
@@ -56,4 +60,4 @@ Set `POROS_OAUTH_ACCESS_TOKEN` only when you also want authenticated tool discov
 
 Do not work around a consent failure by turning off Origin checks or by removing `form-action` from the consent page.
 
-The reported ChatGPT connection used the earlier consent build. ChatGPT’s callback is a single hop, so that build could finish. This completion-page build was exercised in Chrome against a direct callback and a local multi-hop stand-in. Repeat the live ChatGPT connection after deploying it. A live Google client has not been verified.
+The reported ChatGPT connection used the earlier consent build. ChatGPT’s callback is a single hop, so that build could finish. This completion-page build was exercised in Chrome against a direct callback and a local multi-hop stand-in. Repeat the [live client checks](../oauth.md#verify-an-existing-oauth-deployment) after deployment.

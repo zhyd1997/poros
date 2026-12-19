@@ -276,6 +276,8 @@ Exact client config keys vary by host. That JSON block is the Bearer path. ChatG
 | OAuth 2.1 | The client registers itself and can open a browser. PKCE `S256` and Dynamic Client Registration are implemented. ChatGPT uses this path |
 | Hybrid | One MCP URL must accept both. Legacy tokens must be listed by SHA-256 digest |
 
+For a persistent connection, check that consent includes **Maintain connection** (`offline_access`). Read and search work without it until access expires. Older connections may need a one-time reconnect. `poros_get_capabilities` reports the caller’s scheme and whether the host supports OAuth, including on hybrid hosts. See [verification and rollback](docs/oauth.md#verify-an-existing-oauth-deployment) and [refresh diagnostics](docs/troubleshooting.md#oauth-connection-diagnostics).
+
 Guides: [`docs/agents/README.md`](docs/agents/README.md), [`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md), [`docs/agents/chatgpt.md`](docs/agents/chatgpt.md), [`docs/oauth.md`](docs/oauth.md), [`docs/troubleshooting.md`](docs/troubleshooting.md).
 
 ---
@@ -294,7 +296,7 @@ Legend: **Verified** (offline / production init as noted) · **Protocol-compatib
 | Cursor Cloud | Conditional | Conditional. No recorded OAuth session | Conditional (shell) | **Conditional** |
 | Grok Bot / Grok Build | Conditional (CLI) | Production Bearer `initialize` on v0.3.1. Full workflow and OAuth unverified | `.grok/skills/poros/` | **Conditional** |
 | Claude | Protocol-compatible | Bearer path unverified. OAuth unverified | `.claude/skills/poros/` | **Protocol-compatible** |
-| Gemini | No recorded session | No recorded session | — | **Unverified** |
+| Gemini | No recorded session | OAuth refresh | — | **Operator-reported production refresh and subsequent authenticated requests (2026-12-19)** |
 | Codex | Protocol-compatible | Bearer path unverified. OAuth unverified | Skill directory | **Protocol-compatible** |
 | Google Antigravity | Protocol-compatible | Conditional if Bearer is supported. OAuth unverified | Skills directory | **Protocol-compatible** |
 

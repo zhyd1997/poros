@@ -7,7 +7,8 @@ In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. G
 - **Verified (offline)**: `@modelcontextprotocol/client` (`2025`-era and `2026-07-28` protocol negotiation), JSON and SSE framing, HTTP and Cloudflare Service Binding transports, Bearer and local OAuth delegation, sanitized structured diagnostics, and local multi-Worker Wrangler E2E (`pnpm --filter @workspace/mcp-worker test`, `test:e2e`, and `test:oauth-browser`).
 - **Verified (production initialization, v0.3.1)**: `GET /health` (HTTP 200) on both Gateway and MCP Worker, `GET /v1/capabilities` with a valid Bearer token (HTTP 200), and `POST /mcp` `initialize` (HTTP 200 valid SSE JSON-RPC) after enabling `global_fetch_strictly_public`. That session did not exercise OAuth.
 - **Verified (production, operator-reported, 2026-12-11)**: ChatGPT OAuth with Dynamic Client Registration and one real `poros_search`. Not re-run by documentation review. See [chatgpt.md](chatgpt.md).
-- **Unverified**: OAuth or full tool sessions inside Cursor, Cursor Cloud, Grok, Claude, Gemini, Codex, and ChatGPT Work. Production Service Binding on a new account is still an operator step. CI does not deploy production.
+- On 2026-12-19 the operator confirmed Gemini refresh followed by authenticated MCP calls. [Verify renewal after deployment](../oauth.md#verify-an-existing-oauth-deployment).
+- OAuth and full tool sessions remain unverified in Cursor, Cursor Cloud, Grok, Claude, Codex and ChatGPT Work. Production Service Binding on a new account is still an operator step. CI does not deploy production.
 
 ## Choose an authentication method
 

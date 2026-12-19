@@ -294,7 +294,7 @@ Poros 支持两种传输：
 | Cursor Cloud | 有条件 | 有条件。没有已记录的 OAuth 会话 | 有条件（Shell） | **有条件** |
 | Grok Bot / Grok Build | 有条件（CLI） | v0.3.1 生产 Bearer `initialize` 已验证。完整工具流与 OAuth 未验证 | `.grok/skills/poros/` | **有条件** |
 | Claude | 协议兼容 | Bearer 未验证。OAuth 未验证 | `.claude/skills/poros/` | **协议兼容** |
-| Gemini | 无已记录会话 | 无已记录会话 | — | **未验证** |
+| Gemini | 无已记录会话 | OAuth 令牌刷新 | — | **运营者确认生产环境刷新成功，后续已认证请求正常（2026-12-19）** |
 | Codex | 协议兼容 | Bearer 未验证。OAuth 未验证 | Skill 目录 | **协议兼容** |
 | Google Antigravity | 协议兼容 | 若支持 Bearer 则为有条件。OAuth 未验证 | Skills 目录 | **协议兼容** |
 
