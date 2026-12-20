@@ -79,28 +79,47 @@ export function resolveExecutionConfig(
   }
 }
 
-export async function loadConfig(path: string | undefined, required: boolean) {
-  let data: unknown = { schemaVersion: 1 };
+async function readConfigJson(
+  path: string | undefined,
+  required: boolean,
+): Promise<unknown> {
   let contents: string | undefined;
   try {
     contents = await readFile(path ?? "poros.json", "utf8");
   } catch (error) {
-    if (
-      path !== undefined ||
-      required ||
-      (error as NodeJS.ErrnoException).code !== "ENOENT"
-    )
+    const isMissingDefault =
+      path === undefined &&
+      !required &&
+      (error as NodeJS.ErrnoException).code === "ENOENT";
+    if (!isMissingDefault) {
       throw new InputError(
         "Cannot read configuration. Use --config FILE or create poros.json.",
       );
-  }
-  if (contents !== undefined) {
-    try {
-      data = JSON.parse(contents);
-    } catch {
-      throw new InputError("Configuration must be valid JSON.");
     }
   }
+  if (contents === undefined) return { schemaVersion: 1 };
+  try {
+    return JSON.parse(contents);
+  } catch {
+    throw new InputError("Configuration must be valid JSON.");
+  }
+}
+
+function assertKnownProviders(config: z.infer<typeof schema>): void {
+  for (const id of Object.keys(config.providers ?? {})) {
+    if (!findBuiltInProvider(id)) {
+      throw new InputError("Unknown provider in providers: " + id + ".");
+    }
+  }
+  for (const id of Object.keys(config.execution?.providerBudgets ?? {})) {
+    if (!findBuiltInProvider(id)) {
+      throw new InputError("Unknown provider in execution.providerBudgets.");
+    }
+  }
+}
+
+export async function loadConfig(path: string | undefined, required: boolean) {
+  const data = await readConfigJson(path, required);
   const parsed = schema.safeParse(data);
   if (!parsed.success) {
     const field = parsed.error.issues[0]?.path[0];
@@ -114,14 +133,7 @@ export async function loadConfig(path: string | undefined, required: boolean) {
         ". See docs/cli.md for the version 1 format.",
     );
   }
-  for (const id of Object.keys(parsed.data.providers ?? {})) {
-    if (!findBuiltInProvider(id))
-      throw new InputError("Unknown provider in providers: " + id + ".");
-  }
-  for (const id of Object.keys(parsed.data.execution?.providerBudgets ?? {})) {
-    if (!findBuiltInProvider(id))
-      throw new InputError("Unknown provider in execution.providerBudgets.");
-  }
+  assertKnownProviders(parsed.data);
   return parsed.data;
 }
 

@@ -48,70 +48,55 @@ function cleanSearchable(raw: string): string {
     .trim();
 }
 
-/**
- * Merge bounded internal searchable content across deduplicated records
- * deterministically without duplicating equivalent descriptions or exceeding
- * the 32 KiB per-opportunity cap.
- */
-export function mergeSearchableContents(
-  records: readonly JobOpportunity[],
-): string | null {
+function collectSearchableCandidates(records: readonly JobOpportunity[]): {
+  rawCandidates: string[];
+  hadInternal: boolean;
+} {
   const rawCandidates: string[] = [];
   let hadInternal = false;
-
   for (const record of records) {
     const internal = getSearchableContent(record);
     if (internal) {
       hadInternal = true;
       rawCandidates.push(internal);
     }
-    if (record.excerpt) {
-      const cleanedExcerpt = cleanSearchable(record.excerpt);
-      if (
-        cleanedExcerpt &&
-        (!internal || !normalize(internal).includes(normalize(cleanedExcerpt)))
-      ) {
-        rawCandidates.push(cleanedExcerpt);
-      }
+    if (!record.excerpt) continue;
+    const cleanedExcerpt = cleanSearchable(record.excerpt);
+    const alreadyInInternal =
+      internal !== null &&
+      normalize(internal).includes(normalize(cleanedExcerpt));
+    if (cleanedExcerpt && !alreadyInInternal) {
+      rawCandidates.push(cleanedExcerpt);
     }
   }
+  return { rawCandidates, hadInternal };
+}
 
-  if (rawCandidates.length === 0) return null;
-
-  // Deduplicate exact normalized equivalents deterministically.
+function dedupeCandidates(rawCandidates: readonly string[]): string[] {
   const byNorm = new Map<string, string>();
   for (const raw of rawCandidates) {
     const cleaned = cleanSearchable(raw);
-    if (!cleaned) continue;
-    const key = normalize(cleaned);
+    const key = cleaned ? normalize(cleaned) : "";
     if (!key) continue;
     const existing = byNorm.get(key);
-    if (
+    const isBetter =
       !existing ||
       cleaned.length > existing.length ||
-      (cleaned.length === existing.length && cleaned < existing)
-    ) {
-      byNorm.set(key, cleaned);
-    }
+      (cleaned.length === existing.length && cleaned < existing);
+    if (isBetter) byNorm.set(key, cleaned);
   }
-
-  const distinct = [...byNorm.values()].sort(
+  return [...byNorm.values()].sort(
     (a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0),
   );
-  if (distinct.length === 0) return null;
-  // When no record attached internal searchable text and only one distinct excerpt exists,
-  // buildJobSearchableText already reads job.excerpt directly.
-  if (!hadInternal && distinct.length === 1) return null;
+}
 
-  const primary = distinct[0]!;
-  if (distinct.length === 1) {
-    return primary.slice(0, MAX_SEARCHABLE_CONTENT_CHARS);
-  }
-
+function collectComplementarySegments(
+  primary: string,
+  others: readonly string[],
+): string[] {
   let normCombined = normalize(primary);
   const complementary: string[] = [];
-
-  for (const secondary of distinct.slice(1)) {
+  for (const secondary of others) {
     const normSecondary = normalize(secondary);
     if (!normSecondary || normCombined.includes(normSecondary)) continue;
     const segments = secondary
@@ -125,25 +110,21 @@ export function mergeSearchableContents(
       normCombined += " " + normSeg;
     }
   }
+  return complementary;
+}
 
-  if (complementary.length === 0) {
-    return primary.slice(0, MAX_SEARCHABLE_CONTENT_CHARS);
-  }
-
-  const complementaryText = complementary.join(" ");
+function joinWithBudget(primary: string, complementaryText: string): string {
   if (
     primary.length + 1 + complementaryText.length <=
     MAX_SEARCHABLE_CONTENT_CHARS
   ) {
     return `${primary} ${complementaryText}`;
   }
-
-  // Reserve bounded headroom so a 32 KiB primary description cannot starve unique complementary details.
-  const reservedCompBudget = Math.min(
+  const reserved = Math.min(
     complementaryText.length,
     Math.floor(MAX_SEARCHABLE_CONTENT_CHARS / 4),
   );
-  const compSlice = complementaryText.slice(0, reservedCompBudget).trim();
+  const compSlice = complementaryText.slice(0, reserved).trim();
   const primaryBudget =
     MAX_SEARCHABLE_CONTENT_CHARS -
     (compSlice.length > 0 ? compSlice.length + 1 : 0);
@@ -152,6 +133,34 @@ export function mergeSearchableContents(
     .filter(Boolean)
     .join(" ")
     .slice(0, MAX_SEARCHABLE_CONTENT_CHARS);
+}
+
+/**
+ * Merge bounded internal searchable content across deduplicated records
+ * deterministically without duplicating equivalent descriptions or exceeding
+ * the 32 KiB per-opportunity cap.
+ */
+export function mergeSearchableContents(
+  records: readonly JobOpportunity[],
+): string | null {
+  const { rawCandidates, hadInternal } = collectSearchableCandidates(records);
+  if (rawCandidates.length === 0) return null;
+  const distinct = dedupeCandidates(rawCandidates);
+  if (distinct.length === 0) return null;
+  if (!hadInternal && distinct.length === 1) return null;
+
+  const primary = distinct[0]!;
+  if (distinct.length === 1) {
+    return primary.slice(0, MAX_SEARCHABLE_CONTENT_CHARS);
+  }
+  const complementary = collectComplementarySegments(
+    primary,
+    distinct.slice(1),
+  );
+  if (complementary.length === 0) {
+    return primary.slice(0, MAX_SEARCHABLE_CONTENT_CHARS);
+  }
+  return joinWithBudget(primary, complementary.join(" "));
 }
 
 const normalize = (raw: string) =>
