@@ -1,151 +1,25 @@
-import { OAuthError } from "@cloudflare/workers-oauth-provider";
 import { DurableObject } from "cloudflare:workers";
+import { dcrLimit, digest } from "./oauth-provider.js";
+import { extractTokenClient } from "./oauth-state-parse.js";
 import {
-  dcrLimit,
-  digest,
-  oauthServer,
-  ttl,
-  type OAuthErrorInfo,
-} from "./oauth-provider.js";
-import { offlineScope } from "./oauth-scopes.js";
-import type { McpWorkerBindings, OAuthTokenDiagnostics } from "./types.js";
+  completeLockedExchange,
+  invalidTokenResponse,
+  type TokenRecord,
+} from "./oauth-state-exchange.js";
+import {
+  tokenDiagnostics,
+  type LockedExchangeResult,
+  type OAuthTokenExchangeTelemetry,
+  type OAuthTokenGrantType,
+} from "./oauth-state-diagnostics.js";
+import type { McpWorkerBindings } from "./types.js";
 
-export type OAuthTokenGrantType =
-  | "authorization_code"
-  | "refresh_token"
-  | "revocation";
-
-export interface OAuthTokenExchangeTelemetry extends OAuthTokenDiagnostics {
-  readonly event:
-    | "mcp.oauth.token.issued"
-    | "mcp.oauth.token.refreshed"
-    | "mcp.oauth.token.revoked"
-    | "mcp.oauth.refresh_replay_revoked"
-    | "mcp.oauth.refresh_concurrent_conflict"
-    | "mcp.oauth.error";
-  readonly grantType?: OAuthTokenGrantType;
-  readonly status: number;
-  readonly errorCode?: string;
-  readonly oauthCategory?: string;
-  readonly oauthReason?: string;
-}
-
-/** Project only safe diagnostics from the provider's successful token response. */
-export function tokenDiagnostics(tokens: {
-  refresh_token?: unknown;
-  expires_in?: unknown;
-  scope?: unknown;
-}): OAuthTokenDiagnostics {
-  const { refresh_token: refreshToken, expires_in: expiresIn, scope } = tokens;
-  return {
-    refreshTokenIssued:
-      typeof refreshToken === "string" && refreshToken.length > 0,
-    ...(typeof expiresIn === "number" &&
-    Number.isFinite(expiresIn) &&
-    expiresIn >= 0
-      ? { accessTokenExpiresIn: expiresIn }
-      : {}),
-    ...(typeof scope === "string"
-      ? { offlineAccessGranted: scope.split(/\s+/).includes(offlineScope) }
-      : {}),
-  };
-}
-
-class ConcurrentRefreshConflictError extends Error {
-  constructor() {
-    super("Concurrent refresh token rotation conflict");
-    this.name = "ConcurrentRefreshConflictError";
-  }
-}
-
-type ClientAuthResult =
-  | {
-      readonly ok: true;
-      readonly clientId: string;
-      readonly usedBasic: boolean;
-    }
-  | {
-      readonly ok: false;
-      readonly status: 400 | 401;
-      readonly error: string;
-      readonly reason: string;
-      readonly usedBasic: boolean;
-    };
-
-function parseGrantTokenParts(
-  token: string,
-): { readonly userId: string; readonly grantId: string } | null {
-  const parts = token.split(":");
-  if (parts.length !== 3 || !parts[0] || !parts[1]) return null;
-  return { userId: parts[0], grantId: parts[1] };
-}
-
-function parseBasicClientId(header: string): string | null {
-  const schemeEnd = header.search(/[ \t]/);
-  if (schemeEnd === -1) return null;
-  if (header.slice(0, schemeEnd).toLowerCase() !== "basic") return null;
-  const encoded = header.slice(schemeEnd).trim();
-  if (!encoded || /[ \t]/.test(encoded)) return null;
-  try {
-    const decoded = atob(encoded);
-    const separator = decoded.indexOf(":");
-    if (separator === -1) return null;
-    const clientId = decodeURIComponent(
-      decoded.slice(0, separator).replaceAll("+", " "),
-    );
-    return clientId || null;
-  } catch {
-    return null;
-  }
-}
-
-function extractTokenClient(
-  form: URLSearchParams,
-  auth: string | null,
-): ClientAuthResult {
-  const bodyClient = form.get("client_id");
-  if (auth) {
-    const schemeEnd = auth.search(/[ \t]/);
-    const scheme = (
-      schemeEnd === -1 ? auth : auth.slice(0, schemeEnd)
-    ).toLowerCase();
-    if (scheme !== "basic")
-      return {
-        ok: false,
-        status: 401,
-        error: "invalid_client",
-        reason: "unsupported_auth_scheme",
-        usedBasic: false,
-      };
-    if (bodyClient || form.has("client_secret"))
-      return {
-        ok: false,
-        status: 400,
-        error: "invalid_request",
-        reason: "multiple_authentication_methods",
-        usedBasic: true,
-      };
-    const clientId = parseBasicClientId(auth);
-    if (!clientId)
-      return {
-        ok: false,
-        status: 401,
-        error: "invalid_client",
-        reason: "malformed_basic_credentials",
-        usedBasic: true,
-      };
-    return { ok: true, clientId, usedBasic: true };
-  }
-  if (!bodyClient)
-    return {
-      ok: false,
-      status: 401,
-      error: "invalid_client",
-      reason: "client_id_missing",
-      usedBasic: false,
-    };
-  return { ok: true, clientId: bodyClient, usedBasic: false };
-}
+export type {
+  LockedExchangeResult,
+  OAuthTokenExchangeTelemetry,
+  OAuthTokenGrantType,
+};
+export { tokenDiagnostics };
 
 // KV holds the provider's encrypted records. This single writer owns the
 // authorization decisions that require immediate consistency across edge locations.
@@ -164,7 +38,7 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
 
   private record(id: string) {
     return this.sql
-      .exec<{ kind: string; client: string; family: string; expiry: number }>(
+      .exec<TokenRecord>(
         "SELECT kind, client, family, expiry FROM records WHERE id=? AND expiry>?",
         id,
         Date.now(),
@@ -293,22 +167,16 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
     return response;
   }
 
-  async exchangeWithTelemetry(request: Request): Promise<{
-    readonly response: Response;
-    readonly telemetry: OAuthTokenExchangeTelemetry;
-  }> {
+  async exchangeWithTelemetry(request: Request): Promise<LockedExchangeResult> {
     const form = new URLSearchParams(await request.clone().text());
     if ([...form.keys()].some((k) => form.getAll(k).length !== 1))
-      return {
-        response: Response.json({ error: "invalid_request" }, { status: 400 }),
-        telemetry: {
-          event: "mcp.oauth.error",
-          status: 400,
-          errorCode: "invalid_request",
-          oauthCategory: "token-endpoint-request",
-          oauthReason: "duplicate_parameter",
-        },
-      };
+      return invalidTokenResponse({
+        event: "mcp.oauth.error",
+        status: 400,
+        errorCode: "invalid_request",
+        oauthCategory: "token-endpoint-request",
+        oauthReason: "duplicate_parameter",
+      });
     const revoke = form.has("token");
     const refresh = form.get("grant_type") === "refresh_token";
     const grantType: OAuthTokenGrantType = revoke
@@ -320,17 +188,14 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
       revoke ? "token" : refresh ? "refresh_token" : "code",
     );
     if (!secret || secret.length > 1024 || (revoke && form.has("grant_type")))
-      return {
-        response: Response.json({ error: "invalid_request" }, { status: 400 }),
-        telemetry: {
-          event: "mcp.oauth.error",
-          grantType,
-          status: 400,
-          errorCode: "invalid_request",
-          oauthCategory: "token-endpoint-request",
-          oauthReason: "invalid_token_request",
-        },
-      };
+      return invalidTokenResponse({
+        event: "mcp.oauth.error",
+        grantType,
+        status: 400,
+        errorCode: "invalid_request",
+        oauthCategory: "token-endpoint-request",
+        oauthReason: "invalid_token_request",
+      });
     const clientAuth = extractTokenClient(
       form,
       request.headers.get("authorization"),
@@ -365,249 +230,26 @@ export class OAuthState extends DurableObject<McpWorkerBindings> {
 
     // Serialize conflicting mutations for the same code or token family without
     // blocking read-only active() checks or unrelated callers on KV I/O.
-    return this.withLock(lockKey, async () => {
-      const old = this.record(key);
-      const isConsumedRefresh =
-        !revoke &&
-        refresh &&
-        (old?.kind === "previous" || old?.kind === "used");
-      // Distinguish simultaneous in-flight refresh races (which observed the
-      // token as active before queuing on the family lock) from post-rotation
-      // replays (which arrived after rotation had already completed).
-      const isConcurrentInFlight =
-        !revoke &&
-        refresh &&
-        initial?.kind === "refresh" &&
-        old?.kind === "previous";
-
-      if (
-        !revoke &&
-        !isConsumedRefresh &&
-        (refresh ? old?.kind !== "refresh" : old?.kind !== "pending")
-      ) {
-        return {
-          response: Response.json({ error: "invalid_grant" }, { status: 400 }),
-          telemetry: {
-            event: "mcp.oauth.error",
-            grantType,
-            status: 400,
-            errorCode: "invalid_grant",
-            oauthCategory: refresh
-              ? "refresh-token-grant"
-              : "authorization-code-grant",
-            oauthReason: refresh
-              ? "refresh_token_not_active"
-              : "code_not_found_or_expired",
-          },
-        };
-      }
-
-      await this.schedule();
-      let lastError: OAuthErrorInfo | undefined;
-      let kvRevokedByCallback = false;
-      const server = oauthServer(this.env, {
-        onOAuthError: (info) => {
-          lastError = info;
+    return this.withLock(lockKey, () =>
+      completeLockedExchange(
+        {
+          env: this.env,
+          ctx: this.ctx,
+          sql: this.sql,
+          record: (id) => this.record(id),
+          schedule: () => this.schedule(),
         },
-        ...(isConsumedRefresh
-          ? {
-              beforeTokenExchange: () => {
-                if (isConcurrentInFlight) {
-                  throw new ConcurrentRefreshConflictError();
-                }
-                kvRevokedByCallback = true;
-                throw new OAuthError("invalid_grant", {
-                  description: "Refresh token reuse detected",
-                  internal: {
-                    category: "refresh-token-grant",
-                    reason: "refresh_token_replayed",
-                  },
-                });
-              },
-            }
-          : {}),
-      });
-
-      let response: Response;
-      try {
-        response = await server.fetch(
+        {
           request,
-          this.env,
-          this.ctx as Pick<ExecutionContext, "waitUntil"> as ExecutionContext,
-        );
-      } catch (error) {
-        if (error instanceof ConcurrentRefreshConflictError) {
-          return {
-            response: Response.json(
-              { error: "invalid_grant" },
-              { status: 400 },
-            ),
-            telemetry: {
-              event: "mcp.oauth.refresh_concurrent_conflict",
-              grantType: "refresh_token",
-              status: 400,
-              errorCode: "invalid_grant",
-              oauthCategory: "refresh-token-grant",
-              oauthReason: "refresh_token_concurrent_conflict",
-            },
-          };
-        }
-        throw error;
-      }
-
-      if (isConsumedRefresh && !isConcurrentInFlight) {
-        // Client authentication (and confidential client secret verification)
-        // has already run inside workers-oauth-provider. Never revoke a token
-        // family when client authentication failed or the caller does not own
-        // the grant.
-        const clientAuthFailed =
-          response.status === 401 ||
-          lastError?.internal?.category === "client-authentication" ||
-          lastError?.internal?.category === "client-id-metadata-document" ||
-          lastError?.internal?.reason === "grant_type_not_registered";
-        if (
-          !clientAuthFailed &&
-          old?.client === client &&
-          old.family &&
-          lastError?.internal?.reason !== "client_mismatch"
-        ) {
-          this.sql.exec("DELETE FROM records WHERE family=?", old.family);
-          if (!kvRevokedByCallback) {
-            const parts = parseGrantTokenParts(secret);
-            if (parts) {
-              await server
-                .getOAuthApi(this.env)
-                .revokeGrant(parts.grantId, parts.userId)
-                .catch(() => {});
-            }
-          }
-          return {
-            response: Response.json(
-              { error: "invalid_grant" },
-              { status: 400 },
-            ),
-            telemetry: {
-              event: "mcp.oauth.refresh_replay_revoked",
-              grantType: "refresh_token",
-              status: 400,
-              errorCode: "invalid_grant",
-              oauthCategory: "refresh-token-grant",
-              oauthReason: "refresh_token_replayed",
-            },
-          };
-        }
-        return {
-          response,
-          telemetry: {
-            event: "mcp.oauth.error",
-            grantType,
-            status: response.status,
-            errorCode: lastError?.code ?? "invalid_grant",
-            oauthCategory: lastError?.internal?.category,
-            oauthReason: lastError?.internal?.reason,
-          },
-        };
-      }
-
-      if (!response.ok) {
-        return {
-          response,
-          telemetry: {
-            event: "mcp.oauth.error",
-            grantType,
-            status: response.status,
-            errorCode: lastError?.code ?? "invalid_request",
-            oauthCategory: lastError?.internal?.category,
-            oauthReason: lastError?.internal?.reason,
-          },
-        };
-      }
-
-      if (revoke) {
-        if (old?.client === client) {
-          if (
-            old.kind === "refresh" ||
-            old.kind === "previous" ||
-            old.kind === "used"
-          ) {
-            if (old.kind === "used") {
-              const parts = parseGrantTokenParts(secret);
-              if (parts) {
-                await server
-                  .getOAuthApi(this.env)
-                  .revokeGrant(parts.grantId, parts.userId)
-                  .catch(() => {});
-              }
-            }
-            this.sql.exec("DELETE FROM records WHERE family=?", old.family);
-          } else if (old.kind === "access") {
-            this.sql.exec("DELETE FROM records WHERE id=?", key);
-          }
-        }
-        return {
-          response,
-          telemetry: {
-            event: "mcp.oauth.token.revoked",
-            grantType: "revocation",
-            status: response.status,
-          },
-        };
-      }
-
-      const tokens = await response.clone().json<{
-        access_token: string;
-        refresh_token?: string;
-        expires_in: number;
-        scope?: string;
-      }>();
-      const accessKey = await digest(tokens.access_token);
-      const refreshKey =
-        tokens.refresh_token && (await digest(tokens.refresh_token));
-      const family = refresh ? old!.family : crypto.randomUUID();
-      const now = Date.now();
-      const expires = refresh
-        ? old!.expiry
-        : now + ttl(this.env.MCP_OAUTH_REFRESH_TTL, 2592000, 2592000) * 1000;
-      this.ctx.storage.transactionSync(() => {
-        if (refresh) {
-          // Retain every rotated refresh token hash until grant expiry so
-          // replaying any ancestor generation (e.g. RT0 after RT0 -> RT1 -> RT2)
-          // still maps to the active token family and triggers revocation.
-          this.sql.exec(
-            "UPDATE records SET kind='used' WHERE family=? AND kind='previous'",
-            family,
-          );
-          this.sql.exec("UPDATE records SET kind='previous' WHERE id=?", key);
-        } else {
-          this.sql.exec("DELETE FROM records WHERE id=?", key);
-        }
-        this.sql.exec(
-          "INSERT INTO records VALUES (?,'access',?,?,?)",
-          accessKey,
+          secret,
+          key,
           client,
-          family,
-          Math.min(expires, now + tokens.expires_in * 1000),
-        );
-        if (refreshKey)
-          this.sql.exec(
-            "INSERT INTO records VALUES (?,'refresh',?,?,?)",
-            refreshKey,
-            client,
-            family,
-            expires,
-          );
-      });
-      return {
-        response,
-        telemetry: {
-          event: refresh
-            ? "mcp.oauth.token.refreshed"
-            : "mcp.oauth.token.issued",
           grantType,
-          ...tokenDiagnostics(tokens),
-          status: response.status,
+          revoke,
+          refresh,
+          initial,
         },
-      };
-    });
+      ),
+    );
   }
 }
