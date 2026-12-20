@@ -76,6 +76,44 @@ const RECOMMENDED_TARGETS = {
   maxParams: 5,
 };
 
+const REPO_CEILINGS = {
+  oxlintWarnings: 80,
+  duplicateBlocks: 15,
+  unusedInternalExports: 10,
+  maxCyclomatic: 30,
+  maxCognitive: 40,
+  largestFunctionLines: 150,
+  largestFileLines: 400,
+};
+
+// Measured ratchets for remaining non-refactored legacy functions exceeding 15/15/80.
+// Any regression above these values or any new violation anywhere in production src fails CI.
+const LEGACY_FUNCTION_RATCHETS = {
+  "packages/providers/src/jobpostings.ts#mapJobPostingsRow": { cyclomatic: 16 },
+  "packages/gateway-contracts/src/delegation.ts#verifyDelegation": { cyclomatic: 21 },
+  "packages/gateway-contracts/src/errors.ts#gatewayErrorHttpStatus": { cyclomatic: 19 },
+  "packages/gateway-contracts/src/errors.ts#mapGatewayErrorToSearchError": { cyclomatic: 22 },
+  "packages/agent-runtime/src/capabilities-builder.ts#buildCapabilitiesResult": { lines: 113 },
+  "packages/agent-runtime/src/capabilities-builder.ts#throwIfFatalSearchIssue": { cognitive: 20 },
+  "packages/agent-runtime/src/catalog-builder.ts#buildGatewayProviderEntry": { cyclomatic: 17, cognitive: 21 },
+  "packages/agent-runtime/src/config.ts#resolveExecutionConfig": { cyclomatic: 20, cognitive: 22 },
+  "packages/agent-runtime/src/gateway-planner.ts#checkGatewayLimits": { cyclomatic: 16, cognitive: 24 },
+  "packages/agent-runtime/src/lifecycle.ts#createRequestLifecycle": { cyclomatic: 16, cognitive: 19 },
+  "packages/agent-runtime/src/operation-context.ts#createOperationContext": { lines: 90 },
+  "packages/agent-runtime/src/profile-selection.ts#resolveExecutionProfile": { lines: 99, cyclomatic: 17, cognitive: 18 },
+  "packages/agent-runtime/src/response-budget.ts#fitSearchResultToByteLimit": { lines: 90 },
+  "packages/agent-runtime/src/search-plan.ts#createSearchPlan": { lines: 116 },
+  "packages/agent-runtime/src/search-plan.ts#resolveGatewayValidationState": { lines: 115 },
+  "apps/gateway/src/http-error.ts#jsonGatewayError": { cyclomatic: 16 },
+  "apps/gateway/src/middleware/request-context.ts#createRequestContextMiddleware": { lines: 92 },
+  "apps/gateway/src/middleware/request-context.ts#handleRequestContext": { lines: 90, cyclomatic: 16, cognitive: 19 },
+  "apps/gateway/src/routes/capabilities.ts#createCapabilitiesRoute": { lines: 107 },
+  "apps/gateway/src/routes/capabilities.ts#handleCapabilitiesGet": { lines: 101, cyclomatic: 18, cognitive: 20 },
+  "apps/mcp-worker/src/config.ts#loadMcpWorkerConfig": { lines: 93, cyclomatic: 29, cognitive: 24 },
+  "apps/mcp-worker/src/ui/consent.ts#consentDocument": { lines: 91 },
+  "apps/mcp-worker/src/ui/error.ts#oauthUiErrorFromAuthFailure": { cyclomatic: 17 },
+};
+
 function parseArgs(argv) {
   const opts = { check: false, json: false, out: null };
   for (let i = 0; i < argv.length; i++) {
@@ -716,30 +754,87 @@ if (oxlint.errors.length > 0) {
   );
 }
 
+if (oxlint.warnings.length > REPO_CEILINGS.oxlintWarnings) {
+  gateFailures.push(
+    `Oxlint quality warnings ${oxlint.warnings.length} > ceiling ${REPO_CEILINGS.oxlintWarnings}`,
+  );
+}
+if (duplicates.length > REPO_CEILINGS.duplicateBlocks) {
+  gateFailures.push(
+    `Duplicate blocks ${duplicates.length} > ceiling ${REPO_CEILINGS.duplicateBlocks}`,
+  );
+}
+if (unusedInternalExports.length > REPO_CEILINGS.unusedInternalExports) {
+  gateFailures.push(
+    `Unused internal exports ${unusedInternalExports.length} > ceiling ${REPO_CEILINGS.unusedInternalExports}`,
+  );
+}
+if (
+  maxCyclomaticFn &&
+  maxCyclomaticFn.cyclomatic > REPO_CEILINGS.maxCyclomatic
+) {
+  gateFailures.push(
+    `Repo max cyclomatic ${maxCyclomaticFn.cyclomatic} > ceiling ${REPO_CEILINGS.maxCyclomatic} (${maxCyclomaticFn.file}:${maxCyclomaticFn.startLine} ${maxCyclomaticFn.name})`,
+  );
+}
+if (maxCognitiveFn && maxCognitiveFn.cognitive > REPO_CEILINGS.maxCognitive) {
+  gateFailures.push(
+    `Repo max cognitive ${maxCognitiveFn.cognitive} > ceiling ${REPO_CEILINGS.maxCognitive} (${maxCognitiveFn.file}:${maxCognitiveFn.startLine} ${maxCognitiveFn.name})`,
+  );
+}
+if (largestFn && largestFn.lines > REPO_CEILINGS.largestFunctionLines) {
+  gateFailures.push(
+    `Repo largest function ${largestFn.lines} lines > ceiling ${REPO_CEILINGS.largestFunctionLines} (${largestFn.file}:${largestFn.startLine} ${largestFn.name})`,
+  );
+}
+if (largestFile && largestFile.totalLines > REPO_CEILINGS.largestFileLines) {
+  gateFailures.push(
+    `Repo largest algorithmic file ${largestFile.totalLines} lines > ceiling ${REPO_CEILINGS.largestFileLines} (${largestFile.relPath})`,
+  );
+}
+
 for (const entry of fileEntries) {
-  const isStrict = STRICT_CORE_PREFIXES.some((p) =>
+  if (entry.isDeclarative) continue;
+  const isStrictCore = STRICT_CORE_PREFIXES.some((p) =>
     entry.relPath.startsWith(p),
   );
-  if (!isStrict) continue;
   if (entry.totalLines > RECOMMENDED_TARGETS.fileLines) {
     gateFailures.push(
-      `Refactored file exceeds ${RECOMMENDED_TARGETS.fileLines} lines: ${entry.relPath} (${entry.totalLines} lines)`,
+      `Algorithmic file exceeds ${RECOMMENDED_TARGETS.fileLines} lines: ${entry.relPath} (${entry.totalLines} lines)`,
     );
   }
   for (const fn of entry.functions) {
-    if (fn.cyclomatic > RECOMMENDED_TARGETS.cyclomatic) {
+    const ratchet = isStrictCore
+      ? undefined
+      : LEGACY_FUNCTION_RATCHETS[`${fn.file}#${fn.name}`];
+    const maxCyc = ratchet?.cyclomatic ?? RECOMMENDED_TARGETS.cyclomatic;
+    const maxCog = ratchet?.cognitive ?? RECOMMENDED_TARGETS.cognitive;
+    const maxLines = ratchet?.lines ?? RECOMMENDED_TARGETS.functionLines;
+    const maxDepth = ratchet?.maxDepth ?? RECOMMENDED_TARGETS.maxDepth;
+    const maxParams = ratchet?.params ?? RECOMMENDED_TARGETS.maxParams;
+    if (fn.cyclomatic > maxCyc) {
       gateFailures.push(
-        `Refactored function cyclomatic complexity > ${RECOMMENDED_TARGETS.cyclomatic}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.cyclomatic})`,
+        `Function cyclomatic complexity > ${maxCyc}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.cyclomatic})`,
       );
     }
-    if (fn.cognitive > RECOMMENDED_TARGETS.cognitive) {
+    if (fn.cognitive > maxCog) {
       gateFailures.push(
-        `Refactored function cognitive complexity > ${RECOMMENDED_TARGETS.cognitive}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.cognitive})`,
+        `Function cognitive complexity > ${maxCog}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.cognitive})`,
       );
     }
-    if (fn.lines > RECOMMENDED_TARGETS.functionLines) {
+    if (fn.lines > maxLines) {
       gateFailures.push(
-        `Refactored function length > ${RECOMMENDED_TARGETS.functionLines} lines: ${fn.file}:${fn.startLine} ${fn.name} (${fn.lines} lines)`,
+        `Function length > ${maxLines} lines: ${fn.file}:${fn.startLine} ${fn.name} (${fn.lines} lines)`,
+      );
+    }
+    if (fn.maxDepth > maxDepth) {
+      gateFailures.push(
+        `Function nesting depth > ${maxDepth}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.maxDepth})`,
+      );
+    }
+    if (fn.params > maxParams) {
+      gateFailures.push(
+        `Function parameter count > ${maxParams}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.params})`,
       );
     }
   }
@@ -781,7 +876,7 @@ const report = {
     })),
   circularDependencies,
   typeOnlyCycles,
-  unusedInternalExports: unusedInternalExports.slice(0, 30),
+  unusedInternalExports,
   duplicates: duplicates.slice(0, 20),
   gateFailures,
 };
