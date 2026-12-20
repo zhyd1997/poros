@@ -9,7 +9,7 @@ import type {
   RateLimiterBinding,
 } from "../types.js";
 
-export const RATE_LIMIT_PERIOD_MS = 60_000;
+const RATE_LIMIT_PERIOD_MS = 60_000;
 
 export type EdgeRateLimitDecision =
   | { readonly outcome: "allowed" }
@@ -29,7 +29,7 @@ const UNKNOWN_CALLER_BUCKET = "unknown-caller";
  * When Cloudflare caller metadata is absent (e.g. local dev or unit tests),
  * falls back to a single bounded shared bucket (`unknown-caller`).
  */
-export function extractTrustedCallerKey(request: Request): string {
+function extractTrustedCallerKey(request: Request): string {
   const cfConnectingIp = request.headers.get("cf-connecting-ip")?.trim();
   if (cfConnectingIp && TRUSTED_IP_PATTERN.test(cfConnectingIp)) {
     return `ip:${cfConnectingIp.toLowerCase()}`;
@@ -45,7 +45,7 @@ export function extractTrustedCallerKey(request: Request): string {
  * - Throwing binding -> `binding-unavailable` (503 PROVIDER_UNAVAILABLE, retryable)
  *   so edge limiter failures fail closed rather than silently bypassing limits.
  */
-export async function checkEdgeRateLimit(
+async function checkEdgeRateLimit(
   limiter: RateLimiterBinding | undefined,
   key: string,
   periodMs: number = RATE_LIMIT_PERIOD_MS,
@@ -64,7 +64,7 @@ export async function checkEdgeRateLimit(
   }
 }
 
-export function selectPrincipalRateLimiter(
+function selectPrincipalRateLimiter(
   env: GatewayAppEnv["Bindings"],
   tier: AuthenticatedPrincipal["rateLimitTier"],
 ): RateLimiterBinding | undefined {
@@ -73,7 +73,7 @@ export function selectPrincipalRateLimiter(
     : env.RL_PRINCIPAL_STANDARD;
 }
 
-export function renderRateLimitFailure(
+function renderRateLimitFailure(
   c: Context<GatewayAppEnv>,
   decision: Exclude<EdgeRateLimitDecision, { outcome: "allowed" }>,
   options: {

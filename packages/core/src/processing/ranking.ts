@@ -24,8 +24,6 @@ import {
 } from "./ranking-criteria.js";
 import { normalize, overlap, segmentOverlap } from "./shared.js";
 
-export { weightedAverage };
-
 type ContributionAdder = (
   criterion: RankingCriterion,
   score: number,

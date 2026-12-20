@@ -39,7 +39,7 @@ function parseBasicClientId(header: string): string | null {
   }
 }
 
-export function extractTokenClient(
+function extractTokenClient(
   form: URLSearchParams,
   auth: string | null,
 ): ClientAuthResult {

@@ -28,7 +28,6 @@ export {
   extractSeniority,
   extractSkills,
   extractTimezoneAndOverlap,
-  extractVisiblePublicationDate,
   extractVisiblePublicationSignal,
   extractVisaSponsorship,
   type ExtractionInput,

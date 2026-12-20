@@ -22,7 +22,7 @@ export function canonicalLocationToken(token: string): string {
   return canonicalGeoToken(token).toLowerCase();
 }
 
-export function locationSegments(value: string): string[] {
+function locationSegments(value: string): string[] {
   return splitGeoSegments(value);
 }
 

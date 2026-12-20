@@ -12,7 +12,7 @@ function invalidResponse(message: string): LlmUpstreamError {
   });
 }
 
-export function parseRetryAfterMs(header: string | null): number | undefined {
+function parseRetryAfterMs(header: string | null): number | undefined {
   if (header === null) return undefined;
   const trimmed = header.trim();
   if (/^\d+$/.test(trimmed)) {
@@ -124,7 +124,7 @@ function readSafeTokenInt(value: unknown): number | null {
     : null;
 }
 
-export function parseUsage(raw: unknown) {
+function parseUsage(raw: unknown) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return undefined;
   }

@@ -33,7 +33,7 @@ export interface SearchRuntimeContext {
   maxCandidatesPerProvider: number;
 }
 
-export function resolveCandidatePolicy(
+function resolveCandidatePolicy(
   policy: ExecutionPolicy,
   providerCount: number,
 ) {

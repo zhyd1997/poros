@@ -8,14 +8,14 @@ import {
 
 export type Salary = NonNullable<JobOpportunity["salary"]>;
 
-export function canonicalLocationTokens(loc: string): string[] {
+function canonicalLocationTokens(loc: string): string[] {
   return normalize(loc)
     .split(/[,/|;()·•-]+/)
     .map((p) => canonicalLocationToken(p))
     .filter(Boolean);
 }
 
-export function locationSubsumes(specific: string, general: string): boolean {
+function locationSubsumes(specific: string, general: string): boolean {
   const specTokens = new Set(canonicalLocationTokens(specific));
   const genTokens = canonicalLocationTokens(general);
   if (!genTokens.length || !specTokens.size) return false;

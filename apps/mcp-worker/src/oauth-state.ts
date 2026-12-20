@@ -4,7 +4,6 @@ import { parseTokenExchangeRequest } from "./oauth/client-auth.js";
 import {
   tokenDiagnostics,
   type OAuthTokenExchangeTelemetry,
-  type OAuthTokenGrantType,
 } from "./oauth/telemetry.js";
 import {
   runLockedTokenExchange,
@@ -12,11 +11,7 @@ import {
 } from "./oauth/token-ledger.js";
 import type { McpWorkerBindings } from "./types.js";
 
-export {
-  tokenDiagnostics,
-  type OAuthTokenExchangeTelemetry,
-  type OAuthTokenGrantType,
-};
+export { tokenDiagnostics };
 
 // KV holds the provider's encrypted records. This single writer owns the
 // authorization decisions that require immediate consistency across edge locations.

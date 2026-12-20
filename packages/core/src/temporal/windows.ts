@@ -8,7 +8,7 @@ import {
 } from "./calendar.js";
 import { deriveRelativeTemporalWindow } from "./relative.js";
 
-export function windowBoundsMs(win: PublicationWindow): {
+function windowBoundsMs(win: PublicationWindow): {
   earliest: number;
   latest: number;
 } | null {

@@ -14,9 +14,9 @@ export const AGGREGATE_RECRUITMENT_TITLE =
   /(?:\b(?:ask\s+hn:\s*)?who(?:'s|’s|\s+is)\s+hiring\b|\b(?:monthly|weekly|quarterly)?\s*(?:hiring|job|jobs|who(?:'s|’s|\s+is)\s+hiring)\s+(?:mega)?thread\b|\b(?:open|all|active|explore)\s+bounties\b|\bbounty\s+directory\b|(?:招聘汇总|招聘合集|内推汇总|岗位汇总|悬赏列表))/i;
 export const COMPANY_WIDE_HIRING_ANNOUNCEMENT =
   /\b(?:hiring\s+across\s+(?:multiple|all|engineering|product|design|several|our)\b|multiple\s+(?:open\s+)?(?:roles|positions)|all\s+open\s+(?:engineering|product|design)?\s*(?:roles|positions)|hiring\s+for\s+multiple\s+roles)\b|(?:多个岗位|全线扩招|社招校招多个岗位)/i;
-export const HIRING_SIGNAL_EN =
+const HIRING_SIGNAL_EN =
   /(?:\[hiring\]|\b(?:we(?:'re|’re|\s+are)\s+hiring|is\s+hiring|now\s+hiring|hiring\s+(?:a|an|for|remote|full[- ]?time|senior|staff|lead|frontend|backend|fullstack|engineer|developer|designer)|looking\s+for\s+(?:a|an)\s+(?:freelance|contract|remote|senior|staff|lead|frontend|backend|full[- ]?stack|software|react|next\.?js|typescript)?\s*(?:engineer|developer|contractor|designer)|need\s+(?:a|an)\s+(?:freelance|contract|remote)?\s*(?:engineer|developer|contractor|designer)|apply\s+now|job\s+description|open\s+position)\b)/i;
-export const HIRING_SIGNAL_ZH =
+const HIRING_SIGNAL_ZH =
   /(?:招聘|诚聘|急招|内推|招人|求贤|岗位职责|任职要求|投递简历|寻找.*(?:工程师|开发|外包|设计师))/;
 export const FREELANCE_SIGNAL =
   /\b(?:freelance|freelancer|contractor|contract\s+(?:work|gig|project|role)|gig|hourly\s+rate|fixed[- ]price)\b|(?:外包|兼职项目|自由职业|按小时计费)/i;
