@@ -136,57 +136,113 @@ function parseArgs(argv) {
   };
 }
 
+const AUDIT_SEVERITIES = ["critical", "high", "moderate", "low", "info"];
+const DISPLAY_PATH_LIMIT = 3;
+
+function auditFailure(error) {
+  return {
+    ok: false,
+    error,
+    counts: { critical: 0, high: 0, moderate: 0, low: 0, info: 0 },
+    advisories: [],
+  };
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseAuditCounts(vulnerabilities) {
+  if (!isRecord(vulnerabilities)) {
+    throw new Error("audit JSON missing metadata.vulnerabilities");
+  }
+  const counts = {};
+  for (const severity of AUDIT_SEVERITIES) {
+    const value = vulnerabilities[severity];
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      throw new Error(`audit JSON missing numeric ${severity} count`);
+    }
+    counts[severity] = value;
+  }
+  return counts;
+}
+
+function collectAdvisoryPaths(advisory) {
+  const paths = [];
+  for (const finding of advisory.findings ?? []) {
+    if (!isRecord(finding) || !Array.isArray(finding.paths)) continue;
+    for (const path of finding.paths) {
+      if (typeof path === "string" && path.length > 0) paths.push(path);
+    }
+  }
+  return paths;
+}
+
+function parseAuditReport(raw) {
+  const parsed = JSON.parse(raw);
+  if (!isRecord(parsed)) {
+    throw new Error("audit JSON root must be an object");
+  }
+  if (parsed.error !== undefined) {
+    const message =
+      typeof parsed.error === "string"
+        ? parsed.error
+        : isRecord(parsed.error) && typeof parsed.error.message === "string"
+          ? parsed.error.message
+          : "pnpm audit returned an error object";
+    throw new Error(message);
+  }
+  if (!isRecord(parsed.advisories)) {
+    throw new Error("audit JSON missing advisories object");
+  }
+  const counts = parseAuditCounts(parsed.metadata?.vulnerabilities);
+  const advisories = Object.values(parsed.advisories).map((adv) => {
+    if (!isRecord(adv)) {
+      throw new Error("audit JSON advisory entry must be an object");
+    }
+    const paths = collectAdvisoryPaths(adv);
+    return {
+      id: adv.github_advisory_id ?? String(adv.id ?? "unknown"),
+      module: adv.module_name,
+      severity: adv.severity,
+      title: adv.title,
+      patchedVersions: adv.patched_versions ?? "unknown",
+      recommendation: adv.recommendation ?? "Upgrade to a patched version",
+      paths,
+      displayPaths: paths.slice(0, DISPLAY_PATH_LIMIT),
+    };
+  });
+  return { counts, advisories };
+}
+
 function runPnpmAudit(scopeFlag) {
   const proc = spawnSync("pnpm", ["audit", scopeFlag, "--json"], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 20 * 1024 * 1024,
   });
+  if (proc.error) {
+    return auditFailure(proc.error.message);
+  }
+  // pnpm audit exits 1 when findings exist; other non-zero statuses are failures.
+  if (proc.status !== 0 && proc.status !== 1) {
+    return auditFailure(
+      (proc.stderr || `pnpm audit exited with status ${proc.status}`).trim(),
+    );
+  }
   const raw = (proc.stdout || "").trim();
   if (!raw) {
-    return {
-      ok: false,
-      error: (proc.stderr || "Empty pnpm audit output").trim(),
-      counts: { critical: 0, high: 0, moderate: 0, low: 0, info: 0 },
-      advisories: [],
-    };
+    return auditFailure((proc.stderr || "Empty pnpm audit output").trim());
   }
   try {
-    const parsed = JSON.parse(raw);
-    const vulns = parsed.metadata?.vulnerabilities ?? {
-      critical: 0,
-      high: 0,
-      moderate: 0,
-      low: 0,
-      info: 0,
-    };
-    const advisories = Object.values(parsed.advisories ?? {}).map((adv) => ({
-      id: adv.github_advisory_id ?? String(adv.id),
-      module: adv.module_name,
-      severity: adv.severity,
-      title: adv.title,
-      patchedVersions: adv.patched_versions ?? "unknown",
-      recommendation: adv.recommendation ?? "Upgrade to a patched version",
-      paths: (adv.findings ?? []).flatMap((f) => f.paths ?? []).slice(0, 3),
-    }));
+    const parsed = parseAuditReport(raw);
     return {
       ok: true,
-      counts: {
-        critical: vulns.critical ?? 0,
-        high: vulns.high ?? 0,
-        moderate: vulns.moderate ?? 0,
-        low: vulns.low ?? 0,
-        info: vulns.info ?? 0,
-      },
-      advisories,
+      counts: parsed.counts,
+      advisories: parsed.advisories,
     };
   } catch (err) {
-    return {
-      ok: false,
-      error: `Failed to parse pnpm audit JSON: ${err.message}`,
-      counts: { critical: 0, high: 0, moderate: 0, low: 0, info: 0 },
-      advisories: [],
-    };
+    return auditFailure(`Failed to parse pnpm audit JSON: ${err.message}`);
   }
 }
 
@@ -323,7 +379,8 @@ if (prodAudit) {
   if (!prodAudit.ok) {
     gateFailures.push(`Production dependency audit failed: ${prodAudit.error}`);
   } else if (prodAudit.counts.critical > 0 || prodAudit.counts.high > 0) {
-    // Only fail on advisories affecting Poros production workspaces (excluding untouched Starter Kit web/db/ui).
+    // Classify against the complete path set before any display truncation.
+    // Starter Kit workspaces remain excluded from the Poros production gate.
     const porosProdAdvisories = prodAudit.advisories.filter(
       (adv) =>
         (adv.severity === "critical" || adv.severity === "high") &&
@@ -340,6 +397,9 @@ if (prodAudit) {
       );
     }
   }
+}
+if (devAudit && !devAudit.ok) {
+  gateFailures.push(`Development dependency audit failed: ${devAudit.error}`);
 }
 if (secrets.findings.length > 0) {
   gateFailures.push(
@@ -381,7 +441,7 @@ if (opts.json) {
       (a) => a.severity === "critical" || a.severity === "high",
     )) {
       console.log(
-        `  [prod ${adv.severity}] ${adv.module} (${adv.id}): ${adv.title} | Fix: ${adv.recommendation} | Paths: ${adv.paths.join(", ")}`,
+        `  [prod ${adv.severity}] ${adv.module} (${adv.id}): ${adv.title} | Fix: ${adv.recommendation} | Paths: ${adv.displayPaths.join(", ")}`,
       );
     }
   }

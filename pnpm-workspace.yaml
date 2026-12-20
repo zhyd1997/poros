@@ -1,6 +1,9 @@
 packages:
   - "apps/*"
   - "packages/*"
+overrides:
+  # Prisma 7.10.1 pins effect 3.20.0; 3.22.1 patches GHSA-7589-6fvf-x4pw.
+  effect: ">=3.22.1 <4"
 allowBuilds:
   "@prisma/engines": true
   core-js-pure: true

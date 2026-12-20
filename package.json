@@ -35,7 +35,7 @@
   "devDependencies": {
     "@workspace/typescript-config": "workspace:*",
     "husky": "^9.1.7",
-    "lint-staged": "^16.2.6",
+    "lint-staged": "^16.4.0",
     "oxc-parser": "^0.162.0",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
