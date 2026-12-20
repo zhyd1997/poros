@@ -1,4 +1,5 @@
 import { verifyDelegation } from "@workspace/gateway-contracts";
+import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import {
   authorizePrincipal,
@@ -11,10 +12,31 @@ import { jsonGatewayError } from "../http-error.js";
 import type { GatewayAppEnv, GatewayRuntimeDeps } from "../types.js";
 import { enforceUnauthenticatedRateLimit } from "./rate-limit.js";
 
+async function rejectAuth(
+  c: Context<GatewayAppEnv>,
+  deps: GatewayRuntimeDeps,
+  event: string,
+): Promise<Response> {
+  const limited = await enforceUnauthenticatedRateLimit(
+    c,
+    deps,
+    "gateway.rate_limit.unauthenticated",
+  );
+  if (limited) return limited;
+  return jsonGatewayError(c, {
+    code: "AUTHENTICATION_FAILED",
+    message: "Authentication failed.",
+    retryable: false,
+    source: "gateway",
+    usage: { upstreamDispatched: false, requests: 0 },
+    event,
+    logSink: deps.logSink,
+    now: deps.now,
+  });
+}
+
 export function createAuthMiddleware(deps: GatewayRuntimeDeps) {
   return createMiddleware<GatewayAppEnv>(async (c, next) => {
-    // Step 1: Reject missing, oversized, or syntactically malformed credentials
-    // BEFORE loading principal policy or running SHA-256 / constant-time scans.
     const authHeader = c.req.header("authorization");
     const extracted = extractBearerToken(authHeader);
     const now = deps.now?.() ?? new Date();
@@ -32,29 +54,15 @@ export function createAuthMiddleware(deps: GatewayRuntimeDeps) {
         )
       : null;
     if (!delegated && "error" in extracted) {
-      const limited = await enforceUnauthenticatedRateLimit(
+      return rejectAuth(
         c,
         deps,
-        "gateway.rate_limit.unauthenticated",
+        extracted.error === "missing-header"
+          ? "gateway.auth.missing"
+          : "gateway.auth.malformed",
       );
-      if (limited) return limited;
-
-      return jsonGatewayError(c, {
-        code: "AUTHENTICATION_FAILED",
-        message: "Authentication failed.",
-        retryable: false,
-        source: "gateway",
-        usage: { upstreamDispatched: false, requests: 0 },
-        event:
-          extracted.error === "missing-header"
-            ? "gateway.auth.missing"
-            : "gateway.auth.malformed",
-        logSink: deps.logSink,
-        now: deps.now,
-      });
     }
 
-    // Step 2: Load and validate server-managed principal policy.
     let principalsConfig;
     try {
       principalsConfig =
@@ -73,32 +81,14 @@ export function createAuthMiddleware(deps: GatewayRuntimeDeps) {
       });
     }
 
-    // Step 3: Constant-time SHA-256 digest verification across all principals.
     const result = !delegated
       ? await verifyBearerToken(authHeader, principalsConfig, now)
       : authorizePrincipal(
           principalsConfig.principals.find((p) => p.id === delegated.sub),
           now,
         );
-
     if (!result.ok) {
-      const limited = await enforceUnauthenticatedRateLimit(
-        c,
-        deps,
-        "gateway.rate_limit.unauthenticated",
-      );
-      if (limited) return limited;
-
-      return jsonGatewayError(c, {
-        code: "AUTHENTICATION_FAILED",
-        message: "Authentication failed.",
-        retryable: false,
-        source: "gateway",
-        usage: { upstreamDispatched: false, requests: 0 },
-        event: "gateway.auth.failed",
-        logSink: deps.logSink,
-        now: deps.now,
-      });
+      return rejectAuth(c, deps, "gateway.auth.failed");
     }
 
     if (delegated) {
