@@ -46,7 +46,7 @@ function buildScopeSummary(
   };
 }
 
-export function summarizeScopes(
+function summarizeScopes(
   executionPlan: ProviderExecutionPlan,
   orderedUnits: readonly ProviderExecutionUnit[],
   unitStates: readonly UnitState[],

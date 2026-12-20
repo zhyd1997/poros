@@ -43,6 +43,31 @@ function requestIdField(requestId: string | undefined) {
   return requestId !== undefined ? { requestId } : {};
 }
 
+function throwIfGatewayBodyAborted(
+  init: GatewayRequestInit,
+  timeout: AbortController,
+  response: Response,
+  headerRequestId: string | undefined,
+): void {
+  if (init.signal?.aborted) {
+    throw abortReasonOf(init.signal);
+  }
+  if (timeout.signal.aborted) {
+    throw new GatewayClientError({
+      code: "PROVIDER_TIMEOUT",
+      message: "Gateway request timed out.",
+      status: 504,
+      upstreamStatus: response.status,
+      ...requestIdField(headerRequestId),
+      retryable: true,
+      source: "client",
+      failureKind: "timeout",
+      timeoutStage: "gateway_response_body",
+      usage: { upstreamDispatched: true, uncertain: true },
+    });
+  }
+}
+
 function prepareGatewayTimeout(
   ctx: GatewayRequestContext,
   init: GatewayRequestInit,
@@ -196,23 +221,7 @@ async function readGatewayErrorBody(
       rawBody = undefined;
     }
   } catch {
-    if (init.signal?.aborted) {
-      throw abortReasonOf(init.signal);
-    }
-    if (timeout.signal.aborted) {
-      throw new GatewayClientError({
-        code: "PROVIDER_TIMEOUT",
-        message: "Gateway request timed out.",
-        status: 504,
-        upstreamStatus: response.status,
-        ...requestIdField(headerRequestId),
-        retryable: true,
-        source: "client",
-        failureKind: "timeout",
-        timeoutStage: "gateway_response_body",
-        usage: { upstreamDispatched: true, uncertain: true },
-      });
-    }
+    throwIfGatewayBodyAborted(init, timeout, response, headerRequestId);
     rawBody = undefined;
   }
   return { rawText, rawBody };
@@ -307,23 +316,7 @@ async function readGatewaySuccessBody(
       ...requestIdField(headerRequestId),
     };
   } catch (error) {
-    if (init.signal?.aborted) {
-      throw abortReasonOf(init.signal);
-    }
-    if (timeout.signal.aborted) {
-      throw new GatewayClientError({
-        code: "PROVIDER_TIMEOUT",
-        message: "Gateway request timed out.",
-        status: 504,
-        upstreamStatus: response.status,
-        ...requestIdField(headerRequestId),
-        retryable: true,
-        source: "client",
-        failureKind: "timeout",
-        timeoutStage: "gateway_response_body",
-        usage: { upstreamDispatched: true, uncertain: true },
-      });
-    }
+    throwIfGatewayBodyAborted(init, timeout, response, headerRequestId);
     if (error instanceof ResponseSizeLimitError) {
       throw new GatewayClientError({
         code: "UPSTREAM_INVALID_RESPONSE",

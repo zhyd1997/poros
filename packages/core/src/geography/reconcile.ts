@@ -9,8 +9,6 @@ import {
 } from "./reconcile-helpers.js";
 import type { GeoEligibility } from "./schema.js";
 
-export type { ReconciledGeoResult };
-
 /**
  * Reconcile structured `geoEligibility` and legacy `geoRestrictions` across
  * deduplicated records deterministically without depending on record order.

@@ -4,7 +4,7 @@ import { z } from "zod";
 
 export const text = z.string().trim().min(1);
 export const queryText = text.max(512);
-export const filterTerm = text.max(128);
+const filterTerm = text.max(128);
 export const timestamp = z.iso.datetime({ offset: true });
 export const providerId = z.string().regex(/^[a-z][a-z0-9-]*$/);
 export const employmentType = z.enum([

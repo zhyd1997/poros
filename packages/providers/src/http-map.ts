@@ -46,6 +46,21 @@ export function publicUrl(raw: string) {
   return url;
 }
 
+export type MappedEvidence = {
+  field: string;
+  excerpt: string;
+  status?: "confirmed" | "inferred" | "unknown" | "conflicting";
+};
+
+export function discoveredAtEvidence(
+  discoveredAt: string | null | undefined,
+): MappedEvidence[] {
+  if (!discoveredAt) return [];
+  const excerpt = cleanText(discoveredAt);
+  if (!excerpt) return [];
+  return [{ field: "discovered_at", excerpt, status: "confirmed" }];
+}
+
 export function opportunity(
   title: string,
   source: JobOpportunity["sources"][number],

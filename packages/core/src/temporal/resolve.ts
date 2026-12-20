@@ -4,9 +4,8 @@ import {
   createExactPublicationWindow,
   isValidIsoCalendarDate,
 } from "./calendar.js";
-import { deriveRelativeTemporalWindow } from "./relative.js";
+import { collectRelativePublicationWindows } from "./relative-evidence.js";
 import type { PublicationWindow } from "./schema.js";
-import { parseTimeZoneOffsetMinutes } from "./timezone.js";
 import { intersectPublicationWindows } from "./windows.js";
 
 /**
@@ -80,22 +79,7 @@ function resolveRelativeEvidenceWindow(
   referenceMs: number,
 ): { window: PublicationWindow; state: FieldState } {
   // Collect ALL relative publication evidence across sources (reconciling overlaps vs conflicts).
-  const derivedWindows: PublicationWindow[] = [];
-  for (const source of job.sources) {
-    const tzEvidence = source.evidence.find(
-      (e) => e.field === "source_timezone",
-    )?.excerpt;
-    const tzOffset = parseTimeZoneOffsetMinutes(tzEvidence);
-    for (const ev of source.evidence) {
-      if (ev.field !== "relative_posted_at") continue;
-      const derived = deriveRelativeTemporalWindow(
-        ev.excerpt,
-        referenceMs,
-        tzOffset !== null ? { timeZoneOffset: tzOffset } : undefined,
-      );
-      if (derived.precision !== "unknown") derivedWindows.push(derived);
-    }
-  }
+  const derivedWindows = collectRelativePublicationWindows(job, referenceMs);
   if (derivedWindows.length === 1) {
     return { window: derivedWindows[0]!, state: "inferred" };
   }

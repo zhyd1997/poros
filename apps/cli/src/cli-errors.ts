@@ -4,7 +4,7 @@ import { redactSecretText } from "@workspace/gateway-contracts";
 import { InputError } from "./config.js";
 import { emitResult } from "./cli-io.js";
 
-export function cliErrorMessage(
+function cliErrorMessage(
   error: unknown,
   redactList: string[],
 ): { invalid: boolean; message: string } {

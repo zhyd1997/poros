@@ -33,6 +33,24 @@ export {
   type GatewayResponseMeta,
 } from "./client-support.js";
 
+function unexpectedOperationError(
+  providerId: string,
+  requestId: string,
+): GatewayClientError {
+  return new GatewayClientError({
+    code: "UPSTREAM_INVALID_RESPONSE",
+    message: "Unexpected Gateway operation response.",
+    status: 502,
+    upstreamStatus: 200,
+    requestId,
+    retryable: false,
+    source: "client",
+    provider: providerId,
+    failureKind: "schema_validation_failed",
+    usage: { upstreamDispatched: true, uncertain: true },
+  });
+}
+
 export class GatewayClient {
   readonly config: ValidatedGatewayClientConfig;
   readonly #fetch: typeof fetch;
@@ -212,18 +230,7 @@ export class GatewayClient {
   ): Promise<SearchExecuteResponse> {
     const response = await this.execute(providerId, request, signal, options);
     if (response.operation !== "search") {
-      throw new GatewayClientError({
-        code: "UPSTREAM_INVALID_RESPONSE",
-        message: "Unexpected Gateway operation response.",
-        status: 502,
-        upstreamStatus: 200,
-        requestId: response.requestId,
-        retryable: false,
-        source: "client",
-        provider: providerId,
-        failureKind: "schema_validation_failed",
-        usage: { upstreamDispatched: true, uncertain: true },
-      });
+      throw unexpectedOperationError(providerId, response.requestId);
     }
     return response;
   }
@@ -235,18 +242,7 @@ export class GatewayClient {
   ): Promise<ExpandExecuteResponse> {
     const response = await this.execute(providerId, request, signal);
     if (response.operation !== "expand") {
-      throw new GatewayClientError({
-        code: "UPSTREAM_INVALID_RESPONSE",
-        message: "Unexpected Gateway operation response.",
-        status: 502,
-        upstreamStatus: 200,
-        requestId: response.requestId,
-        retryable: false,
-        source: "client",
-        provider: providerId,
-        failureKind: "schema_validation_failed",
-        usage: { upstreamDispatched: true, uncertain: true },
-      });
+      throw unexpectedOperationError(providerId, response.requestId);
     }
     return response;
   }

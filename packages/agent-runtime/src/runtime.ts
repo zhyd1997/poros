@@ -42,6 +42,21 @@ import {
   type ValidateRequestResult,
 } from "./schemas.js";
 
+function resolveGatewayTimeoutMs(
+  hostBounds: AgentHostBounds,
+  capabilities: CapabilitiesResponse | undefined,
+  defaultTimeout: number,
+  minProviderTimeoutMs: number | undefined,
+): number {
+  const providerTimeouts = Object.values(
+    resolveEffectiveProviderMaxTimeouts(hostBounds, capabilities),
+  );
+  return Math.min(
+    hostBounds.maxProviderTimeoutMs,
+    Math.max(defaultTimeout, minProviderTimeoutMs ?? 0, ...providerTimeouts),
+  );
+}
+
 export interface AgentCallContext {
   readonly signal?: AbortSignal;
   /**
@@ -206,19 +221,11 @@ export class AgentRuntime {
       const defaultTimeout = capLimits
         ? Math.min(this.hostBounds.maxTimeoutMs, capLimits.maxTimeoutMs)
         : this.hostBounds.maxTimeoutMs;
-      const providerTimeouts = Object.values(
-        resolveEffectiveProviderMaxTimeouts(
-          this.hostBounds,
-          context?.gatewayCapabilities,
-        ),
-      );
-      const baseTimeout = Math.min(
-        this.hostBounds.maxProviderTimeoutMs,
-        Math.max(
-          defaultTimeout,
-          minProviderTimeoutMs ?? 0,
-          ...providerTimeouts,
-        ),
+      const baseTimeout = resolveGatewayTimeoutMs(
+        this.hostBounds,
+        context?.gatewayCapabilities,
+        defaultTimeout,
+        minProviderTimeoutMs,
       );
       const maxResponseBytes =
         capLimits?.maxResponseBodyBytes ??
@@ -245,19 +252,11 @@ export class AgentRuntime {
         this.hostBounds.maxTimeoutMs,
         ...(capLimits ? [capLimits.maxTimeoutMs] : []),
       );
-      const providerTimeouts = Object.values(
-        resolveEffectiveProviderMaxTimeouts(
-          this.hostBounds,
-          context?.gatewayCapabilities,
-        ),
-      );
-      const baseTimeout = Math.min(
-        this.hostBounds.maxProviderTimeoutMs,
-        Math.max(
-          defaultTimeout,
-          minProviderTimeoutMs ?? 0,
-          ...providerTimeouts,
-        ),
+      const baseTimeout = resolveGatewayTimeoutMs(
+        this.hostBounds,
+        context?.gatewayCapabilities,
+        defaultTimeout,
+        minProviderTimeoutMs,
       );
       return new GatewayClient(
         {

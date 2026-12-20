@@ -101,7 +101,7 @@ function applyVerifiedWindowOnly(
       : "inferred");
 }
 
-export function applyVerificationToJob(
+function applyVerificationToJob(
   job: JobOpportunity,
   verification: PublicationVerificationResult,
 ): void {

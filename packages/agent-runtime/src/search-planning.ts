@@ -669,7 +669,7 @@ export function assertSearchExecutable(params: {
   };
 }
 
-export function resolveSearchLlmConfig(params: {
+function resolveSearchLlmConfig(params: {
   readonly input: AgentSearchInput;
   readonly executionMode: ExecutionMode;
   readonly hostBounds: AgentHostBounds;

@@ -1,7 +1,6 @@
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { loadMcpWorkerConfig } from "../config.js";
-import { readBoundedRequestBody } from "../stream.js";
 import type {
   McpFailureKind,
   McpGatewayTransportMode,
@@ -12,7 +11,7 @@ import type {
   RateLimiterBinding,
 } from "../types.js";
 
-export const RATE_LIMIT_PERIOD_MS = 60_000;
+const RATE_LIMIT_PERIOD_MS = 60_000;
 
 const TRUSTED_IP_PATTERN = /^[0-9a-fA-F:.]{2,64}$/;
 const UNKNOWN_CALLER_BUCKET = "unknown-caller";
@@ -254,7 +253,7 @@ export async function checkEdgeRateLimit(
   }
 }
 
-export function renderRateLimitFailure(
+function renderRateLimitFailure(
   c: Context<McpWorkerAppEnv>,
   decision: Exclude<EdgeRateLimitDecision, { outcome: "allowed" }>,
   options: {
@@ -413,19 +412,4 @@ export function createRequestHygieneMiddleware(deps: McpWorkerRuntimeDeps) {
 
     await next();
   });
-}
-
-export async function readBoundedBodyBytes(
-  request: Request,
-  maxBytes: number,
-  signal?: AbortSignal,
-): Promise<
-  { ok: true; bytes: Uint8Array } | { ok: false; status: 413 | 400 | 408 }
-> {
-  const result = await readBoundedRequestBody(request, maxBytes, signal);
-  if (result.ok) return result;
-  if (result.reason === "aborted") {
-    return { ok: false, status: 408 };
-  }
-  return { ok: false, status: result.status };
 }

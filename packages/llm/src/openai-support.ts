@@ -36,7 +36,7 @@ export class LlmUpstreamError extends Error {
   }
 }
 
-export function parseRetryAfterMs(header: string | null): number | undefined {
+function parseRetryAfterMs(header: string | null): number | undefined {
   if (header === null) return undefined;
   const trimmed = header.trim();
   if (/^\d+$/.test(trimmed)) {

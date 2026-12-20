@@ -13,6 +13,7 @@ export {
   applyDescriptionContent,
   applyNormalizedPublishedAt,
   cleanText,
+  discoveredAtEvidence,
   normalizeEmploymentType,
   normalizeIsoTimestamp,
   normalizeSalaryPeriod,

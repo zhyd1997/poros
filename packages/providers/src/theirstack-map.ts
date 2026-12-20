@@ -6,6 +6,7 @@ import {
   applyNormalizedPublishedAt,
   cleanText,
   containsSecret,
+  discoveredAtEvidence,
   fail,
   normalizeEmploymentType,
   normalizeSalaryPeriod,
@@ -167,18 +168,7 @@ function mapTheirStackRow(
     fail(page, "theirstack", "invalid-response");
     return null;
   }
-  const evidence: {
-    field: string;
-    excerpt: string;
-    status?: "confirmed" | "inferred" | "unknown" | "conflicting";
-  }[] = [];
-  if (data.discovered_at && cleanText(data.discovered_at)) {
-    evidence.push({
-      field: "discovered_at",
-      excerpt: cleanText(data.discovered_at),
-      status: "confirmed",
-    });
-  }
+  const evidence = discoveredAtEvidence(data.discovered_at);
   const job = opportunity(title, {
     provider: "theirstack",
     postingId: String(data.id),

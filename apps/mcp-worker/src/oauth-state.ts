@@ -9,16 +9,10 @@ import {
 import {
   tokenDiagnostics,
   type LockedExchangeResult,
-  type OAuthTokenExchangeTelemetry,
   type OAuthTokenGrantType,
 } from "./oauth-state-diagnostics.js";
 import type { McpWorkerBindings } from "./types.js";
 
-export type {
-  LockedExchangeResult,
-  OAuthTokenExchangeTelemetry,
-  OAuthTokenGrantType,
-};
 export { tokenDiagnostics };
 
 // KV holds the provider's encrypted records. This single writer owns the

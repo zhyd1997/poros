@@ -1,6 +1,6 @@
 import type { PublicationWindow } from "./schema.js";
 
-export function windowBoundsMs(win: PublicationWindow): {
+function windowBoundsMs(win: PublicationWindow): {
   earliest: number;
   latest: number;
 } | null {

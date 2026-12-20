@@ -192,7 +192,7 @@ function expandKeywordVariants(term: string): readonly string[] {
  * - Prevents substring false positives (`Go` will not match `Google` or `going`; `Java` will not match `JavaScript`; `C` will not match `CSS`)
  * - Supports CJK / Chinese matching without requiring ASCII whitespace boundaries
  */
-export function matchesKeywordVariant(text: string, variant: string): boolean {
+function matchesKeywordVariant(text: string, variant: string): boolean {
   if (!text || !variant) return false;
   if (CJK_PATTERN.test(variant)) {
     return text.includes(variant);

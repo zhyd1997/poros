@@ -13,8 +13,7 @@ import {
   buildFirecrawlQuery,
   domainPatternSchema,
   planWebDiscoveryExecution,
-  resolveDiscoveryPlan,
-  resolvePerScopeDiscoveryPlans,
+  resolveWebDiscoveryPlans,
   webSearchScopeSchema,
   webSearchScopeStrategySchema,
   type WebSearchScope,
@@ -67,17 +66,13 @@ export function createFirecrawlProvider(
   if (!parsedConfig.success)
     throw new TypeError("Invalid Firecrawl configuration");
   const cfg = parsedConfig.data;
-  const planInput = {
+  const { combinedPlan, perScopePlans } = resolveWebDiscoveryPlans({
     scopes: cfg.scopes,
     includeDomains: cfg.includeDomains,
     excludeDomains: cfg.excludeDomains,
     includeUncertainCandidates: cfg.includeUncertainCandidates,
-  };
-  const combinedPlan = resolveDiscoveryPlan(planInput);
-  const perScopePlans =
-    cfg.scopeStrategy === "per-scope"
-      ? resolvePerScopeDiscoveryPlans(planInput).scopePlans
-      : new Map<WebSearchScope, typeof combinedPlan>();
+    scopeStrategy: cfg.scopeStrategy,
+  });
 
   return {
     id: "firecrawl",

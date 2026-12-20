@@ -5,8 +5,8 @@ import {
 } from "@workspace/gateway-contracts";
 
 /** Fallback app version when POROS_VERSION var is unset (kept in sync with package.json). */
-export const GATEWAY_APP_VERSION = "0.5.2";
-export const GATEWAY_SERVICE_ID = "poros-gateway";
+const GATEWAY_APP_VERSION = "0.5.2";
+const GATEWAY_SERVICE_ID = "poros-gateway";
 
 export function resolveGatewayIdentity(
   env: BuildIdentityEnv,

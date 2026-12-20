@@ -20,7 +20,7 @@ export function wantsJson(argv: string[]): boolean {
   );
 }
 
-export function terminal(text: string) {
+function terminal(text: string) {
   return text.replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
 

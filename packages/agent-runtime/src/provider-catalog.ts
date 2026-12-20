@@ -30,7 +30,7 @@ function sanitizeDirectReason(
   return undefined;
 }
 
-export function buildListProvidersSummary(
+function buildListProvidersSummary(
   providers: readonly ProviderStatusEntry[],
 ): ListProvidersSummary {
   const selectableSearchProviders: string[] = [];

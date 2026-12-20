@@ -8,7 +8,7 @@ export const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 const STRICT_CONTENT_LENGTH = /^\d+$/;
 
-export function parseStrictContentLength(
+function parseStrictContentLength(
   header: string | null,
 ):
   | { present: false }

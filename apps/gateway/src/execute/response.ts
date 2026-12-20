@@ -32,6 +32,94 @@ function successResponse(serialized: string, requestId: string): Response {
   });
 }
 
+async function failValidatedUpstream(params: {
+  readonly c: Context<GatewayAppEnv>;
+  readonly deps: GatewayRuntimeDeps;
+  readonly quotaService: QuotaService;
+  readonly requestId: string;
+  readonly providerId: string;
+  readonly operation: GatewayOperation;
+  readonly requestScope?: string;
+  readonly quotaUnits: number;
+  readonly effectiveTimeoutMs: number;
+  readonly upstreamDurationMs: number;
+  readonly message: string;
+  readonly usage: {
+    readonly upstreamDispatched: boolean;
+    readonly requests: number;
+    readonly retries: number;
+  };
+  readonly upstreamRequests: number;
+  readonly event: string;
+}): Promise<Response> {
+  await recordExecuteOutcome(
+    params.quotaService,
+    params.requestId,
+    "failed_upstream",
+  );
+  return jsonGatewayError(params.c, {
+    code: "UPSTREAM_INVALID_RESPONSE",
+    message: params.message,
+    retryable: false,
+    source: "upstream",
+    ...(params.requestScope !== undefined
+      ? { scope: params.requestScope }
+      : {}),
+    timeoutMs: params.effectiveTimeoutMs,
+    upstreamDurationMs: params.upstreamDurationMs,
+    usage: params.usage,
+    provider: params.providerId,
+    operation: params.operation,
+    quotaUnits: params.quotaUnits,
+    upstreamRequests: params.upstreamRequests,
+    event: params.event,
+    logSink: params.deps.logSink,
+    now: params.deps.now,
+  });
+}
+
+function logExecuteSuccess(params: {
+  readonly c: Context<GatewayAppEnv>;
+  readonly deps: GatewayRuntimeDeps;
+  readonly requestId: string;
+  readonly principalId: string;
+  readonly providerId: string;
+  readonly operation: GatewayOperation;
+  readonly durationMs: number;
+  readonly upstreamDurationMs: number;
+  readonly effectiveTimeoutMs: number;
+  readonly quotaUnits: number;
+  readonly upstreamRequests: number;
+  readonly retryCount?: number;
+  readonly opportunityCount?: number;
+}): void {
+  emitGatewayLog(
+    {
+      event: "gateway.execute",
+      requestId: params.requestId,
+      ...(params.c.get("correlationId")
+        ? { correlationId: params.c.get("correlationId") }
+        : {}),
+      principalId: params.principalId,
+      provider: params.providerId,
+      operation: params.operation,
+      status: 200,
+      durationMs: params.durationMs,
+      upstreamDurationMs: params.upstreamDurationMs,
+      timeoutMs: params.effectiveTimeoutMs,
+      quotaUnits: params.quotaUnits,
+      upstreamRequests: params.upstreamRequests,
+      ...(params.retryCount !== undefined
+        ? { retryCount: params.retryCount }
+        : {}),
+      ...(params.opportunityCount !== undefined
+        ? { opportunityCount: params.opportunityCount }
+        : {}),
+    },
+    params.deps.logSink,
+  );
+}
+
 export async function translateSearchResponse(params: {
   readonly c: Context<GatewayAppEnv>;
   readonly deps: GatewayRuntimeDeps;
@@ -161,62 +249,32 @@ export async function translateSearchResponse(params: {
     !validatedResponse.success ||
     containsAnySecret(validatedResponse.data, params.secretMaterial)
   ) {
-    await recordExecuteOutcome(
-      params.quotaService,
-      params.requestId,
-      "failed_upstream",
-    );
-    return jsonGatewayError(params.c, {
-      code: "UPSTREAM_INVALID_RESPONSE",
+    return failValidatedUpstream({
+      ...params,
       message: "Provider response failed Gateway output validation.",
-      retryable: false,
-      source: "upstream",
-      scope: params.requestScope,
-      timeoutMs: params.effectiveTimeoutMs,
-      upstreamDurationMs: params.upstreamDurationMs,
       usage: {
         upstreamDispatched: params.page.usage.requests > 0,
         requests: params.page.usage.requests,
         retries: params.page.usage.retries,
       },
-      provider: params.providerId,
-      operation: params.operation,
-      quotaUnits: params.quotaUnits,
       upstreamRequests: params.page.usage.requests,
       event: "gateway.execute.invalid_output",
-      logSink: params.deps.logSink,
-      now: params.deps.now,
     });
   }
 
   const serialized = JSON.stringify(validatedResponse.data);
   const serializedBytes = new TextEncoder().encode(serialized).byteLength;
   if (serializedBytes > GATEWAY_LIMITS.maxResponseBodyBytes) {
-    await recordExecuteOutcome(
-      params.quotaService,
-      params.requestId,
-      "failed_upstream",
-    );
-    return jsonGatewayError(params.c, {
-      code: "UPSTREAM_INVALID_RESPONSE",
+    return failValidatedUpstream({
+      ...params,
       message: "Provider response exceeded Gateway response size limit.",
-      retryable: false,
-      source: "upstream",
-      scope: params.requestScope,
-      timeoutMs: params.effectiveTimeoutMs,
-      upstreamDurationMs: params.upstreamDurationMs,
       usage: {
         upstreamDispatched: params.page.usage.requests > 0,
         requests: params.page.usage.requests,
         retries: params.page.usage.retries,
       },
-      provider: params.providerId,
-      operation: params.operation,
-      quotaUnits: params.quotaUnits,
       upstreamRequests: params.page.usage.requests,
       event: "gateway.execute.response_too_large",
-      logSink: params.deps.logSink,
-      now: params.deps.now,
     });
   }
 
@@ -225,27 +283,21 @@ export async function translateSearchResponse(params: {
     params.requestId,
     "completed",
   );
-  emitGatewayLog(
-    {
-      event: "gateway.execute",
-      requestId: params.requestId,
-      ...(params.c.get("correlationId")
-        ? { correlationId: params.c.get("correlationId") }
-        : {}),
-      principalId: params.principalId,
-      provider: params.providerId,
-      operation: params.operation,
-      status: 200,
-      durationMs,
-      upstreamDurationMs: params.upstreamDurationMs,
-      timeoutMs: params.effectiveTimeoutMs,
-      quotaUnits: params.quotaUnits,
-      upstreamRequests: params.page.usage.requests,
-      retryCount: params.page.usage.retries,
-      opportunityCount: sanitized.opportunities.length,
-    },
-    params.deps.logSink,
-  );
+  logExecuteSuccess({
+    c: params.c,
+    deps: params.deps,
+    requestId: params.requestId,
+    principalId: params.principalId,
+    providerId: params.providerId,
+    operation: params.operation,
+    durationMs,
+    upstreamDurationMs: params.upstreamDurationMs,
+    effectiveTimeoutMs: params.effectiveTimeoutMs,
+    quotaUnits: params.quotaUnits,
+    upstreamRequests: params.page.usage.requests,
+    retryCount: params.page.usage.retries,
+    opportunityCount: sanitized.opportunities.length,
+  });
   return successResponse(serialized, params.requestId);
 }
 
@@ -298,26 +350,12 @@ export async function translateExpandResponse(params: {
     !validatedExpand.success ||
     containsAnySecret(validatedExpand.data, params.secretMaterial)
   ) {
-    await recordExecuteOutcome(
-      params.quotaService,
-      params.requestId,
-      "failed_upstream",
-    );
-    return jsonGatewayError(params.c, {
-      code: "UPSTREAM_INVALID_RESPONSE",
+    return failValidatedUpstream({
+      ...params,
       message: "LLM expansion response failed Gateway output validation.",
-      retryable: false,
-      source: "upstream",
-      timeoutMs: params.effectiveTimeoutMs,
-      upstreamDurationMs: params.upstreamDurationMs,
       usage: { upstreamDispatched: true, requests: 1, retries: 0 },
-      provider: params.providerId,
-      operation: params.operation,
-      quotaUnits: params.quotaUnits,
       upstreamRequests: 1,
       event: "gateway.execute.invalid_output",
-      logSink: params.deps.logSink,
-      now: params.deps.now,
     });
   }
 
@@ -326,26 +364,12 @@ export async function translateExpandResponse(params: {
     serializedExpand,
   ).byteLength;
   if (serializedExpandBytes > GATEWAY_LIMITS.maxResponseBodyBytes) {
-    await recordExecuteOutcome(
-      params.quotaService,
-      params.requestId,
-      "failed_upstream",
-    );
-    return jsonGatewayError(params.c, {
-      code: "UPSTREAM_INVALID_RESPONSE",
+    return failValidatedUpstream({
+      ...params,
       message: "LLM response exceeded Gateway response size limit.",
-      retryable: false,
-      source: "upstream",
-      timeoutMs: params.effectiveTimeoutMs,
-      upstreamDurationMs: params.upstreamDurationMs,
       usage: { upstreamDispatched: true, requests: 1, retries: 0 },
-      provider: params.providerId,
-      operation: params.operation,
-      quotaUnits: params.quotaUnits,
       upstreamRequests: 1,
       event: "gateway.execute.response_too_large",
-      logSink: params.deps.logSink,
-      now: params.deps.now,
     });
   }
 
@@ -354,24 +378,18 @@ export async function translateExpandResponse(params: {
     params.requestId,
     "completed",
   );
-  emitGatewayLog(
-    {
-      event: "gateway.execute",
-      requestId: params.requestId,
-      ...(params.c.get("correlationId")
-        ? { correlationId: params.c.get("correlationId") }
-        : {}),
-      principalId: params.principalId,
-      provider: params.providerId,
-      operation: params.operation,
-      status: 200,
-      durationMs,
-      upstreamDurationMs: params.upstreamDurationMs,
-      timeoutMs: params.effectiveTimeoutMs,
-      quotaUnits: params.quotaUnits,
-      upstreamRequests: 1,
-    },
-    params.deps.logSink,
-  );
+  logExecuteSuccess({
+    c: params.c,
+    deps: params.deps,
+    requestId: params.requestId,
+    principalId: params.principalId,
+    providerId: params.providerId,
+    operation: params.operation,
+    durationMs,
+    upstreamDurationMs: params.upstreamDurationMs,
+    effectiveTimeoutMs: params.effectiveTimeoutMs,
+    quotaUnits: params.quotaUnits,
+    upstreamRequests: 1,
+  });
   return successResponse(serializedExpand, params.requestId);
 }

@@ -28,12 +28,12 @@ export async function consentPageCsp() {
   return `default-src 'none'; style-src '${styleHash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
 }
 
-export async function completionPageCsp(nonce: string) {
+async function completionPageCsp(nonce: string) {
   const styleHash = await oauthUiStyleHash();
   return `default-src 'none'; style-src '${styleHash}'; script-src 'nonce-${nonce}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`;
 }
 
-export async function errorPageCsp() {
+async function errorPageCsp() {
   const styleHash = await oauthUiStyleHash();
   return `default-src 'none'; style-src '${styleHash}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`;
 }
@@ -62,7 +62,7 @@ export function constantTimeDigestMatch(
   return matched;
 }
 
-export function copySetCookieHeaders(source: Headers, target: Headers) {
+function copySetCookieHeaders(source: Headers, target: Headers) {
   const cookies =
     typeof source.getSetCookie === "function"
       ? source.getSetCookie()

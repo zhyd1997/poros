@@ -36,7 +36,7 @@ export interface FilterEvaluationResult {
   uncertainFields: string[];
 }
 
-export function evaluateField(
+function evaluateField(
   job: JobOpportunity,
   jobField: keyof JobOpportunity,
   matches: () => boolean,
@@ -51,7 +51,7 @@ export function evaluateField(
   return matched ? "inferred-match" : "inferred-mismatch";
 }
 
-export function applyPolicy(
+function applyPolicy(
   evaluation: FieldEvaluation,
   policy: UnknownPolicy,
   filterField: string,

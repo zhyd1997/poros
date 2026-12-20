@@ -32,7 +32,7 @@ export interface GeoObservation {
   rawLegacy: string[] | null;
 }
 
-export function geoInclusionSignature(eff: EffectiveGeoEligibility): string {
+function geoInclusionSignature(eff: EffectiveGeoEligibility): string {
   return JSON.stringify({
     worldwide: eff.worldwide,
     allowedCountries: [...eff.allowedCountries].sort(),

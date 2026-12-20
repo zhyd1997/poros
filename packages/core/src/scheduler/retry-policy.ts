@@ -12,7 +12,7 @@ const RETRYABLE_ERROR_CODES = new Set<SearchError["code"]>([
   "timeout",
 ]);
 
-export const STOP_REASON_PRIORITY: readonly ExecutionStopReason[] = [
+const STOP_REASON_PRIORITY: readonly ExecutionStopReason[] = [
   "cancelled",
   "deadline",
   "unauthorized",

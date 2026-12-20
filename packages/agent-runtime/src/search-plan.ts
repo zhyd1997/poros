@@ -30,9 +30,3 @@ export interface SearchPlan {
   readonly gatewayCapabilities?: CapabilitiesResponse;
   readonly llmConfig?: LlmRuntimeConfig;
 }
-
-export function fatalPlanIssue(
-  issues: readonly ValidationIssue[],
-): ValidationIssue | undefined {
-  return issues.find((issue) => issue.severity === "error");
-}

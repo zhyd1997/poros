@@ -271,3 +271,27 @@ export function candidateMatchesPlan(
   }
   return false;
 }
+
+export function resolveWebDiscoveryPlans(input: {
+  scopes?: WebSearchScope[];
+  includeDomains?: string[];
+  excludeDomains?: string[];
+  includeUncertainCandidates?: boolean;
+  scopeStrategy: "combined" | "per-scope";
+}): {
+  combinedPlan: DiscoveryPlan;
+  perScopePlans: Map<WebSearchScope, DiscoveryPlan>;
+} {
+  const planInput = {
+    scopes: input.scopes,
+    includeDomains: input.includeDomains,
+    excludeDomains: input.excludeDomains,
+    includeUncertainCandidates: input.includeUncertainCandidates,
+  };
+  const combinedPlan = resolveDiscoveryPlan(planInput);
+  const perScopePlans =
+    input.scopeStrategy === "per-scope"
+      ? resolvePerScopeDiscoveryPlans(planInput).scopePlans
+      : new Map<WebSearchScope, DiscoveryPlan>();
+  return { combinedPlan, perScopePlans };
+}
