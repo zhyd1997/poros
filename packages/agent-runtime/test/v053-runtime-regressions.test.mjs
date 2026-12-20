@@ -209,3 +209,202 @@ test("regression 3: Gateway profile validation without preloaded capabilities se
   assert.equal(validation.valid, true);
   assert.equal(validation.validationScope.gateway, true);
 });
+
+test("eligibility: all three profiles filter eligible candidates before capacity, handle empty/insufficient sets, and preserve order", async () => {
+  const directRuntime = createAgentRuntime({
+    executionConfig: { mode: "direct" },
+    directEnv: { EXA_API_KEY: "test-exa", JOBO_API_KEY: "test-jobo" },
+    defaultProviderOptions: {
+      greenhouse: { boards: [] }, // invalid host default
+    },
+  });
+
+  // quick picks first eligible in catalog order (exa)
+  const quick = await directRuntime.validateRequest({
+    query: "Frontend",
+    profile: "quick",
+  });
+  assert.equal(quick.valid, true);
+  assert.deepEqual(
+    quick.planSummary?.providers.map((p) => p.id),
+    ["exa"],
+  );
+
+  // standard skips invalid greenhouse default, picks exa, jobo, mock (3)
+  const standard = await directRuntime.validateRequest({
+    query: "Frontend",
+    profile: "standard",
+  });
+  assert.equal(standard.valid, true);
+  assert.deepEqual(
+    standard.planSummary?.providers.map((p) => p.id),
+    ["exa", "jobo", "mock"],
+  );
+
+  // deep allows up to 8, receives only 3 eligible (insufficient set still succeeds)
+  const deep = await directRuntime.validateRequest({
+    query: "Frontend",
+    profile: "deep",
+  });
+  assert.equal(deep.valid, true);
+  assert.deepEqual(
+    deep.planSummary?.providers.map((p) => p.id),
+    ["exa", "jobo", "mock"],
+  );
+  assert.equal(
+    deep.planSummary?.providers.find((p) => p.id === "exa")?.strategy,
+    "per-scope",
+  );
+
+  // Caller override repairs invalid host default for greenhouse
+  const repaired = await directRuntime.validateRequest({
+    query: "Frontend",
+    profile: "standard",
+    providerOptions: { greenhouse: { boards: ["acme"] } },
+  });
+  assert.equal(repaired.valid, true);
+  assert.deepEqual(
+    repaired.planSummary?.providers.map((p) => p.id),
+    ["exa", "greenhouse", "jobo"],
+  );
+
+  // Caller override with jobspipe sandbox=true enables jobspipe without JOBSPIPE_API_KEY
+  const sandboxRuntime = createAgentRuntime({
+    executionConfig: { mode: "direct" },
+    directEnv: {},
+  });
+  const sandbox = await sandboxRuntime.validateRequest({
+    query: "Frontend",
+    profile: "quick",
+    providerOptions: { jobspipe: { sandbox: true } },
+  });
+  assert.equal(sandbox.valid, true);
+  assert.deepEqual(
+    sandbox.planSummary?.providers.map((p) => p.id),
+    ["jobspipe"],
+  );
+});
+
+test("eligibility: empty eligible set fails, disabled/unauthorized skipped, and mixed explicit selection preserves structured diagnostics", async () => {
+  const caps = {
+    ...makeGreenhouseGatewayCaps(),
+    providers: [
+      {
+        id: "greenhouse",
+        category: "ats",
+        operations: ["search"],
+        capabilities: { pagination: true, filters: [] },
+        available: true,
+        requiresConfig: true,
+        fixture: false,
+        quotaUnits: { search: 1 },
+      },
+      {
+        id: "exa",
+        category: "web-search",
+        operations: ["search"],
+        capabilities: { pagination: false, filters: [] },
+        available: false,
+        requiresConfig: false,
+        fixture: false,
+        quotaUnits: { search: 1 },
+      },
+    ],
+  };
+
+  const gwRuntime = createAgentRuntime({
+    executionConfig: {
+      mode: "gateway",
+      gateway: {
+        baseUrl: "https://gateway.example.invalid",
+        token: "pgw_elig_empty_token_0123456789",
+        timeoutMs: 5_000,
+        maxResponseBytes: 2_097_152,
+      },
+    },
+  });
+
+  // Empty eligible set: greenhouse needs boards, exa disabled
+  const empty = await gwRuntime.validateRequest(
+    { query: "Frontend", profile: "quick" },
+    { gatewayCapabilities: caps },
+  );
+  assert.equal(empty.valid, false);
+  assert.equal(empty.issues[0]?.code, "invalid_input");
+
+  // Mixed explicit selection retains unconfigured greenhouse so structured invalid-provider-options diagnostic is emitted
+  const directRuntime = createAgentRuntime({
+    executionConfig: { mode: "direct" },
+    directEnv: {},
+  });
+  const mixed = await directRuntime.validateRequest({
+    query: "Frontend",
+    profile: "standard",
+    providers: ["mock", "greenhouse"],
+  });
+  assert.equal(mixed.valid, false);
+  assert.ok(
+    mixed.issues.some(
+      (i) => i.provider === "greenhouse" && i.code === "invalid-provider-options",
+    ),
+  );
+
+  // Explicit request violating option ceiling preserves limit-exceeded diagnostic
+  const tooManyBoards = await directRuntime.validateRequest({
+    query: "Frontend",
+    profile: "quick",
+    providers: ["greenhouse"],
+    providerOptions: {
+      greenhouse: {
+        boards: Array.from({ length: 25 }, (_, i) => `board-${i}`),
+      },
+    },
+  });
+  assert.equal(tooManyBoards.valid, false);
+  assert.ok(
+    tooManyBoards.issues.some(
+      (i) => i.provider === "greenhouse" && i.code === "limit-exceeded",
+    ),
+  );
+});
+
+test("eligibility: caller options exceeding Gateway maxPageSize skip auto-selection", async () => {
+  const caps = {
+    ...makeGreenhouseGatewayCaps(),
+    limits: {
+      maxRequestBodyBytes: 65_536,
+      maxResponseBodyBytes: 2_097_152,
+      maxPageSize: 20,
+      maxTimeoutMs: 10_000,
+    },
+  };
+  const gwRuntime = createAgentRuntime({
+    executionConfig: {
+      mode: "gateway",
+      gateway: {
+        baseUrl: "https://gateway.example.invalid",
+        token: "pgw_elig_ceil_token_0123456789",
+        timeoutMs: 5_000,
+        maxResponseBytes: 2_097_152,
+      },
+    },
+  });
+
+  // mock has pageSize=30 > Gateway maxPageSize=20 -> skipped; greenhouse valid -> selected
+  const res = await gwRuntime.validateRequest(
+    {
+      query: "Frontend",
+      profile: "quick",
+      providerOptions: {
+        mock: { pageSize: 30 },
+        greenhouse: { boards: ["stripe"] },
+      },
+    },
+    { gatewayCapabilities: caps },
+  );
+  assert.equal(res.valid, true);
+  assert.deepEqual(
+    res.planSummary?.providers.map((p) => p.id),
+    ["greenhouse"],
+  );
+});

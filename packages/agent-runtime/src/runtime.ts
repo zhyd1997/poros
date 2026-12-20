@@ -44,6 +44,10 @@ import {
   type ProviderConfigEntry,
 } from "./assembly.js";
 import { AgentRuntimeError, type ResolvedExecutionConfig } from "./config.js";
+import {
+  evaluateProviderEligibility,
+  mergeEffectiveProviderOptions,
+} from "./eligibility.js";
 import { collectRuntimeSecrets, executeAssembledSearch } from "./execution.js";
 import {
   createRequestLifecycle,
@@ -574,21 +578,79 @@ export class AgentRuntime {
         code: "AUTHORIZATION_FAILED",
         message: "Execution profile is unavailable for this principal.",
       });
-    const available = catalog.providers
-      .filter(
-        (p) => p.available && p.authorized && p.operations.includes("search"),
-      )
-      .map((p) => p.id);
-    const providers = input.providers ?? available.slice(0, preset.providers);
-    if (
-      !providers.length ||
-      providers.length > preset.providers ||
-      providers.some((id) => !available.includes(id))
-    )
-      throw new AgentRuntimeError({
-        code: "INVALID_INPUT",
-        message: "Provider selection exceeds available profile coverage.",
-      });
+
+    const gatewayCapsForEligibility: CapabilitiesResponse | undefined =
+      this.executionMode === "gateway"
+        ? (context?.gatewayCapabilities ?? {
+            apiVersion: "v1",
+            principalId: catalog.principalId ?? "",
+            providers: catalog.providers
+              .filter((p) => p.authorized)
+              .map((p) => ({
+                id: p.id,
+                category: p.category,
+                operations: p.operations,
+                ...(p.capabilities ? { capabilities: p.capabilities } : {}),
+                available: p.available,
+                requiresConfig: p.requiresConfig,
+                fixture: p.fixture,
+                quotaUnits: p.quotaUnits ?? {},
+              })),
+            limits: {
+              maxRequestBodyBytes: this.hostBounds.maxRequestBytes,
+              maxResponseBodyBytes: this.hostBounds.maxResponseBytes,
+              maxPageSize: catalog.limits.maxPageSize,
+              maxTimeoutMs: catalog.limits.maxTimeoutMs,
+            },
+          })
+        : undefined;
+
+    const effectiveOptions = mergeEffectiveProviderOptions({
+      profile: input.profile,
+      defaultProviderOptions: this.#options.defaultProviderOptions,
+      callerProviderOptions: input.providerOptions,
+    });
+    const eligibility = evaluateProviderEligibility({
+      executionMode: this.executionMode,
+      directEnv: this.#options.directEnv,
+      gatewayCapabilities: gatewayCapsForEligibility,
+      effectiveMaxPageSize: catalog.limits.maxPageSize,
+      effectiveOptions,
+    });
+    const byId = new Map(eligibility.map((entry) => [entry.id, entry]));
+
+    let providers: string[];
+    if (input.providers === undefined) {
+      providers = eligibility
+        .filter((entry) => entry.eligibleForAutoSelection)
+        .map((entry) => entry.id)
+        .slice(0, preset.providers);
+      if (!providers.length) {
+        throw new AgentRuntimeError({
+          code: "INVALID_INPUT",
+          message: "Provider selection exceeds available profile coverage.",
+        });
+      }
+    } else {
+      const uniqueExplicit = [...new Set(input.providers)];
+      if (!uniqueExplicit.length || uniqueExplicit.length > preset.providers) {
+        throw new AgentRuntimeError({
+          code: "INVALID_INPUT",
+          message: "Provider selection exceeds available profile coverage.",
+        });
+      }
+      for (const id of uniqueExplicit) {
+        const entry = byId.get(id);
+        if (entry && !entry.eligibleForExplicitProfile) {
+          throw new AgentRuntimeError({
+            code: "INVALID_INPUT",
+            message: "Provider selection exceeds available profile coverage.",
+          });
+        }
+      }
+      providers = uniqueExplicit;
+    }
+
     const execution = {
       totalRequestBudget: preset.totalRequestBudget,
       maxResults: preset.maxResults,
@@ -608,11 +670,7 @@ export class AgentRuntime {
     if (input.profile === "deep") {
       for (const id of providers)
         if (id === "exa" || id === "firecrawl")
-          providerOptions[id] = {
-            scopeStrategy: "per-scope",
-            ...this.#options.defaultProviderOptions?.[id],
-            ...providerOptions[id],
-          };
+          providerOptions[id] = { ...effectiveOptions[id] };
     }
     return {
       ...input,
