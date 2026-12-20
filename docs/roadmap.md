@@ -99,9 +99,16 @@
 - **Automated security gates & regression tests (`pnpm security:scan`)**: Added scoped dependency auditing, secret scanning, Oxlint security checks, Dependabot, CodeQL, PR dependency review, and 7 Gateway/MCP Worker security regression tests without claiming an independent third-party audit.
 - **Concurrent load testing (`pnpm test:load`)**: Added a 14-scenario zero-cost synthetic/mock concurrency harness (Core Smoke 1 → Stress 100, failure/timeout/cancellation/budget isolation, Gateway single/multi-principal quota isolation, and MCP Worker Hybrid + OAuth validation) plus a manual `workflow_dispatch` CI workflow. [Quality Docs](quality/overview.md) · [Release report](release-0.5.0.md).
 
+## Phase 5.3 — Completed (`v0.5.3` — Maintainability, Correctness and Reliability)
+
+- Fixed Direct and Gateway profile eligibility so caller Greenhouse boards enable Greenhouse and unconfigured Gateway Greenhouse is skipped in favor of an eligible fixture provider.
+- Memoized Gateway capability discovery for one validation, search, or provider-list operation.
+- Decomposed Agent Runtime planning, Gateway execute handling, MCP Worker OAuth and authentication, web classification, provider adapters, geography, temporal calculation, and CLI routing without new public exports, schema versions, MCP tools, or Gateway endpoints.
+- Raised coverage floors where workspaces reached the long-term targets, ratcheted remaining hotspots, and cleared the previously reported production and development audit findings. [Quality report](quality/v0.5.3-quality-report.md).
+
 ## Later work
 
 - Sharded quota coordinators for high volume, optional database-backed search history, saved profiles, and web search UI.
-- Future complexity reductions for untouched large functions outside `engine.ts`/`processing.ts` (`runtime.ts:validateRequest`, `web-discovery.ts:classifyCandidate`, `geography.ts:reconcileGeoEligibility`).
+- Further complexity reductions in remaining ratcheted hotspots, including `request-validation.ts:validateAgentRequest`, `provider-catalog.ts:buildGatewayProviderCatalog`, and `projection.ts:projectToCompactItem`.
 
 

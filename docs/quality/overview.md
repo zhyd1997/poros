@@ -1,6 +1,6 @@
 # Poros Engineering Quality Overview
 
-Poros `v0.5.0` establishes repeatable, zero-cost engineering quality gates across all 10 Poros production workspaces (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`).
+Poros `v0.5.3` maintains repeatable, zero-cost engineering quality gates across all 10 Poros production workspaces (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`).
 
 All default automated quality checks run completely offline using synthetic fixtures and local Workers — **zero paid upstream API credits** and **zero production credentials** are used.
 
@@ -21,6 +21,7 @@ All default automated quality checks run completely offline using synthetic fixt
 - [Property-Based Testing](property-based-testing.md)
 - [Automated Security Scanning](security-scanning.md)
 - [Concurrent Load Testing](load-testing.md)
+- [v0.5.3 Quality Report](v0.5.3-quality-report.md)
 
 ## Scope Boundaries
 

@@ -2,7 +2,22 @@
 
 Poros records release notes in this file and keeps detailed engineering reports in `docs/release-0.5.0.md` and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.2`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.3`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.3
+
+Maintainability, Correctness and Reliability
+
+- Direct quick profiles now treat caller Greenhouse boards as effective configuration. Gateway quick profiles skip Greenhouse when boards are missing and select an eligible fixture provider instead of failing validation.
+- Gateway capability discovery is memoized for one public validation, search, or provider-list operation. Validation still performs zero paid execute calls.
+- Provider eligibility distinguishes host availability, authorization, credentials, supported operations, and effective configuration while preserving catalog order, fixture isolation, and structured diagnostics.
+- Agent runtime planning is separated from execution. Gateway execute handling, MCP Worker OAuth and authentication, web classification, provider adapters, geography, temporal calculation, CLI routing, Gateway Client request handling, and LLM support helpers were decomposed without new public exports, schema versions, MCP tools, or Gateway endpoints.
+- Confirmed dead internal exports were removed. Remaining unused-export reports are test or script contracts.
+- Compatible parent upgrades and a narrow `effect` override cleared the previously reported production and development audit findings. The security scanner now rejects malformed audit output and classifies the full advisory path set before truncating display paths.
+- Coverage floors were raised where workspaces reached the long-term targets. Newly refactored algorithmic modules are held to 15/15/80/400/4/5 budgets, and remaining hotspots are ratcheted to measured values.
+- Bearer authentication, OAuth, existing refresh tokens, Gateway delegation, MCP clients, execution profiles, and Cloudflare configuration remain compatible. No manual deployment configuration changes are required.
+
+[Quality report](docs/quality/v0.5.3-quality-report.md)
 
 ## 0.5.2
 

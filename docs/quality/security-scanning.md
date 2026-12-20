@@ -30,10 +30,10 @@ pnpm --filter @workspace/gateway test
 pnpm --filter @workspace/mcp-worker test
 ```
 
-## Policy & Current Findings (`v0.5.0`)
+## Policy & Current Findings (`v0.5.3`)
 
 - **Poros production dependencies** (`packages/core`, `providers`, `llm`, `gateway-*`, `agent-runtime`, `apps/cli`, `apps/mcp`, `apps/gateway`, `apps/mcp-worker`): **0 critical, 0 high** vulnerabilities. Any high or critical vulnerability in Poros production dependencies fails CI.
-- **Starter Kit production dependencies (`apps/web`, untouched / out of scope for v0.5.0)**: 3 high advisories reported transparently (`ws` via `@supabase/realtime-js` and `source-map-js` via `next`/`postcss`).
-- **Development dependencies**: 1 critical (`cross-spawn` Windows-only transitive dev tool) and 19 high advisories (`prisma`, `wrangler`, `vitest` transitive dev tooling) are reported with GHSA IDs and upgrade guidance without being hidden.
+- **Production and development audits after compatible upgrades**: `pnpm audit --prod` and the full development audit currently report **0** findings. The scanner still classifies the complete advisory path set before truncating displayed paths, and malformed or failed audit output fails the gate instead of being treated as zero findings.
 - **Secret scan**: 0 findings across tracked and untracked non-ignored files.
-- **Static security scan**: 0 Oxlint security errors and 0 unsafe pattern findings across all 134 production `src/` files.
+- **Static security scan**: 0 Oxlint security errors and 0 unsafe pattern findings across production `src/` files.
+- The development audit can fail the gate when the audit command itself fails. Development findings, when present, are reported without failing the production gate.

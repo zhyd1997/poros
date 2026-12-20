@@ -33,21 +33,27 @@ node scripts/analyze-quality.mjs --json
 
 1. **Runtime circular dependencies > 0** anywhere in Poros production `src/`.
 2. **Oxlint quality/security errors > 0** (`import/no-cycle`, `no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`).
-3. Any refactored core module under `packages/core/src/{engine,scheduler,processing,verification,expansion}/` exceeds:
+3. Any non-declarative algorithmic module that is not listed in [`scripts/quality-ratchets.json`](../../scripts/quality-ratchets.json) exceeds:
    - File length > 400 lines
    - Function length > 80 lines
    - Cyclomatic complexity > 15
    - Cognitive complexity > 15
+   - Nesting depth > 4
+   - Parameter count > 5
+4. Any ratcheted legacy hotspot exceeds its measured `v0.5.3` file length, cyclomatic complexity, cognitive complexity, function length, nesting depth, or parameter count.
 
-## Remaining Known Technical Debt (Outside v0.5.0 Refactoring Scope)
+Repository-wide measurements, including maximum complexity, duplicate blocks, and unused internal exports, remain reported even when a remaining hotspot is ratcheted rather than fully reduced to the strict new-code budget.
 
-The analyzer identifies complexity hotspots in other workspaces that were intentionally not rewritten in `v0.5.0` to keep risk bounded:
+## Remaining Known Technical Debt
+
+The analyzer still reports complexity above the strict new-code budget in ratcheted modules. The current repository maxima are:
 
 | File & Function | Lines | Cyclomatic | Cognitive | Notes |
 |---|---:|---:|---:|---|
-| `packages/agent-runtime/src/runtime.ts` (`validateRequest`, `search`, `listProviders`) | 833 / 461 / 399 | 125 / 81 / 50 | 178 / 120 / 118 | Candidate for future runtime decomposition. |
-| `packages/providers/src/web-discovery.ts` (`classifyCandidate`) | 559 | 118 | 119 | Heuristic classification ruleset; decompose into rule tables in a future pass. |
-| `apps/gateway/src/routes/execute.ts` (handler) | 781 | 75 | 101 | Provider dispatch, quota reservation, and response normalization in one handler. |
-| `packages/core/src/geography.ts` (`reconcileGeoEligibility`) | 267 | 49 | 73 | Geographic alias & exclusion reconciliation; well-tested, untouched in v0.5.0. |
-| `packages/providers/src/headcount-labs.ts` / `jobpostings.ts` / `jobo.ts` (`searchPage`) | 207–222 | 68–70 | 84–105 | Provider payload mappers with many optional field branches. |
-| `apps/mcp-worker/src/oauth.ts` (OAuth route registration) | 260 | 52 | 82 | OAuth consent/token/revocation route wiring; kept intact to avoid auth protocol churn. |
+| `packages/agent-runtime/src/provider-catalog.ts` (`buildGatewayProviderCatalog`) | 154 | 28 | 50 | Gateway catalog construction after runtime planning split. |
+| `packages/agent-runtime/src/search-planning.ts` (`inspectGatewayCapabilities`) | 210 | 35 | 49 | Capability inspection and hosted bound intersection. |
+| `packages/agent-runtime/src/projection.ts` (`projectToCompactItem`) | 99 | 37 | 48 | Compact projection field mapping. |
+| `packages/agent-runtime/src/request-validation.ts` (`validateAgentRequest`) | 309 | 35 | 40 | Validation orchestration; still the largest algorithmic function. |
+| `packages/core/src/keywords.ts` (`mergeSearchableContents`) | 100 | 29 | 40 | Searchable-content merge outside the decomposed geography/temporal modules. |
+
+See [v0.5.3 quality report](v0.5.3-quality-report.md) for before-and-after measurements and follow-up recommendations.

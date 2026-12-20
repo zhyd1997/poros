@@ -11,7 +11,7 @@ Local searches need no database, web server, or LLM key. Cloudflare Workers powe
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.2-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.3-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -392,7 +392,7 @@ The checkout also includes a Next.js web workspace and Prisma/Supabase scaffoldi
 
 ## Roadmap
 
-**Current status (`v0.5.2`)** — OAuth discovery for persistent connections, host-aware authentication metadata and refresh diagnostics. [Release notes](CHANGELOG.md#052) · [Production verification](docs/oauth.md#verify-an-existing-oauth-deployment)
+**Current status (`v0.5.3`)** — Maintainability, correctness, and reliability hardening for provider eligibility, request-scoped Gateway capabilities, and quality gates. [Release notes](CHANGELOG.md#053) · [Quality report](docs/quality/v0.5.3-quality-report.md)
 
 **Completed milestones** (see [`docs/roadmap.md`](docs/roadmap.md)):
 

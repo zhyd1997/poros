@@ -238,7 +238,7 @@ test("MCP text formatters cover compact, full, validation, and provider summarie
   const caps = formatCapabilitiesText(
     {
       schemaVersion: 1,
-      porosVersion: "0.5.2",
+      porosVersion: "0.5.3",
       executionMode: "fixture",
       availableExecutionModes: ["fixture"],
       responseProjections: ["compact", "standard"],
@@ -266,5 +266,5 @@ test("MCP text formatters cover compact, full, validation, and provider summarie
     2000,
     secrets,
   );
-  assert.match(caps, /poros_search|fixture|0.5.2/);
+  assert.match(caps, /poros_search|fixture|0.5.3/);
 });
