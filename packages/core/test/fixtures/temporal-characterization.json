@@ -1,0 +1,1500 @@
+{
+  "referenceMs": 1796904000000,
+  "relative": [
+    {
+      "phrase": "just posted",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "just posted"
+      }
+    },
+    {
+      "phrase": "just posted",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "just posted"
+      }
+    },
+    {
+      "phrase": "just posted",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "just posted"
+      }
+    },
+    {
+      "phrase": "just posted",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "just posted"
+      }
+    },
+    {
+      "phrase": "just posted",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "just posted"
+      }
+    },
+    {
+      "phrase": "刚刚",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "刚刚"
+      }
+    },
+    {
+      "phrase": "刚刚",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "刚刚"
+      }
+    },
+    {
+      "phrase": "刚刚",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "刚刚"
+      }
+    },
+    {
+      "phrase": "刚刚",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "刚刚"
+      }
+    },
+    {
+      "phrase": "刚刚",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T11:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "刚刚"
+      }
+    },
+    {
+      "phrase": "today",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": "2026-12-09T12:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "today"
+      }
+    },
+    {
+      "phrase": "today",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T16:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "today"
+      }
+    },
+    {
+      "phrase": "today",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T04:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "today"
+      }
+    },
+    {
+      "phrase": "today",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T16:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "today"
+      }
+    },
+    {
+      "phrase": "today",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T00:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "today"
+      }
+    },
+    {
+      "phrase": "今天",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": "2026-12-09T12:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "今天"
+      }
+    },
+    {
+      "phrase": "今天",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T16:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "今天"
+      }
+    },
+    {
+      "phrase": "今天",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T04:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "今天"
+      }
+    },
+    {
+      "phrase": "今天",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T16:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "今天"
+      }
+    },
+    {
+      "phrase": "今天",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T00:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "今天"
+      }
+    },
+    {
+      "phrase": "yesterday",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": "2026-12-08T12:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "yesterday"
+      }
+    },
+    {
+      "phrase": "yesterday",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-08T16:00:00.000Z",
+        "latest": "2026-12-09T15:59:59.999Z",
+        "originalText": "yesterday"
+      }
+    },
+    {
+      "phrase": "yesterday",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T04:00:00.000Z",
+        "latest": "2026-12-10T03:59:59.999Z",
+        "originalText": "yesterday"
+      }
+    },
+    {
+      "phrase": "yesterday",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-08T16:00:00.000Z",
+        "latest": "2026-12-09T15:59:59.999Z",
+        "originalText": "yesterday"
+      }
+    },
+    {
+      "phrase": "yesterday",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T00:00:00.000Z",
+        "latest": "2026-12-09T23:59:59.999Z",
+        "originalText": "yesterday"
+      }
+    },
+    {
+      "phrase": "昨天",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": "2026-12-08T12:00:00.000Z",
+        "latest": "2026-12-10T12:00:00.000Z",
+        "originalText": "昨天"
+      }
+    },
+    {
+      "phrase": "昨天",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-08T16:00:00.000Z",
+        "latest": "2026-12-09T15:59:59.999Z",
+        "originalText": "昨天"
+      }
+    },
+    {
+      "phrase": "昨天",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T04:00:00.000Z",
+        "latest": "2026-12-10T03:59:59.999Z",
+        "originalText": "昨天"
+      }
+    },
+    {
+      "phrase": "昨天",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-08T16:00:00.000Z",
+        "latest": "2026-12-09T15:59:59.999Z",
+        "originalText": "昨天"
+      }
+    },
+    {
+      "phrase": "昨天",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T00:00:00.000Z",
+        "latest": "2026-12-09T23:59:59.999Z",
+        "originalText": "昨天"
+      }
+    },
+    {
+      "phrase": "14 hours ago",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T21:00:00.000Z",
+        "latest": "2026-12-09T22:00:00.000Z",
+        "originalText": "14 hours ago"
+      }
+    },
+    {
+      "phrase": "14 hours ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T21:00:00.000Z",
+        "latest": "2026-12-09T22:00:00.000Z",
+        "originalText": "14 hours ago"
+      }
+    },
+    {
+      "phrase": "14 hours ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T21:00:00.000Z",
+        "latest": "2026-12-09T22:00:00.000Z",
+        "originalText": "14 hours ago"
+      }
+    },
+    {
+      "phrase": "14 hours ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T21:00:00.000Z",
+        "latest": "2026-12-09T22:00:00.000Z",
+        "originalText": "14 hours ago"
+      }
+    },
+    {
+      "phrase": "14 hours ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-09T21:00:00.000Z",
+        "latest": "2026-12-09T22:00:00.000Z",
+        "originalText": "14 hours ago"
+      }
+    },
+    {
+      "phrase": "2 days ago",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2 days ago"
+      }
+    },
+    {
+      "phrase": "2 days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2 days ago"
+      }
+    },
+    {
+      "phrase": "2 days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2 days ago"
+      }
+    },
+    {
+      "phrase": "2 days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2 days ago"
+      }
+    },
+    {
+      "phrase": "2 days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2 days ago"
+      }
+    },
+    {
+      "phrase": "2天前",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2天前"
+      }
+    },
+    {
+      "phrase": "2天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2天前"
+      }
+    },
+    {
+      "phrase": "2天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2天前"
+      }
+    },
+    {
+      "phrase": "2天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2天前"
+      }
+    },
+    {
+      "phrase": "2天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "2天前"
+      }
+    },
+    {
+      "phrase": "6小时前",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T05:00:00.000Z",
+        "latest": "2026-12-10T06:00:00.000Z",
+        "originalText": "6小时前"
+      }
+    },
+    {
+      "phrase": "6小时前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T05:00:00.000Z",
+        "latest": "2026-12-10T06:00:00.000Z",
+        "originalText": "6小时前"
+      }
+    },
+    {
+      "phrase": "6小时前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T05:00:00.000Z",
+        "latest": "2026-12-10T06:00:00.000Z",
+        "originalText": "6小时前"
+      }
+    },
+    {
+      "phrase": "6小时前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T05:00:00.000Z",
+        "latest": "2026-12-10T06:00:00.000Z",
+        "originalText": "6小时前"
+      }
+    },
+    {
+      "phrase": "6小时前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T05:00:00.000Z",
+        "latest": "2026-12-10T06:00:00.000Z",
+        "originalText": "6小时前"
+      }
+    },
+    {
+      "phrase": "30+ days ago",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "30+ days ago"
+      }
+    },
+    {
+      "phrase": "30+ days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "30+ days ago"
+      }
+    },
+    {
+      "phrase": "30+ days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "30+ days ago"
+      }
+    },
+    {
+      "phrase": "30+ days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "30+ days ago"
+      }
+    },
+    {
+      "phrase": "30+ days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "30+ days ago"
+      }
+    },
+    {
+      "phrase": "over 2 weeks ago",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-26T12:00:00.000Z",
+        "originalText": "over 2 weeks ago"
+      }
+    },
+    {
+      "phrase": "over 2 weeks ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-26T12:00:00.000Z",
+        "originalText": "over 2 weeks ago"
+      }
+    },
+    {
+      "phrase": "over 2 weeks ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-26T12:00:00.000Z",
+        "originalText": "over 2 weeks ago"
+      }
+    },
+    {
+      "phrase": "over 2 weeks ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-26T12:00:00.000Z",
+        "originalText": "over 2 weeks ago"
+      }
+    },
+    {
+      "phrase": "over 2 weeks ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-11-26T12:00:00.000Z",
+        "originalText": "over 2 weeks ago"
+      }
+    },
+    {
+      "phrase": "超过3天前",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "超过3天前"
+      }
+    },
+    {
+      "phrase": "超过3天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "超过3天前"
+      }
+    },
+    {
+      "phrase": "超过3天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "超过3天前"
+      }
+    },
+    {
+      "phrase": "超过3天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "超过3天前"
+      }
+    },
+    {
+      "phrase": "超过3天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "超过3天前"
+      }
+    },
+    {
+      "phrase": "3+天前",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3+天前"
+      }
+    },
+    {
+      "phrase": "3+天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3+天前"
+      }
+    },
+    {
+      "phrase": "3+天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3+天前"
+      }
+    },
+    {
+      "phrase": "3+天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3+天前"
+      }
+    },
+    {
+      "phrase": "3+天前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3+天前"
+      }
+    },
+    {
+      "phrase": "3天以上",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3天以上"
+      }
+    },
+    {
+      "phrase": "3天以上",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3天以上"
+      }
+    },
+    {
+      "phrase": "3天以上",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3天以上"
+      }
+    },
+    {
+      "phrase": "3天以上",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3天以上"
+      }
+    },
+    {
+      "phrase": "3天以上",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "approximate",
+        "earliest": null,
+        "latest": "2026-12-07T12:00:00.000Z",
+        "originalText": "3天以上"
+      }
+    },
+    {
+      "phrase": "Posted about 2 days ago",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "Posted about 2 days ago"
+      }
+    },
+    {
+      "phrase": "Posted about 2 days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "Posted about 2 days ago"
+      }
+    },
+    {
+      "phrase": "Posted about 2 days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "Posted about 2 days ago"
+      }
+    },
+    {
+      "phrase": "Posted about 2 days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "Posted about 2 days ago"
+      }
+    },
+    {
+      "phrase": "Posted about 2 days ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-07T12:00:00.000Z",
+        "latest": "2026-12-08T12:00:00.000Z",
+        "originalText": "Posted about 2 days ago"
+      }
+    },
+    {
+      "phrase": "发布于 3小时前",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T08:00:00.000Z",
+        "latest": "2026-12-10T09:00:00.000Z",
+        "originalText": "发布于 3小时前"
+      }
+    },
+    {
+      "phrase": "发布于 3小时前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T08:00:00.000Z",
+        "latest": "2026-12-10T09:00:00.000Z",
+        "originalText": "发布于 3小时前"
+      }
+    },
+    {
+      "phrase": "发布于 3小时前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T08:00:00.000Z",
+        "latest": "2026-12-10T09:00:00.000Z",
+        "originalText": "发布于 3小时前"
+      }
+    },
+    {
+      "phrase": "发布于 3小时前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T08:00:00.000Z",
+        "latest": "2026-12-10T09:00:00.000Z",
+        "originalText": "发布于 3小时前"
+      }
+    },
+    {
+      "phrase": "发布于 3小时前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-12-10T08:00:00.000Z",
+        "latest": "2026-12-10T09:00:00.000Z",
+        "originalText": "发布于 3小时前"
+      }
+    },
+    {
+      "phrase": "a week ago",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-11-26T12:00:00.000Z",
+        "latest": "2026-12-03T12:00:00.000Z",
+        "originalText": "a week ago"
+      }
+    },
+    {
+      "phrase": "a week ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-11-26T12:00:00.000Z",
+        "latest": "2026-12-03T12:00:00.000Z",
+        "originalText": "a week ago"
+      }
+    },
+    {
+      "phrase": "a week ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-11-26T12:00:00.000Z",
+        "latest": "2026-12-03T12:00:00.000Z",
+        "originalText": "a week ago"
+      }
+    },
+    {
+      "phrase": "a week ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-11-26T12:00:00.000Z",
+        "latest": "2026-12-03T12:00:00.000Z",
+        "originalText": "a week ago"
+      }
+    },
+    {
+      "phrase": "a week ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-11-26T12:00:00.000Z",
+        "latest": "2026-12-03T12:00:00.000Z",
+        "originalText": "a week ago"
+      }
+    },
+    {
+      "phrase": "1 month ago",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-10-11T12:00:00.000Z",
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "1 month ago"
+      }
+    },
+    {
+      "phrase": "1 month ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-10-11T12:00:00.000Z",
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "1 month ago"
+      }
+    },
+    {
+      "phrase": "1 month ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-10-11T12:00:00.000Z",
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "1 month ago"
+      }
+    },
+    {
+      "phrase": "1 month ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-10-11T12:00:00.000Z",
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "1 month ago"
+      }
+    },
+    {
+      "phrase": "1 month ago",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-10-11T12:00:00.000Z",
+        "latest": "2026-11-10T12:00:00.000Z",
+        "originalText": "1 month ago"
+      }
+    },
+    {
+      "phrase": "2个月前",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-09-11T12:00:00.000Z",
+        "latest": "2026-10-11T12:00:00.000Z",
+        "originalText": "2个月前"
+      }
+    },
+    {
+      "phrase": "2个月前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-09-11T12:00:00.000Z",
+        "latest": "2026-10-11T12:00:00.000Z",
+        "originalText": "2个月前"
+      }
+    },
+    {
+      "phrase": "2个月前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-09-11T12:00:00.000Z",
+        "latest": "2026-10-11T12:00:00.000Z",
+        "originalText": "2个月前"
+      }
+    },
+    {
+      "phrase": "2个月前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-09-11T12:00:00.000Z",
+        "latest": "2026-10-11T12:00:00.000Z",
+        "originalText": "2个月前"
+      }
+    },
+    {
+      "phrase": "2个月前",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "relative",
+        "earliest": "2026-09-11T12:00:00.000Z",
+        "latest": "2026-10-11T12:00:00.000Z",
+        "originalText": "2个月前"
+      }
+    },
+    {
+      "phrase": "unsupported phrase",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null,
+        "originalText": "unsupported phrase"
+      }
+    },
+    {
+      "phrase": "unsupported phrase",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null,
+        "originalText": "unsupported phrase"
+      }
+    },
+    {
+      "phrase": "unsupported phrase",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null,
+        "originalText": "unsupported phrase"
+      }
+    },
+    {
+      "phrase": "unsupported phrase",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null,
+        "originalText": "unsupported phrase"
+      }
+    },
+    {
+      "phrase": "unsupported phrase",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null,
+        "originalText": "unsupported phrase"
+      }
+    },
+    {
+      "phrase": "",
+      "referenceMs": 1796904000000,
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null
+      }
+    },
+    {
+      "phrase": "",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": 480
+      },
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null
+      }
+    },
+    {
+      "phrase": "",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": -240
+      },
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null
+      }
+    },
+    {
+      "phrase": "",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "UTC+8"
+      },
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null
+      }
+    },
+    {
+      "phrase": "",
+      "referenceMs": 1796904000000,
+      "options": {
+        "timeZoneOffset": "Z"
+      },
+      "window": {
+        "precision": "unknown",
+        "earliest": null,
+        "latest": null
+      }
+    }
+  ],
+  "calendar": [
+    {
+      "value": "2024-02-29",
+      "valid": true
+    },
+    {
+      "value": "2026-02-30",
+      "valid": false
+    },
+    {
+      "value": "2026-12-09",
+      "valid": true
+    },
+    {
+      "value": "2026-12-09T12:00:00.000Z",
+      "valid": true
+    }
+  ],
+  "offsets": [
+    {
+      "value": 0,
+      "minutes": 0
+    },
+    {
+      "value": 480,
+      "minutes": 480
+    },
+    {
+      "value": "UTC+8",
+      "minutes": 480
+    },
+    {
+      "value": "GMT-04:00",
+      "minutes": -240
+    },
+    {
+      "value": "nope",
+      "minutes": null
+    },
+    {
+      "value": 900,
+      "minutes": null
+    }
+  ],
+  "windows": {
+    "dateOnly": {
+      "precision": "date-only",
+      "earliest": "2026-12-09T00:00:00Z",
+      "latest": "2026-12-09T23:59:59.999Z",
+      "originalText": "2026-12-09"
+    },
+    "exact": {
+      "precision": "exact",
+      "earliest": "2026-12-09T12:00:00.000Z",
+      "latest": "2026-12-09T12:00:00.000Z"
+    },
+    "invalidDateOnly": null
+  },
+  "resolved": [
+    {
+      "name": "exact",
+      "state": "confirmed",
+      "resolved": {
+        "window": {
+          "precision": "exact",
+          "earliest": "2026-12-09T12:00:00.000Z",
+          "latest": "2026-12-09T12:00:00.000Z"
+        },
+        "state": "confirmed"
+      }
+    },
+    {
+      "name": "date-only",
+      "state": "confirmed",
+      "resolved": {
+        "window": {
+          "precision": "date-only",
+          "earliest": "2026-12-09T00:00:00Z",
+          "latest": "2026-12-09T23:59:59.999Z",
+          "originalText": "2026-12-09"
+        },
+        "state": "confirmed"
+      }
+    },
+    {
+      "name": "relative-evidence",
+      "state": "unknown",
+      "resolved": {
+        "window": {
+          "precision": "relative",
+          "earliest": "2026-12-08T16:00:00.000Z",
+          "latest": "2026-12-09T15:59:59.999Z",
+          "originalText": "昨天"
+        },
+        "state": "inferred"
+      }
+    },
+    {
+      "name": "unknown-published",
+      "state": "unknown",
+      "resolved": {
+        "window": {
+          "precision": "unknown",
+          "earliest": null,
+          "latest": null
+        },
+        "state": "unknown"
+      }
+    }
+  ],
+  "reconciled": {
+    "agree": {
+      "publishedAt": "2026-12-09T12:00:00.000Z",
+      "state": "confirmed",
+      "extraEvidence": []
+    },
+    "conflict": {
+      "publishedAt": null,
+      "state": "conflicting",
+      "extraEvidence": [
+        {
+          "recordIndex": 0,
+          "field": "publishedAt",
+          "excerpt": "2026-12-08T12:00:00.000Z",
+          "status": "conflicting"
+        },
+        {
+          "recordIndex": 1,
+          "field": "publishedAt",
+          "excerpt": "2026-12-09T12:00:00.000Z",
+          "status": "conflicting"
+        }
+      ]
+    }
+  },
+  "evaluation": ["confirmed-match", "verified-in-window"]
+}

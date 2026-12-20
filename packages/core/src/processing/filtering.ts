@@ -3,6 +3,7 @@ import type { SearchRequest, UnknownPolicy } from "../request.js";
 import {
   effectiveGeoFieldState,
   evaluateGeoEligibilityField,
+  remoteEligibilityMatches,
 } from "../geography.js";
 import { buildJobSearchableText, matchesKeyword } from "../keywords.js";
 import {
@@ -106,10 +107,8 @@ function checkEligibilityFields(
       filters.remote !== undefined,
       "remote",
       () =>
-        evaluateField(
-          job,
-          "remoteEligible",
-          () => filters.remote === job.remoteEligible,
+        evaluateField(job, "remoteEligible", () =>
+          remoteEligibilityMatches(job, filters.remote!),
         ),
     ],
     [
