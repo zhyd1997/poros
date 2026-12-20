@@ -46,6 +46,11 @@ import {
 import { AgentRuntimeError, type ResolvedExecutionConfig } from "./config.js";
 import { collectRuntimeSecrets, executeAssembledSearch } from "./execution.js";
 import {
+  mergeProviderOptions,
+  resolveProviderEligibility,
+  selectAutomaticProviders,
+} from "./provider-eligibility.js";
+import {
   createRequestLifecycle,
   isAbortError,
   isTimeoutError,
@@ -506,19 +511,10 @@ export class AgentRuntime {
   #mergeProviderOptions(
     inputOptions: Readonly<Record<string, Record<string, unknown>>> | undefined,
   ): Record<string, ProviderConfigEntry> {
-    const merged: Record<string, ProviderConfigEntry> = {};
-    for (const [id, opts] of Object.entries(
-      this.#options.defaultProviderOptions ?? {},
-    )) {
-      merged[id] = { enabled: true, options: { ...opts } };
-    }
-    for (const [id, opts] of Object.entries(inputOptions ?? {})) {
-      merged[id] = {
-        enabled: true,
-        options: { ...merged[id]?.options, ...opts },
-      };
-    }
-    return merged;
+    return mergeProviderOptions(
+      this.#options.defaultProviderOptions,
+      inputOptions,
+    );
   }
 
   #profiles(names: readonly ExecutionProfile[]) {
@@ -574,16 +570,20 @@ export class AgentRuntime {
         code: "AUTHORIZATION_FAILED",
         message: "Execution profile is unavailable for this principal.",
       });
-    const available = catalog.providers
-      .filter(
-        (p) => p.available && p.authorized && p.operations.includes("search"),
-      )
-      .map((p) => p.id);
-    const providers = input.providers ?? available.slice(0, preset.providers);
+    const eligibility = resolveProviderEligibility({
+      mode: this.executionMode,
+      catalog: catalog.providers,
+      mergedOptions: this.#mergeProviderOptions(input.providerOptions),
+      directEnv: this.#options.directEnv,
+      maxPageSize: this.hostBounds.maxProviderPageSize,
+    });
+    const automatic = selectAutomaticProviders(eligibility, preset.providers);
+    const providers = input.providers ?? automatic;
+    const knownIds = new Set(eligibility.map((entry) => entry.id));
     if (
       !providers.length ||
       providers.length > preset.providers ||
-      providers.some((id) => !available.includes(id))
+      providers.some((id) => !knownIds.has(id))
     )
       throw new AgentRuntimeError({
         code: "INVALID_INPUT",

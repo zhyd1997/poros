@@ -366,8 +366,7 @@ test("gateway operations memoize capability discovery across success, rejection,
 
 test("capability discovery isolates principals and retries after a failed lookup", async () => {
   const seen = [];
-  const fetchImpl = async (url, init) => {
-    const parsed = new URL(String(url));
+  const fetchImpl = async (_url, init) => {
     const auth = new Headers(init?.headers).get("authorization");
     seen.push(auth);
     if (
