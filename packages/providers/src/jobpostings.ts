@@ -1,25 +1,40 @@
-import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
+import type {
+  JobOpportunity,
+  ProviderCapabilities,
+  ProviderContext,
+  ProviderSearchResult,
+  SearchProvider,
+  SearchQuery,
+} from "@workspace/core";
 import { z } from "zod";
 import { enrichOpportunityFromText } from "./extract.js";
 import {
   applyDescriptionContent,
   applyNormalizedPublishedAt,
   cleanText,
-  containsSecret,
   fail,
   newPage,
   normalizeEmploymentType,
-  normalizeIsoTimestamp,
-  normalizeSalaryPeriod,
   opportunity,
   plainText,
   publicUrl,
   requestJson,
-  resolveApiKey,
   setFieldState,
   type PorosEmploymentType,
   type ProviderRuntimeDependencies,
 } from "./http.js";
+import {
+  applyEmploymentType,
+  applyRemoteArrangement,
+  applySalaryRange,
+  applyUpdatedTimestamp,
+  collectMappedOpportunities,
+  prepareKeyedSearch,
+  pushCleanEvidence,
+  setCleanTextField,
+  setUniqueCleanList,
+  type EvidenceItem,
+} from "./http/mapping.js";
 
 const configSchema = z.strictObject({
   includeDescription: z.boolean().default(false),
@@ -41,11 +56,7 @@ const envelopeSchema = z.object({
 const rowSchema = z.object({
   id: z.string().min(1),
   title: z.string(),
-  company: z
-    .object({
-      name: z.string().nullish(),
-    })
-    .nullish(),
+  company: z.object({ name: z.string().nullish() }).nullish(),
   location: z
     .object({
       raw: z.string().nullish(),
@@ -101,224 +112,167 @@ export const jobpostingsCapabilities: ProviderCapabilities = {
   filters: ["remote", "employmentTypes", "publishedFrom"],
 };
 
+type JobPostingsConfig = z.infer<typeof configSchema>;
+type JobPostingsRow = z.infer<typeof rowSchema>;
+
+function buildJobPostingsUrl(
+  cfg: JobPostingsConfig,
+  query: SearchQuery,
+  ctx: ProviderContext,
+): string {
+  const params = new URLSearchParams();
+  params.set("q", query.text);
+  params.set("limit", String(Math.min(ctx.limit, 100)));
+  params.set("include_description", String(cfg.includeDescription));
+  params.set("include_attributed", String(cfg.includeAttributed));
+  if (cfg.source) params.set("source", cfg.source);
+  if (query.filters.remote !== undefined) {
+    params.set("remote", String(query.filters.remote));
+  }
+  if (query.filters.employmentTypes?.length === 1) {
+    const mapped = UPSTREAM_EMPLOYMENT[query.filters.employmentTypes[0]!];
+    if (mapped) params.set("employment_type", mapped);
+  }
+  if (query.filters.publishedFrom) {
+    params.set("posted_after", query.filters.publishedFrom);
+  }
+  if (ctx.cursor !== null) params.set("cursor", ctx.cursor);
+  return "https://api.jobpostingsapi.com/v1/jobs/search?" + params.toString();
+}
+
+function applyJobPostingsLocation(
+  job: JobOpportunity,
+  loc: JobPostingsRow["location"],
+): void {
+  const structured = [loc?.city, loc?.region, loc?.country]
+    .filter(Boolean)
+    .join(", ");
+  setUniqueCleanList(job, "locations", [loc?.raw, structured]);
+  if (loc?.remote_scope && cleanText(loc.remote_scope)) {
+    const scope = cleanText(loc.remote_scope);
+    job.geoRestrictions = [scope];
+    setFieldState(job, "geoRestrictions", "confirmed");
+    job.sources[0]!.evidence.push({
+      field: "geoRestrictions",
+      excerpt: scope,
+      status: "confirmed",
+    });
+  }
+}
+
+function mapJobPostingsRow(
+  raw: unknown,
+  retrievedAt: string,
+): JobOpportunity | null {
+  const item = rowSchema.safeParse(raw);
+  if (!item.success) return null;
+  const data = item.data;
+  const rawPostingUrl = data.url ?? data.apply_url;
+  const url = rawPostingUrl ? publicUrl(rawPostingUrl) : null;
+  const title = cleanText(data.title);
+  if (!url || !title) return null;
+
+  const evidence: EvidenceItem[] = [];
+  pushCleanEvidence(evidence, "first_seen_at", data.first_seen_at);
+  pushCleanEvidence(evidence, "attribution", data.attribution);
+  pushCleanEvidence(evidence, "license", data.license);
+  const job = opportunity(title, {
+    provider: "jobpostings",
+    postingId: data.id,
+    url: url.href,
+    retrievedAt,
+    evidence,
+  });
+  const applyUrl = data.apply_url ? publicUrl(data.apply_url) : null;
+  if (applyUrl) job.applicationUrl = applyUrl.href;
+  setCleanTextField(job, "company", data.company?.name);
+  applyJobPostingsLocation(job, data.location);
+  applyRemoteArrangement(job, data.work_arrangement);
+  applyEmploymentType(job, data.employment_type, normalizeEmploymentType);
+  setCleanTextField(job, "seniority", data.seniority);
+  if (typeof data.visa_sponsorship === "boolean") {
+    job.visaSponsorship = data.visa_sponsorship;
+    setFieldState(job, "visaSponsorship", "confirmed");
+  }
+  setUniqueCleanList(job, "requiredSkills", data.skills ?? []);
+  if (data.salary) {
+    applySalaryRange(job, {
+      min: data.salary.min ?? null,
+      max: data.salary.max ?? null,
+      currency: data.salary.currency ?? null,
+      periodRaw: data.salary.period,
+    });
+  }
+  setCleanTextField(job, "language", data.language);
+  applyNormalizedPublishedAt(job, data.posted_at, "confirmed");
+  applyUpdatedTimestamp(job, data.updated_at);
+  const desc = plainText(data.description ?? data.description_snippet ?? "");
+  applyDescriptionContent(job, desc);
+  enrichOpportunityFromText(job, {
+    title,
+    text: desc,
+    locationText: data.location?.raw,
+  });
+  return job;
+}
+
+async function runJobPostingsSearch(
+  cfg: JobPostingsConfig,
+  query: SearchQuery,
+  ctx: ProviderContext,
+  deps: ProviderRuntimeDependencies,
+): Promise<ProviderSearchResult> {
+  const page = newPage();
+  const key = await prepareKeyedSearch(
+    "jobpostings",
+    ["JOBPOSTINGS_API_KEY"],
+    ctx,
+    deps,
+    page,
+  );
+  if (!key) return page;
+  const payload = await requestJson({
+    provider: "jobpostings",
+    url: buildJobPostingsUrl(cfg, query, ctx),
+    init: { method: "GET", headers: { "x-api-key": key } },
+    ctx,
+    deps,
+    page,
+  });
+  if (page.errors.length) return page;
+  const parsed = envelopeSchema.safeParse(payload);
+  if (!parsed.success) return fail(page, "jobpostings", "invalid-response");
+
+  const hasMore = parsed.data.meta.has_more ?? false;
+  const nextCursor = parsed.data.meta.next_cursor ?? null;
+  if (hasMore && !nextCursor?.trim()) {
+    fail(page, "jobpostings", "invalid-response");
+  }
+  const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
+  collectMappedOpportunities({
+    rows: parsed.data.data,
+    mapRow: (raw) => mapJobPostingsRow(raw, retrievedAt),
+    provider: "jobpostings",
+    secret: key,
+    limit: ctx.limit,
+    page,
+  });
+  page.nextCursor = hasMore && nextCursor?.trim() ? nextCursor : null;
+  return page;
+}
+
 export function createJobPostingsProvider(
   config: unknown = {},
   deps: ProviderRuntimeDependencies = {},
 ): SearchProvider {
   const parsedConfig = configSchema.safeParse(config);
-  if (!parsedConfig.success)
+  if (!parsedConfig.success) {
     throw new TypeError("Invalid JobPostings configuration");
-  const { includeDescription, includeAttributed, source } = parsedConfig.data;
-
+  }
   return {
     id: "jobpostings",
     capabilities: structuredClone(jobpostingsCapabilities),
-    async searchPage(query, ctx) {
-      const page = newPage();
-      if (
-        !Number.isSafeInteger(ctx.limit) ||
-        ctx.limit < 1 ||
-        (ctx.cursor !== null && !ctx.cursor.trim())
-      )
-        return fail(page, "jobpostings", "invalid-request");
-      if (ctx.signal.aborted) return fail(page, "jobpostings", "cancelled");
-
-      const key = await resolveApiKey(deps, ["JOBPOSTINGS_API_KEY"]);
-      if (!key) return fail(page, "jobpostings", "unauthorized");
-
-      const params = new URLSearchParams();
-      params.set("q", query.text);
-      params.set("limit", String(Math.min(ctx.limit, 100)));
-      params.set("include_description", String(includeDescription));
-      params.set("include_attributed", String(includeAttributed));
-      if (source) params.set("source", source);
-      if (query.filters.remote !== undefined)
-        params.set("remote", String(query.filters.remote));
-      if (query.filters.employmentTypes?.length === 1) {
-        const mapped = UPSTREAM_EMPLOYMENT[query.filters.employmentTypes[0]!];
-        if (mapped) params.set("employment_type", mapped);
-      }
-      if (query.filters.publishedFrom)
-        params.set("posted_after", query.filters.publishedFrom);
-      if (ctx.cursor !== null) params.set("cursor", ctx.cursor);
-
-      const payload = await requestJson(
-        "jobpostings",
-        "https://api.jobpostingsapi.com/v1/jobs/search?" + params.toString(),
-        {
-          method: "GET",
-          headers: { "x-api-key": key },
-        },
-        ctx,
-        deps,
-        page,
-      );
-      if (page.errors.length) return page;
-      const parsed = envelopeSchema.safeParse(payload);
-      if (!parsed.success) return fail(page, "jobpostings", "invalid-response");
-
-      const hasMore = parsed.data.meta.has_more ?? false;
-      const nextCursor = parsed.data.meta.next_cursor ?? null;
-      if (hasMore && (!nextCursor || !nextCursor.trim())) {
-        fail(page, "jobpostings", "invalid-response");
-      }
-
-      const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
-      for (const raw of parsed.data.data) {
-        const item = rowSchema.safeParse(raw);
-        if (!item.success) {
-          fail(page, "jobpostings", "invalid-response");
-          continue;
-        }
-        const data = item.data;
-        const rawPostingUrl = data.url ?? data.apply_url;
-        const url = rawPostingUrl ? publicUrl(rawPostingUrl) : null;
-        const title = cleanText(data.title);
-        if (!url || !title) {
-          fail(page, "jobpostings", "invalid-response");
-          continue;
-        }
-        const evidence: {
-          field: string;
-          excerpt: string;
-          status?: "confirmed" | "inferred" | "unknown" | "conflicting";
-        }[] = [];
-        if (data.first_seen_at && cleanText(data.first_seen_at)) {
-          evidence.push({
-            field: "first_seen_at",
-            excerpt: cleanText(data.first_seen_at),
-            status: "confirmed",
-          });
-        }
-        if (data.attribution && cleanText(data.attribution)) {
-          evidence.push({
-            field: "attribution",
-            excerpt: cleanText(data.attribution),
-            status: "confirmed",
-          });
-        }
-        if (data.license && cleanText(data.license)) {
-          evidence.push({
-            field: "license",
-            excerpt: cleanText(data.license),
-            status: "confirmed",
-          });
-        }
-        const job = opportunity(title, {
-          provider: "jobpostings",
-          postingId: data.id,
-          url: url.href,
-          retrievedAt,
-          evidence,
-        });
-        if (data.apply_url) {
-          const apply = publicUrl(data.apply_url);
-          if (apply) job.applicationUrl = apply.href;
-        }
-        if (data.company?.name && cleanText(data.company.name)) {
-          job.company = cleanText(data.company.name);
-          setFieldState(job, "company", "confirmed");
-        }
-        const locParts = [
-          data.location?.raw,
-          [data.location?.city, data.location?.region, data.location?.country]
-            .filter(Boolean)
-            .join(", "),
-        ]
-          .map((v) => (v ? cleanText(v) : ""))
-          .filter(Boolean);
-        if (locParts.length) {
-          job.locations = [...new Set(locParts)];
-          setFieldState(job, "locations", "confirmed");
-        }
-        if (
-          data.location?.remote_scope &&
-          cleanText(data.location.remote_scope)
-        ) {
-          const scope = cleanText(data.location.remote_scope);
-          job.geoRestrictions = [scope];
-          setFieldState(job, "geoRestrictions", "confirmed");
-          job.sources[0]!.evidence.push({
-            field: "geoRestrictions",
-            excerpt: scope,
-            status: "confirmed",
-          });
-        }
-        if (data.work_arrangement === "remote") {
-          job.remoteEligible = true;
-          setFieldState(job, "remoteEligible", "confirmed");
-        } else if (
-          data.work_arrangement === "onsite" ||
-          data.work_arrangement === "hybrid"
-        ) {
-          job.remoteEligible = false;
-          setFieldState(job, "remoteEligible", "confirmed");
-        }
-        const emp = normalizeEmploymentType(data.employment_type);
-        if (emp) {
-          job.employmentTypes = [emp];
-          setFieldState(job, "employmentTypes", "confirmed");
-        }
-        if (data.seniority && cleanText(data.seniority)) {
-          job.seniority = cleanText(data.seniority);
-          setFieldState(job, "seniority", "confirmed");
-        }
-        if (typeof data.visa_sponsorship === "boolean") {
-          job.visaSponsorship = data.visa_sponsorship;
-          setFieldState(job, "visaSponsorship", "confirmed");
-        }
-        const skills = (data.skills ?? []).map(cleanText).filter(Boolean);
-        if (skills.length) {
-          job.requiredSkills = [...new Set(skills)];
-          setFieldState(job, "requiredSkills", "confirmed");
-        }
-        if (data.salary) {
-          const min = data.salary.min ?? null;
-          const max = data.salary.max ?? null;
-          const period = normalizeSalaryPeriod(data.salary.period);
-          if (
-            (min !== null || max !== null) &&
-            (min === null || max === null || min <= max)
-          ) {
-            job.salary = {
-              min,
-              max,
-              currency: data.salary.currency ?? null,
-              period,
-            };
-            setFieldState(job, "salary", "confirmed");
-          }
-        }
-        if (data.language && cleanText(data.language)) {
-          job.language = cleanText(data.language);
-          setFieldState(job, "language", "confirmed");
-        }
-        applyNormalizedPublishedAt(job, data.posted_at, "confirmed");
-        const updated = normalizeIsoTimestamp(data.updated_at);
-        if (updated) {
-          job.updatedAt = updated.timestamp;
-          setFieldState(job, "updatedAt", "confirmed");
-        }
-        const desc = plainText(
-          data.description ?? data.description_snippet ?? "",
-        );
-        applyDescriptionContent(job, desc);
-        enrichOpportunityFromText(job, {
-          title,
-          text: desc,
-          locationText: data.location?.raw,
-        });
-        if (containsSecret(job, key)) {
-          fail(page, "jobpostings", "invalid-response");
-          continue;
-        }
-        page.opportunities.push(job);
-        if (page.opportunities.length >= ctx.limit) break;
-      }
-
-      page.nextCursor =
-        hasMore && nextCursor && nextCursor.trim() ? nextCursor : null;
-      return page;
-    },
+    searchPage: (query, ctx) =>
+      runJobPostingsSearch(parsedConfig.data, query, ctx, deps),
   };
 }

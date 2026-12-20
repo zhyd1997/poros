@@ -57,88 +57,100 @@ const GEO_REGION_SCOPES: readonly [RegExp, string][] = [
   ],
 ];
 
+function collectMatchedScopes(
+  sanitized: string,
+  rules: readonly [RegExp, string][],
+  out: string[],
+  legacyLabels: string[],
+  snippets: string[],
+): void {
+  for (const [pattern, code] of rules) {
+    const match = pattern.exec(sanitized);
+    if (match && !out.includes(code)) {
+      out.push(code);
+      legacyLabels.push(code);
+      snippets.push(match[0]);
+    }
+  }
+}
+
+function collectExcludedCountries(sanitized: string, snippets: string[]) {
+  const excluded: string[] = [];
+  const exclusion = EXCLUSION_CLAUSE.exec(sanitized);
+  if (!exclusion) return excluded;
+  const tokens = exclusion[1]!.split(/[,/&、]|(?:\band\b|\bor\b|以及|和)/i);
+  for (const token of tokens) {
+    const code = normalizeCountryCode(token);
+    if (code && !excluded.includes(code)) excluded.push(code);
+  }
+  if (excluded.length > 0) snippets.push(exclusion[0]);
+  return excluded;
+}
+
+function formatLegacyGeoLabels(
+  legacyLabels: string[],
+  excludedCountries: string[],
+): string[] {
+  if (excludedCountries.length === 0) return legacyLabels;
+  const suffix = excludedCountries.join(", ");
+  if (legacyLabels.length === 0) return [`Except ${suffix}`];
+  if (legacyLabels.length === 1) {
+    return [`${legacyLabels[0]} (except ${suffix})`];
+  }
+  return [...legacyLabels, `Except ${suffix}`];
+}
+
 /**
  * Conservatively extract geographic hiring eligibility with explicit inclusion
- * and exclusion semantics. Never equates remote alone with worldwide, never
- * treats employer headquarters as applicant eligibility, and keeps distinct
- * territories separate.
+ * and exclusion semantics.
  */
 export function extractGeography(
   job: JobOpportunity,
   ctx: ExtractionContext,
 ): void {
   if (job.geoRestrictions !== null || job.geoEligibility !== undefined) return;
-
   const sanitized = ctx.combined.replace(EMPLOYER_LOCATION_MENTION, " ");
   const legacyLabels: string[] = [];
   const allowedCountries: string[] = [];
   const allowedRegions: string[] = [];
-  const excludedCountries: string[] = [];
   const snippets: string[] = [];
-  let worldwide = false;
 
   const wwMatch = WORLDWIDE_PATTERN.exec(sanitized);
+  const worldwide = Boolean(wwMatch);
   if (wwMatch) {
-    worldwide = true;
     legacyLabels.push("Worldwide");
     snippets.push(wwMatch[0]);
   }
+  collectMatchedScopes(
+    sanitized,
+    GEO_COUNTRY_SCOPES,
+    allowedCountries,
+    legacyLabels,
+    snippets,
+  );
+  collectMatchedScopes(
+    sanitized,
+    GEO_REGION_SCOPES,
+    allowedRegions,
+    legacyLabels,
+    snippets,
+  );
+  const hasScope =
+    worldwide || allowedCountries.length > 0 || allowedRegions.length > 0;
+  const excludedCountries = hasScope
+    ? collectExcludedCountries(sanitized, snippets)
+    : [];
+  if (legacyLabels.length === 0 && excludedCountries.length === 0) return;
 
-  for (const [pattern, code] of GEO_COUNTRY_SCOPES) {
-    const match = pattern.exec(sanitized);
-    if (match && !allowedCountries.includes(code)) {
-      allowedCountries.push(code);
-      legacyLabels.push(code);
-      snippets.push(match[0]);
-    }
-  }
-
-  for (const [pattern, code] of GEO_REGION_SCOPES) {
-    const match = pattern.exec(sanitized);
-    if (match && !allowedRegions.includes(code)) {
-      allowedRegions.push(code);
-      legacyLabels.push(code);
-      snippets.push(match[0]);
-    }
-  }
-
-  if (worldwide || allowedCountries.length > 0 || allowedRegions.length > 0) {
-    const exclusion = EXCLUSION_CLAUSE.exec(sanitized);
-    if (exclusion) {
-      const rawList = exclusion[1]!;
-      for (const token of rawList.split(
-        /[,/&、]|(?:\band\b|\bor\b|以及|和)/i,
-      )) {
-        const code = normalizeCountryCode(token);
-        if (code && !excludedCountries.includes(code)) {
-          excludedCountries.push(code);
-        }
-      }
-      if (excludedCountries.length > 0) {
-        snippets.push(exclusion[0]);
-      }
-    }
-  }
-
-  if (legacyLabels.length > 0 || excludedCountries.length > 0) {
-    const formattedLegacy =
-      excludedCountries.length > 0
-        ? legacyLabels.length === 0
-          ? [`Except ${excludedCountries.join(", ")}`]
-          : legacyLabels.length === 1
-            ? [`${legacyLabels[0]} (except ${excludedCountries.join(", ")})`]
-            : [...legacyLabels, `Except ${excludedCountries.join(", ")}`]
-        : legacyLabels;
-    job.geoRestrictions = formattedLegacy;
-    const structured: GeoEligibility = {
-      worldwide,
-      allowedCountries,
-      allowedRegions,
-      excludedCountries,
-      originalWording: snippets.map((s) => s.slice(0, 200)),
-    };
-    job.geoEligibility = structured;
-    setFieldState(job, "geoRestrictions", "inferred");
-    addInferredEvidence(job, "geoRestrictions", snippets.join("; "));
-  }
+  job.geoRestrictions = formatLegacyGeoLabels(legacyLabels, excludedCountries);
+  const structured: GeoEligibility = {
+    worldwide,
+    allowedCountries,
+    allowedRegions,
+    excludedCountries,
+    originalWording: snippets.map((s) => s.slice(0, 200)),
+  };
+  job.geoEligibility = structured;
+  setFieldState(job, "geoRestrictions", "inferred");
+  addInferredEvidence(job, "geoRestrictions", snippets.join("; "));
 }

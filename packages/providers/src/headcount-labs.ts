@@ -1,7 +1,11 @@
 import type {
   FieldState,
+  JobOpportunity,
   ProviderCapabilities,
+  ProviderContext,
+  ProviderSearchResult,
   SearchProvider,
+  SearchQuery,
 } from "@workspace/core";
 import { z } from "zod";
 import { enrichOpportunityFromText } from "./extract.js";
@@ -9,20 +13,26 @@ import {
   applyDescriptionContent,
   applyNormalizedPublishedAt,
   cleanText,
-  containsSecret,
   fail,
   newPage,
   normalizeEmploymentType,
-  normalizeIsoTimestamp,
-  normalizeSalaryPeriod,
   opportunity,
   plainText,
   publicUrl,
   requestJson,
-  resolveApiKey,
   setFieldState,
   type ProviderRuntimeDependencies,
 } from "./http.js";
+import {
+  appendSafeOpportunity,
+  applyRemoteArrangement,
+  applySalaryRange,
+  applyUpdatedTimestamp,
+  prepareKeyedSearch,
+  pushCleanEvidence,
+  setCleanTextField,
+  type EvidenceItem,
+} from "./http/mapping.js";
 
 const configSchema = z.strictObject({
   country: z
@@ -37,10 +47,7 @@ const configSchema = z.strictObject({
 
 function stateValue<T extends z.ZodTypeAny>(inner: T) {
   return z.union([
-    z.object({
-      state: z.string(),
-      value: inner.nullish(),
-    }),
+    z.object({ state: z.string(), value: inner.nullish() }),
     inner,
     z.null(),
   ]);
@@ -49,12 +56,14 @@ function stateValue<T extends z.ZodTypeAny>(inner: T) {
 function unwrap<T>(
   raw: { state: string; value?: T | null } | T | null | undefined,
 ): { value: T | null; fieldState: FieldState } {
-  if (raw === null || raw === undefined)
+  if (raw === null || raw === undefined) {
     return { value: null, fieldState: "unknown" };
+  }
   if (typeof raw === "object" && "state" in (raw as Record<string, unknown>)) {
     const obj = raw as { state: string; value?: T | null };
-    if (obj.value === null || obj.value === undefined)
+    if (obj.value === null || obj.value === undefined) {
       return { value: null, fieldState: "unknown" };
+    }
     return {
       value: obj.value,
       fieldState: obj.state === "known" ? "confirmed" : "inferred",
@@ -111,239 +120,215 @@ export const headcountLabsCapabilities: ProviderCapabilities = {
   filters: ["remote", "publishedFrom", "publishedUntil"],
 };
 
+type HeadcountConfig = z.infer<typeof configSchema>;
+type HeadcountRow = z.infer<typeof rowSchema>;
+type HeadcountPosting = z.infer<typeof postingSchema>;
+
+function buildHeadcountUrl(
+  cfg: HeadcountConfig,
+  query: SearchQuery,
+  ctx: ProviderContext,
+): string {
+  const params = new URLSearchParams();
+  params.set("currentness", "current");
+  params.set("q", query.text);
+  params.set("limit", String(Math.min(ctx.limit, 250)));
+  if (cfg.country) params.set("country", cfg.country);
+  if (cfg.source) params.set("source", cfg.source);
+  if (query.filters.remote === true) params.set("work_arrangement", "remote");
+  if (query.filters.publishedFrom) {
+    params.set("posted_since", query.filters.publishedFrom);
+  }
+  if (query.filters.publishedUntil) {
+    params.set("posted_until", query.filters.publishedUntil);
+  }
+  if (ctx.cursor !== null) params.set("cursor", ctx.cursor);
+  return "https://api.headcountlabs.com/v1/jobs?" + params.toString();
+}
+
+function resolvePrimaryField(
+  top: { value: string | null; fieldState: FieldState },
+  postingField: { value: string | null; fieldState: FieldState } | undefined,
+): { value: string | null; fieldState: FieldState } {
+  return top.value
+    ? top
+    : (postingField ?? { value: null, fieldState: "confirmed" });
+}
+
+function applyHeadcountLocations(
+  job: JobOpportunity,
+  rawLocations: HeadcountRow["locations"],
+): string | undefined {
+  const locs: string[] = [];
+  let locState: FieldState = "confirmed";
+  for (const locEntry of rawLocations ?? []) {
+    const loc = unwrap(locEntry);
+    if (!loc.value) continue;
+    const formatted = [loc.value.city, loc.value.region, loc.value.country]
+      .filter(Boolean)
+      .map((part) => cleanText(part!))
+      .join(", ");
+    if (!formatted) continue;
+    locs.push(formatted);
+    if (loc.fieldState === "inferred") locState = "inferred";
+  }
+  if (locs.length) {
+    job.locations = [...new Set(locs)];
+    setFieldState(job, "locations", locState);
+  }
+  return locs[0];
+}
+
+function applyPrimaryPostingFields(
+  job: JobOpportunity,
+  data: HeadcountRow,
+  primaryPosting: HeadcountPosting | undefined,
+): void {
+  const applyRaw = primaryPosting
+    ? unwrap(primaryPosting.application_url).value
+    : null;
+  const applyUrl = applyRaw ? publicUrl(applyRaw) : null;
+  if (applyUrl) job.applicationUrl = applyUrl.href;
+
+  const empField = resolvePrimaryField(
+    unwrap(data.employment_type),
+    primaryPosting ? unwrap(primaryPosting.employment_type) : undefined,
+  );
+  const emp = normalizeEmploymentType(empField.value);
+  if (emp) {
+    job.employmentTypes = [emp];
+    setFieldState(job, "employmentTypes", empField.fieldState);
+  }
+
+  const postedField = resolvePrimaryField(
+    unwrap(data.posted_at),
+    primaryPosting ? unwrap(primaryPosting.posted_at) : undefined,
+  );
+  applyNormalizedPublishedAt(job, postedField.value, postedField.fieldState);
+
+  if (primaryPosting) {
+    applySalaryRange(job, {
+      min: primaryPosting.pay_min ?? null,
+      max: primaryPosting.pay_max ?? null,
+      currency: primaryPosting.pay_currency ?? null,
+      periodRaw: primaryPosting.pay_interval,
+    });
+  }
+}
+
+function mapHeadcountRow(
+  raw: unknown,
+  retrievedAt: string,
+): JobOpportunity | null {
+  const item = rowSchema.safeParse(raw);
+  if (!item.success) return null;
+  const data = item.data;
+  const titleField = unwrap(data.title);
+  const title = titleField.value ? cleanText(titleField.value) : "";
+  const primaryPosting = data.postings?.find((p) => {
+    const u = unwrap(p.posting_url).value;
+    return u ? publicUrl(u) !== null : false;
+  });
+  const urlStr = primaryPosting
+    ? unwrap(primaryPosting.posting_url).value
+    : null;
+  const url = urlStr ? publicUrl(urlStr) : null;
+  if (!title || !url) return null;
+
+  const upstreamSource =
+    primaryPosting?.source ?? primaryPosting?.source_type ?? null;
+  const postingId =
+    upstreamSource && primaryPosting?.source_posting_id
+      ? `${upstreamSource}:${primaryPosting.source_posting_id}`
+      : data.job_id;
+  const evidence: EvidenceItem[] = [
+    {
+      field: "attribution",
+      excerpt: "Headcount Labs (https://headcountlabs.com) · ODbL 1.0",
+      status: "confirmed",
+    },
+  ];
+  pushCleanEvidence(evidence, "first_seen_at", data.job_first_seen_at);
+  const job = opportunity(title, {
+    provider: "headcount-labs",
+    postingId,
+    url: url.href,
+    retrievedAt,
+    evidence,
+  });
+  const employer = unwrap(data.employer_name);
+  setCleanTextField(job, "company", employer.value, employer.fieldState);
+  const arrangement = unwrap(data.work_arrangement);
+  applyRemoteArrangement(job, arrangement.value, arrangement.fieldState);
+  applyPrimaryPostingFields(job, data, primaryPosting);
+  const firstLocation = applyHeadcountLocations(job, data.locations);
+  applyUpdatedTimestamp(job, data.job_updated_at);
+  const descField = unwrap(data.description);
+  const desc = descField.value ? plainText(descField.value) : "";
+  applyDescriptionContent(job, desc);
+  enrichOpportunityFromText(job, {
+    title,
+    text: desc,
+    locationText: firstLocation,
+  });
+  return job;
+}
+
+async function runHeadcountSearch(
+  cfg: HeadcountConfig,
+  query: SearchQuery,
+  ctx: ProviderContext,
+  deps: ProviderRuntimeDependencies,
+): Promise<ProviderSearchResult> {
+  const page = newPage();
+  const key = await prepareKeyedSearch(
+    "headcount-labs",
+    ["HEADCOUNTLABS_API_KEY"],
+    ctx,
+    deps,
+    page,
+  );
+  if (!key) return page;
+  const payload = await requestJson({
+    provider: "headcount-labs",
+    url: buildHeadcountUrl(cfg, query, ctx),
+    init: { method: "GET", headers: { Authorization: "Bearer " + key } },
+    ctx,
+    deps,
+    page,
+  });
+  if (page.errors.length) return page;
+  const parsed = envelopeSchema.safeParse(payload);
+  if (!parsed.success) return fail(page, "headcount-labs", "invalid-response");
+
+  const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
+  for (const raw of parsed.data.data) {
+    const job = mapHeadcountRow(raw, retrievedAt);
+    if (!job) {
+      fail(page, "headcount-labs", "invalid-response");
+      continue;
+    }
+    if (appendSafeOpportunity(page, "headcount-labs", job, key, ctx.limit)) {
+      break;
+    }
+  }
+  const next = parsed.data.next_cursor ?? null;
+  page.nextCursor = next && next.trim() ? next : null;
+  return page;
+}
+
 export function createHeadcountLabsProvider(
   config: unknown = {},
   deps: ProviderRuntimeDependencies = {},
 ): SearchProvider {
   const parsedConfig = configSchema.safeParse(config);
-  if (!parsedConfig.success)
+  if (!parsedConfig.success) {
     throw new TypeError("Invalid Headcount Labs configuration");
-  const { country, source } = parsedConfig.data;
-
+  }
   return {
     id: "headcount-labs",
     capabilities: structuredClone(headcountLabsCapabilities),
-    async searchPage(query, ctx) {
-      const page = newPage();
-      if (
-        !Number.isSafeInteger(ctx.limit) ||
-        ctx.limit < 1 ||
-        (ctx.cursor !== null && !ctx.cursor.trim())
-      )
-        return fail(page, "headcount-labs", "invalid-request");
-      if (ctx.signal.aborted) return fail(page, "headcount-labs", "cancelled");
-
-      const key = await resolveApiKey(deps, ["HEADCOUNTLABS_API_KEY"]);
-      if (!key) return fail(page, "headcount-labs", "unauthorized");
-
-      const params = new URLSearchParams();
-      params.set("currentness", "current");
-      params.set("q", query.text);
-      params.set("limit", String(Math.min(ctx.limit, 250)));
-      if (country) params.set("country", country);
-      if (source) params.set("source", source);
-      if (query.filters.remote === true)
-        params.set("work_arrangement", "remote");
-      if (query.filters.publishedFrom)
-        params.set("posted_since", query.filters.publishedFrom);
-      if (query.filters.publishedUntil)
-        params.set("posted_until", query.filters.publishedUntil);
-      if (ctx.cursor !== null) params.set("cursor", ctx.cursor);
-
-      const payload = await requestJson(
-        "headcount-labs",
-        "https://api.headcountlabs.com/v1/jobs?" + params.toString(),
-        {
-          method: "GET",
-          headers: { Authorization: "Bearer " + key },
-        },
-        ctx,
-        deps,
-        page,
-      );
-      if (page.errors.length) return page;
-      const parsed = envelopeSchema.safeParse(payload);
-      if (!parsed.success)
-        return fail(page, "headcount-labs", "invalid-response");
-
-      const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
-      for (const raw of parsed.data.data) {
-        const item = rowSchema.safeParse(raw);
-        if (!item.success) {
-          fail(page, "headcount-labs", "invalid-response");
-          continue;
-        }
-        const data = item.data;
-        const titleField = unwrap(data.title);
-        const title = titleField.value ? cleanText(titleField.value) : "";
-        const primaryPosting = data.postings?.find((p) => {
-          const u = unwrap(p.posting_url).value;
-          return u ? publicUrl(u) !== null : false;
-        });
-        const primaryUrlStr = primaryPosting
-          ? unwrap(primaryPosting.posting_url).value
-          : null;
-        const url = primaryUrlStr ? publicUrl(primaryUrlStr) : null;
-        if (!title || !url) {
-          fail(page, "headcount-labs", "invalid-response");
-          continue;
-        }
-
-        const upstreamSource =
-          primaryPosting?.source ?? primaryPosting?.source_type ?? null;
-        const scopedPostingId =
-          upstreamSource && primaryPosting?.source_posting_id
-            ? `${upstreamSource}:${primaryPosting.source_posting_id}`
-            : data.job_id;
-
-        const evidence: {
-          field: string;
-          excerpt: string;
-          status?: FieldState;
-        }[] = [
-          {
-            field: "attribution",
-            excerpt: "Headcount Labs (https://headcountlabs.com) · ODbL 1.0",
-            status: "confirmed",
-          },
-        ];
-        if (data.job_first_seen_at && cleanText(data.job_first_seen_at)) {
-          evidence.push({
-            field: "first_seen_at",
-            excerpt: cleanText(data.job_first_seen_at),
-            status: "confirmed",
-          });
-        }
-
-        const job = opportunity(title, {
-          provider: "headcount-labs",
-          postingId: scopedPostingId,
-          url: url.href,
-          retrievedAt,
-          evidence,
-        });
-
-        const applyRaw = primaryPosting
-          ? unwrap(primaryPosting.application_url).value
-          : null;
-        if (applyRaw) {
-          const apply = publicUrl(applyRaw);
-          if (apply) job.applicationUrl = apply.href;
-        }
-
-        const employer = unwrap(data.employer_name);
-        if (employer.value && cleanText(employer.value)) {
-          job.company = cleanText(employer.value);
-          setFieldState(job, "company", employer.fieldState);
-        }
-
-        const arrangement = unwrap(data.work_arrangement);
-        if (arrangement.value) {
-          const norm = cleanText(arrangement.value).toLowerCase();
-          if (norm === "remote") {
-            job.remoteEligible = true;
-            setFieldState(job, "remoteEligible", arrangement.fieldState);
-          } else if (
-            norm === "hybrid" ||
-            norm === "in_person" ||
-            norm === "onsite"
-          ) {
-            job.remoteEligible = false;
-            setFieldState(job, "remoteEligible", arrangement.fieldState);
-          }
-        }
-
-        const empRaw =
-          unwrap(data.employment_type).value ??
-          (primaryPosting
-            ? unwrap(primaryPosting.employment_type).value
-            : null);
-        const empState = unwrap(data.employment_type).value
-          ? unwrap(data.employment_type).fieldState
-          : primaryPosting
-            ? unwrap(primaryPosting.employment_type).fieldState
-            : "confirmed";
-        const emp = normalizeEmploymentType(empRaw);
-        if (emp) {
-          job.employmentTypes = [emp];
-          setFieldState(job, "employmentTypes", empState);
-        }
-
-        const locs: string[] = [];
-        let locState: FieldState = "confirmed";
-        for (const locEntry of data.locations ?? []) {
-          const loc = unwrap(locEntry);
-          if (!loc.value) continue;
-          const formatted = [
-            loc.value.city,
-            loc.value.region,
-            loc.value.country,
-          ]
-            .filter(Boolean)
-            .map((part) => cleanText(part!))
-            .join(", ");
-          if (formatted) {
-            locs.push(formatted);
-            if (loc.fieldState === "inferred") locState = "inferred";
-          }
-        }
-        if (locs.length) {
-          job.locations = [...new Set(locs)];
-          setFieldState(job, "locations", locState);
-        }
-
-        const postedRaw =
-          unwrap(data.posted_at).value ??
-          (primaryPosting ? unwrap(primaryPosting.posted_at).value : null);
-        const postedState = unwrap(data.posted_at).value
-          ? unwrap(data.posted_at).fieldState
-          : primaryPosting
-            ? unwrap(primaryPosting.posted_at).fieldState
-            : "confirmed";
-        applyNormalizedPublishedAt(job, postedRaw, postedState);
-
-        const updated = normalizeIsoTimestamp(data.job_updated_at);
-        if (updated) {
-          job.updatedAt = updated.timestamp;
-          setFieldState(job, "updatedAt", "confirmed");
-        }
-
-        if (primaryPosting) {
-          const min = primaryPosting.pay_min ?? null;
-          const max = primaryPosting.pay_max ?? null;
-          if (
-            (min !== null || max !== null) &&
-            (min === null || max === null || min <= max)
-          ) {
-            job.salary = {
-              min,
-              max,
-              currency: primaryPosting.pay_currency ?? null,
-              period: normalizeSalaryPeriod(primaryPosting.pay_interval),
-            };
-            setFieldState(job, "salary", "confirmed");
-          }
-        }
-
-        const descField = unwrap(data.description);
-        const desc = descField.value ? plainText(descField.value) : "";
-        applyDescriptionContent(job, desc);
-        enrichOpportunityFromText(job, {
-          title,
-          text: desc,
-          locationText: locs[0],
-        });
-        if (containsSecret(job, key)) {
-          fail(page, "headcount-labs", "invalid-response");
-          continue;
-        }
-        page.opportunities.push(job);
-        if (page.opportunities.length >= ctx.limit) break;
-      }
-
-      const next = parsed.data.next_cursor ?? null;
-      page.nextCursor = next && next.trim() ? next : null;
-      return page;
-    },
+    searchPage: (query, ctx) =>
+      runHeadcountSearch(parsedConfig.data, query, ctx, deps),
   };
 }

@@ -1,15 +1,24 @@
-import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
+import type {
+  ProviderCapabilities,
+  ProviderContext,
+  ProviderSearchResult,
+  SearchProvider,
+  SearchQuery,
+} from "@workspace/core";
 import { z } from "zod";
 import {
   cleanText,
-  containsSecret,
   fail,
   newPage,
   publicUrl,
   requestJson,
-  resolveApiKey,
   type ProviderRuntimeDependencies,
 } from "./http.js";
+import {
+  appendSafeOpportunity,
+  prepareKeyedSearch,
+  type EvidenceItem,
+} from "./http/mapping.js";
 import {
   buildFirecrawlQuery,
   buildWebOpportunity,
@@ -18,12 +27,15 @@ import {
   domainPatternSchema,
   isUrlAllowedByPlan,
   planWebDiscoveryExecution,
-  resolveDiscoveryPlan,
-  resolvePerScopeDiscoveryPlans,
   webSearchScopeSchema,
   webSearchScopeStrategySchema,
+  type DiscoveryPlan,
   type WebSearchScope,
 } from "./web-discovery.js";
+import {
+  initScopePlans,
+  resolveActiveDiscoveryPlan,
+} from "./web-discovery/plans.js";
 
 const firecrawlConfigSchema = z.strictObject({
   scopeStrategy: webSearchScopeStrategySchema.default("combined"),
@@ -48,14 +60,11 @@ const firecrawlConfigSchema = z.strictObject({
 });
 
 export type FirecrawlProviderConfig = z.input<typeof firecrawlConfigSchema>;
+type ParsedFirecrawlConfig = z.infer<typeof firecrawlConfigSchema>;
 
 const envelopeSchema = z.object({
   success: z.boolean(),
-  data: z
-    .object({
-      web: z.array(z.unknown()).optional(),
-    })
-    .optional(),
+  data: z.object({ web: z.array(z.unknown()).optional() }).optional(),
   creditsUsed: z.number().nonnegative().optional(),
 });
 
@@ -78,161 +87,204 @@ export const firecrawlCapabilities: ProviderCapabilities = {
   filters: [],
 };
 
+function buildFirecrawlBody(
+  cfg: ParsedFirecrawlConfig,
+  queryText: string,
+  activePlan: DiscoveryPlan,
+  limit: number,
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    query: buildFirecrawlQuery(queryText, activePlan, 500),
+    limit: Math.min(limit, cfg.maxResultsPerQuery ?? 100, 100),
+    sources: [{ type: "web" }],
+  };
+  if (cfg.tbs) body.tbs = cfg.tbs;
+  if (cfg.country) body.country = cfg.country;
+  if (cfg.location) body.location = cfg.location;
+  if (cfg.ignoreInvalidURLs !== undefined) {
+    body.ignoreInvalidURLs = cfg.ignoreInvalidURLs;
+  }
+  if (cfg.contentMode === "markdown") {
+    body.scrapeOptions = { formats: ["markdown"], onlyMainContent: true };
+  }
+  return body;
+}
+
+function mapSingleFirecrawlRow(
+  raw: unknown,
+  activePlan: DiscoveryPlan,
+  requestedScope: WebSearchScope | undefined,
+  retrievedAt: string,
+):
+  | { invalid: true }
+  | { skip: true }
+  | { job: ReturnType<typeof buildWebOpportunity> } {
+  const item = rowSchema.safeParse(raw);
+  if (!item.success) return { invalid: true };
+  const data = item.data;
+  const url = publicUrl(data.url);
+  if (!url || !isUrlAllowedByPlan(url, activePlan)) return { skip: true };
+  const title = cleanText(data.title ?? data.metadata?.title ?? "");
+  if (!title) return { invalid: true };
+  const excerpt = cleanText(
+    data.markdown ?? data.description ?? data.metadata?.description ?? "",
+  );
+  const classification = classifyCandidate({ url, title, text: excerpt });
+  if (!candidateMatchesPlan(classification, activePlan)) return { skip: true };
+  const extraEvidence: EvidenceItem[] =
+    data.metadata?.publishedTime && cleanText(data.metadata.publishedTime)
+      ? [
+          {
+            field: "page_published_time",
+            excerpt: cleanText(data.metadata.publishedTime),
+            status: "unknown",
+          },
+        ]
+      : [];
+  return {
+    job: buildWebOpportunity({
+      provider: "firecrawl",
+      url,
+      title,
+      excerpt,
+      retrievedAt,
+      classification,
+      ...(requestedScope ? { discoveryScope: requestedScope } : {}),
+      extraEvidence,
+    }),
+  };
+}
+
+function mapFirecrawlResults(params: {
+  rows: readonly unknown[];
+  activePlan: DiscoveryPlan;
+  requestedScope?: WebSearchScope;
+  retrievedAt: string;
+  key: string;
+  limit: number;
+  page: ProviderSearchResult;
+}): void {
+  for (const raw of params.rows) {
+    const mapped = mapSingleFirecrawlRow(
+      raw,
+      params.activePlan,
+      params.requestedScope,
+      params.retrievedAt,
+    );
+    if ("invalid" in mapped) {
+      fail(params.page, "firecrawl", "invalid-response");
+      continue;
+    }
+    if ("skip" in mapped) continue;
+    if (
+      appendSafeOpportunity(
+        params.page,
+        "firecrawl",
+        mapped.job,
+        params.key,
+        params.limit,
+      )
+    ) {
+      break;
+    }
+  }
+}
+
+async function runFirecrawlSearch(params: {
+  cfg: ParsedFirecrawlConfig;
+  combinedPlan: DiscoveryPlan;
+  perScopePlans: ReadonlyMap<WebSearchScope, DiscoveryPlan>;
+  query: SearchQuery;
+  ctx: ProviderContext;
+  deps: ProviderRuntimeDependencies;
+}): Promise<ProviderSearchResult> {
+  const { cfg, ctx, deps } = params;
+  const page = newPage();
+  if (ctx.cursor !== null) return fail(page, "firecrawl", "invalid-request");
+  const key = await prepareKeyedSearch(
+    "firecrawl",
+    ["FIRECRAWL_API_KEY"],
+    ctx,
+    deps,
+    page,
+  );
+  if (!key) return page;
+
+  const { requestedScope, activePlan } = resolveActiveDiscoveryPlan(
+    cfg.scopeStrategy,
+    ctx.unit?.group,
+    params.combinedPlan,
+    params.perScopePlans,
+  );
+  const body = buildFirecrawlBody(
+    cfg,
+    params.query.text,
+    activePlan,
+    ctx.limit,
+  );
+  const payload = await requestJson({
+    provider: "firecrawl",
+    url: "https://api.firecrawl.dev/v2/search",
+    init: {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key,
+      },
+      body: JSON.stringify(body),
+    },
+    ctx,
+    deps,
+    page,
+  });
+  if (page.errors.length) return page;
+  const parsed = envelopeSchema.safeParse(payload);
+  if (!parsed.success || !parsed.data.success) {
+    return fail(page, "firecrawl", "invalid-response");
+  }
+  mapFirecrawlResults({
+    rows: parsed.data.data?.web ?? [],
+    activePlan,
+    requestedScope,
+    retrievedAt: (deps.now?.() ?? new Date()).toISOString(),
+    key,
+    limit: ctx.limit,
+    page,
+  });
+  return page;
+}
+
 export function createFirecrawlProvider(
   config: unknown = {},
   deps: ProviderRuntimeDependencies = {},
 ): SearchProvider {
   const parsedConfig = firecrawlConfigSchema.safeParse(config);
-  if (!parsedConfig.success)
+  if (!parsedConfig.success) {
     throw new TypeError("Invalid Firecrawl configuration");
+  }
   const cfg = parsedConfig.data;
-  const planInput = {
-    scopes: cfg.scopes,
-    includeDomains: cfg.includeDomains,
-    excludeDomains: cfg.excludeDomains,
-    includeUncertainCandidates: cfg.includeUncertainCandidates,
-  };
-  const combinedPlan = resolveDiscoveryPlan(planInput);
-  const perScopePlans =
-    cfg.scopeStrategy === "per-scope"
-      ? resolvePerScopeDiscoveryPlans(planInput).scopePlans
-      : new Map<WebSearchScope, typeof combinedPlan>();
+  const { combinedPlan, perScopePlans } = initScopePlans(cfg);
 
   return {
     id: "firecrawl",
     capabilities: structuredClone(firecrawlCapabilities),
-    planExecution({ queries, maxUnits }) {
-      return planWebDiscoveryExecution({
+    planExecution: ({ queries, maxUnits }) =>
+      planWebDiscoveryExecution({
         strategy: cfg.scopeStrategy,
         combinedPlan,
         scopePlans: perScopePlans,
         queries,
         maxUnits,
         formatEffectiveQuery: (q, p) => buildFirecrawlQuery(q, p, 500),
-      });
-    },
-    async searchPage(query, ctx) {
-      const page = newPage();
-      if (
-        ctx.cursor !== null ||
-        !Number.isSafeInteger(ctx.limit) ||
-        ctx.limit < 1
-      )
-        return fail(page, "firecrawl", "invalid-request");
-      if (ctx.signal.aborted) return fail(page, "firecrawl", "cancelled");
-
-      const key = await resolveApiKey(deps, ["FIRECRAWL_API_KEY"]);
-      if (!key) return fail(page, "firecrawl", "unauthorized");
-
-      const requestedScope =
-        cfg.scopeStrategy === "per-scope" &&
-        ctx.unit?.group &&
-        perScopePlans.has(ctx.unit.group as WebSearchScope)
-          ? (ctx.unit.group as WebSearchScope)
-          : undefined;
-      const activePlan = requestedScope
-        ? perScopePlans.get(requestedScope)!
-        : combinedPlan;
-
-      // Firecrawl /v2/search uses documented query operators (`site:`, `-site:`),
-      // `limit`, `sources`, optional `tbs`/`country`/`location`, and `scrapeOptions`.
-      const limit = Math.min(ctx.limit, cfg.maxResultsPerQuery ?? 100, 100);
-      const body: Record<string, unknown> = {
-        query: buildFirecrawlQuery(query.text, activePlan, 500),
-        limit,
-        sources: [{ type: "web" }],
-      };
-      if (cfg.tbs) body.tbs = cfg.tbs;
-      if (cfg.country) body.country = cfg.country;
-      if (cfg.location) body.location = cfg.location;
-      if (cfg.ignoreInvalidURLs !== undefined) {
-        body.ignoreInvalidURLs = cfg.ignoreInvalidURLs;
-      }
-      if (cfg.contentMode === "markdown") {
-        body.scrapeOptions = {
-          formats: ["markdown"],
-          onlyMainContent: true,
-        };
-      }
-
-      const payload = await requestJson(
-        "firecrawl",
-        "https://api.firecrawl.dev/v2/search",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: "Bearer " + key,
-          },
-          body: JSON.stringify(body),
-        },
+      }),
+    searchPage: (query, ctx) =>
+      runFirecrawlSearch({
+        cfg,
+        combinedPlan,
+        perScopePlans,
+        query,
         ctx,
         deps,
-        page,
-      );
-      if (page.errors.length) return page;
-      const parsed = envelopeSchema.safeParse(payload);
-      if (!parsed.success || !parsed.data.success)
-        return fail(page, "firecrawl", "invalid-response");
-
-      const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
-      for (const raw of parsed.data.data?.web ?? []) {
-        const item = rowSchema.safeParse(raw);
-        if (!item.success) {
-          fail(page, "firecrawl", "invalid-response");
-          continue;
-        }
-        const data = item.data;
-        const url = publicUrl(data.url);
-        if (!url || !isUrlAllowedByPlan(url, activePlan)) continue;
-
-        const title = cleanText(data.title ?? data.metadata?.title ?? "");
-        if (!title) {
-          fail(page, "firecrawl", "invalid-response");
-          continue;
-        }
-        const excerptText = cleanText(
-          data.markdown ?? data.description ?? data.metadata?.description ?? "",
-        );
-
-        const classification = classifyCandidate({
-          url,
-          title,
-          text: excerptText,
-        });
-        if (!candidateMatchesPlan(classification, activePlan)) continue;
-
-        // Preserve page metadata publishedTime strictly as unverified evidence, never as confirmed job publishedAt.
-        const extraEvidence =
-          data.metadata?.publishedTime && cleanText(data.metadata.publishedTime)
-            ? [
-                {
-                  field: "page_published_time",
-                  excerpt: cleanText(data.metadata.publishedTime),
-                  status: "unknown" as const,
-                },
-              ]
-            : [];
-
-        const job = buildWebOpportunity({
-          provider: "firecrawl",
-          url,
-          title,
-          excerpt: excerptText,
-          retrievedAt,
-          classification,
-          ...(requestedScope ? { discoveryScope: requestedScope } : {}),
-          extraEvidence,
-        });
-        if (containsSecret(job, key)) {
-          fail(page, "firecrawl", "invalid-response");
-          continue;
-        }
-        page.opportunities.push(job);
-        if (page.opportunities.length >= ctx.limit) break;
-      }
-
-      return page;
-    },
+      }),
   };
 }

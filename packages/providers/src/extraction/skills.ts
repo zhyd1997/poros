@@ -46,51 +46,54 @@ export const DEFAULT_SKILL_DICTIONARY: readonly SkillDictionaryEntry[] = [
 const PREFERRED_SECTION_SPLIT =
   /\b(?:nice\s+to\s+have|preferred\s+(?:qualifications?|skills?|experience)|bonus\s+(?:points?|skills?|qualifications?)|optional\s+skills?)\s*[:\-–]?|加分项\s*[：:]?/i;
 
+function resolveSkillDictionary(
+  options?: ExtractionOptions,
+): readonly SkillDictionaryEntry[] {
+  if (options?.skillDictionary) return options.skillDictionary;
+  if (options?.extraSkills?.length) {
+    return [...DEFAULT_SKILL_DICTIONARY, ...options.extraSkills];
+  }
+  return DEFAULT_SKILL_DICTIONARY;
+}
+
+function matchSkillLabels(
+  text: string,
+  dictionary: readonly SkillDictionaryEntry[],
+  excluded: readonly string[] = [],
+): string[] {
+  const matched: string[] = [];
+  for (const { pattern, label } of dictionary) {
+    if (
+      pattern.test(text) &&
+      !excluded.includes(label) &&
+      !matched.includes(label)
+    ) {
+      matched.push(label);
+    }
+  }
+  return matched;
+}
+
 export function extractSkills(
   job: JobOpportunity,
   ctx: ExtractionContext,
   options?: ExtractionOptions,
 ): void {
   if (job.requiredSkills !== null) return;
-
-  const dictionary: readonly SkillDictionaryEntry[] = options?.skillDictionary
-    ? options.skillDictionary
-    : options?.extraSkills?.length
-      ? [...DEFAULT_SKILL_DICTIONARY, ...options.extraSkills]
-      : DEFAULT_SKILL_DICTIONARY;
-
+  const dictionary = resolveSkillDictionary(options);
   const splitMatch = PREFERRED_SECTION_SPLIT.exec(ctx.body);
   const primaryText = splitMatch
     ? [ctx.title, ctx.body.slice(0, splitMatch.index)].filter(Boolean).join(" ")
     : ctx.combined;
-  const preferredText = splitMatch
-    ? ctx.body.slice(splitMatch.index + splitMatch[0].length)
-    : "";
-
-  const required: string[] = [];
-  for (const { pattern, label } of dictionary) {
-    if (pattern.test(primaryText) && !required.includes(label)) {
-      required.push(label);
-    }
-  }
+  const required = matchSkillLabels(primaryText, dictionary);
   if (required.length > 0) {
     job.requiredSkills = required;
     setFieldState(job, "requiredSkills", "inferred");
   }
-
-  if (preferredText) {
-    const preferred: string[] = [];
-    for (const { pattern, label } of dictionary) {
-      if (
-        pattern.test(preferredText) &&
-        !required.includes(label) &&
-        !preferred.includes(label)
-      ) {
-        preferred.push(label);
-      }
-    }
-    if (preferred.length > 0) {
-      addInferredEvidence(job, "preferredSkills", preferred.join(", "));
-    }
+  if (!splitMatch) return;
+  const preferredText = ctx.body.slice(splitMatch.index + splitMatch[0].length);
+  const preferred = matchSkillLabels(preferredText, dictionary, required);
+  if (preferred.length > 0) {
+    addInferredEvidence(job, "preferredSkills", preferred.join(", "));
   }
 }
