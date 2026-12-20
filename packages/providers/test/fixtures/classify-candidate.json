@@ -1,0 +1,517 @@
+[
+  {
+    "url": "https://boards.greenhouse.io.evil.test/acme/jobs/123",
+    "title": "Senior Backend Engineer",
+    "text": "",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["lookalike-ats-host"],
+      "isAtsPosting": false,
+      "originType": "web"
+    }
+  },
+  {
+    "url": "https://boards.greenhouse.io/acme/jobs/123",
+    "title": "Senior Backend Engineer",
+    "text": "This job is now closed",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["explicitly-inactive-opportunity"],
+      "isAtsPosting": false,
+      "originType": "ats"
+    }
+  },
+  {
+    "url": "https://boards.greenhouse.io/acme/jobs/123",
+    "title": "Senior Backend Engineer",
+    "text": "",
+    "expected": {
+      "kind": "job-posting",
+      "confidence": "confirmed",
+      "accepted": true,
+      "signals": ["recognized-ats-posting-url"],
+      "isAtsPosting": true,
+      "originType": "ats"
+    }
+  },
+  {
+    "url": "https://boards.greenhouse.io/acme",
+    "title": "Acme jobs",
+    "text": "",
+    "expected": {
+      "kind": "career-landing-page",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["ats-board-root-or-listing"],
+      "isAtsPosting": false,
+      "originType": "ats"
+    }
+  },
+  {
+    "url": "https://jobs.lever.co/acme/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "title": "Engineer",
+    "text": "",
+    "expected": {
+      "kind": "job-posting",
+      "confidence": "confirmed",
+      "accepted": true,
+      "signals": ["recognized-ats-posting-url"],
+      "isAtsPosting": true,
+      "originType": "ats"
+    }
+  },
+  {
+    "url": "https://algora.io/bounties",
+    "title": "Open bounties",
+    "text": "",
+    "expected": {
+      "kind": "listing-page",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["bounty-directory-or-listing"],
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://algora.io/acme/bounty/123",
+    "title": "Fix parser",
+    "text": "Bounty $500 USD",
+    "expected": {
+      "kind": "bounty",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["bounty-platform-posting-with-compensation"],
+      "inferredEmploymentType": "paid-open-source",
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://algora.io/acme/bounty/123",
+    "title": "Fix parser",
+    "text": "Unpaid issue",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["bounty-unpaid-or-discussion"],
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://algora.io/acme/bounty/123",
+    "title": "Fix parser",
+    "text": "Maybe later",
+    "expected": {
+      "kind": "uncertain",
+      "confidence": "unknown",
+      "accepted": false,
+      "signals": ["bounty-uncertain-compensation"],
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://github.com/org/repo",
+    "title": "Repo",
+    "text": "",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["github-non-issue-page"],
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://github.com/org/repo/issues/10",
+    "title": "Implement dark mode",
+    "text": "Users want a dark theme.",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["github-issue-without-compensation-evidence"],
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://github.com/org/repo/issues/11",
+    "title": "Bounty: fix crash",
+    "text": "Reward $250 USD for a fix",
+    "expected": {
+      "kind": "bounty",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["github-bounty-with-compensation"],
+      "inferredEmploymentType": "paid-open-source",
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://github.com/org/repo/issues/12",
+    "title": "Paid open source stipend",
+    "text": "Grant program pays $1000 USD",
+    "expected": {
+      "kind": "paid-open-source",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["github-paid-open-source-with-compensation"],
+      "inferredEmploymentType": "paid-open-source",
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://github.com/org/repo/issues/13",
+    "title": "Bounty wanted",
+    "text": "Looking for contributors",
+    "expected": {
+      "kind": "uncertain",
+      "confidence": "unknown",
+      "accepted": false,
+      "signals": ["bounty-uncertain-compensation"],
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://github.com/org/repo/discussions/4",
+    "title": "Acme is hiring a Senior Backend Engineer",
+    "text": "Compensation $180k USD",
+    "expected": {
+      "kind": "recruitment-post",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["github-hiring-discussion"],
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://news.ycombinator.com/item?id=999",
+    "title": "Ask HN: Who is hiring?",
+    "text": "",
+    "expected": {
+      "kind": "listing-page",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["community-aggregate-recruitment-thread"],
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://news.ycombinator.com/item?id=999",
+    "title": "[For Hire] Senior React Developer",
+    "text": "Looking for freelance work",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["job-seeker-for-hire-post"],
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://news.ycombinator.com/submitted?id=acme",
+    "title": "Jobs",
+    "text": "",
+    "expected": {
+      "kind": "listing-page",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["community-index-page"],
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://news.ycombinator.com/item?id=1001",
+    "title": "Acme is hiring across multiple roles",
+    "text": "Engineering team",
+    "expected": {
+      "kind": "listing-page",
+      "confidence": "inferred",
+      "accepted": false,
+      "signals": ["company-wide-hiring-announcement"],
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://news.ycombinator.com/item?id=1002",
+    "title": "Bounty $400 USD for parser fix",
+    "text": "Algora bounty",
+    "expected": {
+      "kind": "bounty",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["community-bounty-post"],
+      "inferredEmploymentType": "paid-open-source",
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://reddit.com/r/forhire/comments/abc/hiring_react_dev/",
+    "title": "[Hiring] Freelance React Developer for 3-month contract",
+    "text": "$80/hour freelance gig",
+    "expected": {
+      "kind": "freelance-opportunity",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["community-freelance-post"],
+      "inferredEmploymentType": "freelance",
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://news.ycombinator.com/item?id=999",
+    "title": "Acme (YC S24) is hiring a Senior Systems Engineer",
+    "text": "Remote full-time role",
+    "expected": {
+      "kind": "recruitment-post",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["community-recruitment-post"],
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://news.ycombinator.com/item?id=2000",
+    "title": "We are hiring",
+    "text": "Join us",
+    "expected": {
+      "kind": "uncertain",
+      "confidence": "unknown",
+      "accepted": false,
+      "signals": ["community-hiring-without-specific-role"],
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://news.ycombinator.com/item?id=2001",
+    "title": "Interesting compiler notes",
+    "text": "No jobs here",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["community-non-hiring-discussion"],
+      "isAtsPosting": false,
+      "originType": "community"
+    }
+  },
+  {
+    "url": "https://wellfound.com/jobs/12345-senior-backend-engineer",
+    "title": "Senior Backend Engineer",
+    "text": "",
+    "expected": {
+      "kind": "job-posting",
+      "confidence": "confirmed",
+      "accepted": true,
+      "signals": ["job-board-posting-url"],
+      "isAtsPosting": false,
+      "originType": "job-board"
+    }
+  },
+  {
+    "url": "https://wellfound.com/jobs/engineering",
+    "title": "Engineering jobs",
+    "text": "",
+    "expected": {
+      "kind": "listing-page",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["job-board-listing-or-directory"],
+      "isAtsPosting": false,
+      "originType": "job-board"
+    }
+  },
+  {
+    "url": "https://example.com/blog",
+    "title": "How to write a resume",
+    "text": "Career advice",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["career-advice-or-blog-article"],
+      "isAtsPosting": false,
+      "originType": "web"
+    }
+  },
+  {
+    "url": "https://example.com/me",
+    "title": "My portfolio",
+    "text": "Hire me",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["job-seeker-or-self-promotion"],
+      "isAtsPosting": false,
+      "originType": "web"
+    }
+  },
+  {
+    "url": "https://example.com/jobs",
+    "title": "Search jobs",
+    "text": "",
+    "expected": {
+      "kind": "listing-page",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["job-listing-or-aggregation-page"],
+      "isAtsPosting": false,
+      "originType": "web"
+    }
+  },
+  {
+    "url": "https://careers.acme.com/",
+    "title": "Careers at Acme",
+    "text": "",
+    "expected": {
+      "kind": "career-landing-page",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["career-landing-page"],
+      "isAtsPosting": false,
+      "originType": "career-site"
+    }
+  },
+  {
+    "url": "https://careers.acme.com/about",
+    "title": "Acme hiring across multiple roles",
+    "text": "We have multiple open roles",
+    "expected": {
+      "kind": "career-landing-page",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["career-landing-page"],
+      "isAtsPosting": false,
+      "originType": "career-site"
+    }
+  },
+  {
+    "url": "https://example.com/post",
+    "title": "Bounty for parser",
+    "text": "Reward $200 USD",
+    "expected": {
+      "kind": "bounty",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["web-bounty-with-compensation"],
+      "inferredEmploymentType": "paid-open-source",
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://example.com/oss",
+    "title": "Paid open source stipend",
+    "text": "Grant program $3000 USD",
+    "expected": {
+      "kind": "paid-open-source",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["web-paid-open-source-with-compensation"],
+      "inferredEmploymentType": "paid-open-source",
+      "isAtsPosting": false,
+      "originType": "open-source"
+    }
+  },
+  {
+    "url": "https://careers.acme.com/jobs/staff-frontend-engineer",
+    "title": "Staff Frontend Engineer",
+    "text": "",
+    "expected": {
+      "kind": "job-posting",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["career-site-posting-url"],
+      "isAtsPosting": false,
+      "originType": "career-site"
+    }
+  },
+  {
+    "url": "https://careers.acme.com/jobs/123",
+    "title": "Details",
+    "text": "",
+    "expected": {
+      "kind": "uncertain",
+      "confidence": "unknown",
+      "accepted": false,
+      "signals": ["career-url-weak-role-signal"],
+      "isAtsPosting": false,
+      "originType": "career-site"
+    }
+  },
+  {
+    "url": "https://example.com/gig",
+    "title": "Hiring a freelance TypeScript developer",
+    "text": "Fixed-price contract",
+    "expected": {
+      "kind": "freelance-opportunity",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["web-freelance-opportunity"],
+      "inferredEmploymentType": "freelance",
+      "isAtsPosting": false,
+      "originType": "web"
+    }
+  },
+  {
+    "url": "https://example.com/blog/hiring",
+    "title": "Acme is hiring a Senior Backend Engineer",
+    "text": "Apply now",
+    "expected": {
+      "kind": "recruitment-post",
+      "confidence": "inferred",
+      "accepted": true,
+      "signals": ["web-recruitment-post"],
+      "isAtsPosting": false,
+      "originType": "web"
+    }
+  },
+  {
+    "url": "https://example.com/maybe",
+    "title": "Senior Engineer",
+    "text": "Salary $150k USD",
+    "expected": {
+      "kind": "uncertain",
+      "confidence": "unknown",
+      "accepted": false,
+      "signals": ["weak-opportunity-signal"],
+      "isAtsPosting": false,
+      "originType": "web"
+    }
+  },
+  {
+    "url": "https://example.com/plain",
+    "title": "Notes on compilers",
+    "text": "Nothing relevant",
+    "expected": {
+      "kind": "unrelated",
+      "confidence": "confirmed",
+      "accepted": false,
+      "signals": ["no-opportunity-evidence"],
+      "isAtsPosting": false,
+      "originType": "web"
+    }
+  }
+]
