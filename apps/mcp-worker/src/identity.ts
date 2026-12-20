@@ -5,7 +5,7 @@ import {
 } from "@workspace/gateway-contracts";
 
 /** Fallback app version when POROS_VERSION var is unset (kept in sync with package.json). */
-const MCP_APP_VERSION = "0.5.2";
+const MCP_APP_VERSION = "0.5.3";
 const MCP_SERVICE_ID = "poros-mcp";
 
 export function resolveMcpIdentity(

@@ -56,12 +56,12 @@ describe("Gateway config and execution error-mapping branch coverage", () => {
   });
 
   it("maps primary provider error kinds consistently", () => {
-    const usage = { upstreamDispatched: true, requests: 1 };
     expect(
       mapPrimaryProviderError({
         code: "timeout",
         retryable: true,
-        usage,
+        upstreamRequests: 1,
+        retries: 0,
         serverTimedOut: true,
         clientAborted: false,
       }).gatewayCode,
@@ -71,7 +71,8 @@ describe("Gateway config and execution error-mapping branch coverage", () => {
         code: "rate-limited",
         retryable: true,
         retryAfterMs: 4000,
-        usage,
+        upstreamRequests: 1,
+        retries: 0,
         serverTimedOut: false,
         clientAborted: false,
       }).gatewayCode,
@@ -80,7 +81,8 @@ describe("Gateway config and execution error-mapping branch coverage", () => {
       mapPrimaryProviderError({
         code: "rate-limited",
         retryable: false,
-        usage,
+        upstreamRequests: 1,
+        retries: 0,
         serverTimedOut: false,
         clientAborted: false,
       }).gatewayCode,
@@ -89,7 +91,8 @@ describe("Gateway config and execution error-mapping branch coverage", () => {
       mapPrimaryProviderError({
         code: "unauthorized",
         retryable: false,
-        usage,
+        upstreamRequests: 1,
+        retries: 0,
         serverTimedOut: false,
         clientAborted: false,
       }).gatewayCode,
@@ -98,7 +101,8 @@ describe("Gateway config and execution error-mapping branch coverage", () => {
       mapPrimaryProviderError({
         code: "invalid-request",
         retryable: false,
-        usage: { upstreamDispatched: false, requests: 0 },
+        upstreamRequests: 0,
+        retries: 0,
         serverTimedOut: false,
         clientAborted: false,
       }).gatewayCode,
@@ -107,7 +111,8 @@ describe("Gateway config and execution error-mapping branch coverage", () => {
       mapPrimaryProviderError({
         code: "cancelled",
         retryable: false,
-        usage,
+        upstreamRequests: 1,
+        retries: 0,
         serverTimedOut: false,
         clientAborted: true,
       }).gatewayCode,

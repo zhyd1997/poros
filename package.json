@@ -1,11 +1,11 @@
 {
   "name": "poros",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "keywords": [
     "cli",
-    "mcp",
     "job-search",
+    "mcp",
     "turborepo",
     "typescript"
   ],

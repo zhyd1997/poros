@@ -36,12 +36,16 @@ function makeFullJob(overrides = {}) {
     visaSponsorship: true,
     timezones: ["UTC-8", "UTC-5"],
     workingHourOverlap: ["09:00-12:00 UTC"],
-    applicationUrl: "https://jobs.example.test/role/42?utm_source=test&keep=1#frag",
+    applicationUrl:
+      "https://jobs.example.test/role/42?utm_source=test&keep=1#frag",
     sources: Array.from({ length: 8 }, (_, idx) => ({
       provider: idx === 1 ? "mock" : `p${idx}`,
-      url: idx === 1 ? "https://jobs.example.test/role/42" : `https://p${idx}.example.test/${idx}`,
+      url:
+        idx === 1
+          ? "https://jobs.example.test/role/42"
+          : `https://p${idx}.example.test/${idx}`,
       postingId: idx === 1 ? "id-0" : `id-${idx}`,
-      evidence: Array.from({ length: 6 }, (_v, e) => ({
+      evidence: Array.from({ length: 6 }, () => ({
         field: "title",
         excerpt: "E".repeat(260),
         source: "provider",
@@ -89,7 +93,8 @@ function makeResult(jobOverrides = {}, itemOverrides = {}) {
 
 test("computeOpportunityId handles tracking params, trailing slashes, sourceKey, and title fallback", () => {
   const j1 = makeFullJob({
-    applicationUrl: "https://JOBS.example.test/role/42/?keep=1&utm_medium=email#x",
+    applicationUrl:
+      "https://JOBS.example.test/role/42/?keep=1&utm_medium=email#x",
   });
   const j2 = makeFullJob({
     applicationUrl: "https://jobs.example.test/role/42?keep=1",
@@ -119,11 +124,20 @@ test("projectSearchResult covers undefined, full, standard, and compact projecti
   const compact = projectSearchResult(base, "compact");
   assert.equal(compact.metadata.projection, "compact");
   assert.equal(compact.opportunities[0].job.salary.min, 180000);
-  assert.equal(compact.opportunities[0].job.geoEligibility.exclusionsConfirmed, true);
+  assert.equal(
+    compact.opportunities[0].job.geoEligibility.exclusionsConfirmed,
+    true,
+  );
   assert.equal(compact.opportunities[0].job.sources.length, 6);
   assert.deepEqual(compact.opportunities[0].conflicts, ["locations"]);
-  assert.equal(compact.opportunities[0].job.fieldStates.publishedAt, "confirmed");
-  assert.equal(compact.opportunities[0].job.fieldStates.remoteEligible, undefined);
+  assert.equal(
+    compact.opportunities[0].job.fieldStates.publishedAt,
+    "confirmed",
+  );
+  assert.equal(
+    compact.opportunities[0].job.fieldStates.remoteEligible,
+    undefined,
+  );
 
   // Sparse job (nulls/empty arrays/missing optional fields)
   const sparse = makeResult(
@@ -147,7 +161,10 @@ test("projectSearchResult covers undefined, full, standard, and compact projecti
   assert.equal(compactSparse.opportunities[0].job.salary, undefined);
   assert.equal(compactSparse.opportunities[0].job.geoEligibility, undefined);
   assert.equal(compactSparse.opportunities[0].conflicts, undefined);
-  assert.equal(projectSearchResult(sparse, "standard").opportunities[0].job.excerpt, null);
+  assert.equal(
+    projectSearchResult(sparse, "standard").opportunities[0].job.excerpt,
+    null,
+  );
 
   // Worldwide geoEligibility & partial salary
   const partial = makeResult({

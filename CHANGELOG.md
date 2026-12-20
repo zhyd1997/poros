@@ -1,8 +1,39 @@
 # Changelog
 
-Poros records release notes in this file and keeps detailed engineering reports in `docs/release-0.5.0.md` and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
+Poros records release notes in this file and keeps detailed engineering reports in `docs/quality/v0.5.3-quality-report.md`, `docs/release-0.5.0.md`, and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.2`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.3`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.3
+
+Maintainability, Correctness & Reliability Release. Full measured before-and-after evidence is in [`docs/quality/v0.5.3-quality-report.md`](docs/quality/v0.5.3-quality-report.md).
+
+### Fixed
+
+- **Effective provider eligibility resolution**: Added internal eligibility resolution in `@workspace/agent-runtime` (`src/eligibility.ts`) that merges profile defaults, host defaults, and caller options before validation and filters automatic candidates before applying profile capacity. Direct quick profile now recognizes valid caller-supplied Greenhouse boards, and Gateway quick profile skips unconfigured Greenhouse in favor of eligible `mock` while retaining explicit provider diagnostics.
+- **Request-scoped Gateway capability memoization**: Added an internal `OperationContext` (`src/operation-context.ts`) owned by each validation, search, or provider-list invocation that lazily memoizes one in-flight capability discovery promise, shares it across planning/catalog/authorization/bounds, propagates request deadlines and cancellation, and disposes resources in `finally` with zero duplicate capability HTTP calls.
+- **Hardened security scanner validation**: Fixed `scripts/security-scan.mjs` to validate `pnpm audit` JSON schemas, fail closed on audit errors or non-zero exits with zero counts, classify the full deduplicated advisory path set before truncating displayed paths, and suppress trailing non-JSON text under `--json` (`apps/cli/test/security-scan.test.mjs`).
+
+### Changed
+
+- **Shared typed search planning & `AgentRuntime` decomposition**: Reduced `packages/agent-runtime/src/runtime.ts` from 2,467 lines to 326 lines by extracting typed search planning (`search-plan.ts`), execution (`search-executor.ts`), capability/catalog building, profile/policy/Gateway planning, input validation, limits validation, assembly, and projection while ensuring zero paid execution during validation.
+- **Subsystem structural refactoring**:
+  - Gateway `src/routes/execute.ts` (1,075 → 39 lines) decomposed into `src/execute/` modules with one reservation owner and one upstream dispatch owner per attempt.
+  - MCP Worker `src/oauth.ts` (10-line facade) decomposed into `src/oauth/`, `src/auth/`, `src/mcp-http/`, and `src/middleware/` while preserving OAuth 2.1 integration and keyed Durable Object locking.
+  - Providers `src/web-discovery.ts` (30-line facade) decomposed into `src/web-discovery/`, verification modules, and per-adapter request/pagination/parser/mapper modules.
+  - Core `src/geography.ts` (20-line facade) and `src/temporal.ts` (26-line facade) decomposed into `src/geography/` and `src/temporal/`, alongside decomposition in CLI (`apps/cli/src/cli.ts`: 168 lines), Gateway Client, and LLM.
+- **Dead-code & duplication reduction**: Removed 40 confirmed unused internal exports (retaining 4 documented false positives imported by tests/scripts), reducing duplicate blocks (≥12 lines) from `29` to `4`, Oxlint quality warnings from `196` to `42`, max cyclomatic complexity from `125` to `29`, max cognitive complexity from `178` to `24`, largest algorithmic function from `833` to `116` lines, and largest algorithmic file from `2,467` to `398` lines.
+- **Automated quality & coverage gates**: Tightened `scripts/analyze-quality.mjs` with `REPO_CEILINGS`, repo-wide `15/15/80/400/4/5` checks on non-declarative production `src/` files, and tight 23-function `LEGACY_FUNCTION_RATCHETS`. Added 7 offline branch-coverage test suites, lifting total coverage from `89.45% / 79.11% / 90.68% / 88.31%` to `93.01%` lines / `82.99%` branches / `93.21%` functions / `90.53%` statements (Workers), and raised `scripts/coverage-thresholds.json` workspace and high-risk module gates.
+
+### Security
+
+- Upgraded compatible direct dependencies (`@supabase/supabase-js`, `@supabase/ssr`, `next`, `tailwindcss`, `@tailwindcss/postcss`, `prisma`, `@prisma/client`, `@prisma/adapter-pg`, `@modelcontextprotocol/client`, `@modelcontextprotocol/server`, `lint-staged`) and added 4 narrowly scoped same-major `pnpm.overrides` (`baseline-browser-mapping`, `cross-spawn`, `effect`, `fast-uri`).
+- Both `pnpm audit --prod` (baseline: 3 high, 2 moderate) and `pnpm audit --dev` (baseline: 1 critical, 19 high, 13 moderate, 2 low) now report **0 vulnerabilities across all severities**. Secret scan: `0` findings (`984` files). Static security scan: `0` errors (`204` production `src/` files).
+
+### Compatibility & Deployment
+
+- 100% backward compatible across Bearer authentication, OAuth 2.1, PR #41 refresh replay detection / delegation hashing / clock-skew TTL / keyed DO locking / DCR quota ordering, PR #42 host-aware metadata / `offline_access` / persistent connections / telemetry / consent / 405 handling, existing MCP clients, execution profiles, Cloudflare configurations, Gateway contract `1.2.0`, `schemaVersion: 1`, and all 7 public package export sets.
+- No new public exports, MCP tools, Gateway endpoints, secrets, bindings, or storage migrations are required. Production deployment remains a separate manual operator step.
 
 ## 0.5.2
 

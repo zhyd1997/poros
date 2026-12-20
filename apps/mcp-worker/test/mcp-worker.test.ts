@@ -349,8 +349,8 @@ describe("apps/mcp-worker Streamable HTTP MCP server", () => {
     expect(healthBody).toMatchObject({
       status: "ok",
       service: "poros-mcp",
-      version: "0.5.2",
-      appVersion: "0.5.2",
+      version: "0.5.3",
+      appVersion: "0.5.3",
       contractVersion: "1.2.0",
     });
     if (healthBody.workerVersionId !== undefined) {
