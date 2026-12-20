@@ -136,58 +136,136 @@ function parseArgs(argv) {
   };
 }
 
-function runPnpmAudit(scopeFlag) {
-  const proc = spawnSync("pnpm", ["audit", scopeFlag, "--json"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    maxBuffer: 20 * 1024 * 1024,
-  });
-  const raw = (proc.stdout || "").trim();
-  if (!raw) {
-    return {
-      ok: false,
-      error: (proc.stderr || "Empty pnpm audit output").trim(),
-      counts: { critical: 0, high: 0, moderate: 0, low: 0, info: 0 },
-      advisories: [],
-    };
+const STARTER_KIT_PATH_PREFIXES = [
+  "apps__web>",
+  "packages__db>",
+  "packages__ui>",
+];
+const AUDIT_SEVERITIES = ["critical", "high", "moderate", "low"];
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function failAudit(error) {
+  return {
+    ok: false,
+    error,
+    counts: { critical: 0, high: 0, moderate: 0, low: 0, info: 0 },
+    advisories: [],
+  };
+}
+
+export function isStarterKitPath(path) {
+  return STARTER_KIT_PATH_PREFIXES.some((prefix) => path.startsWith(prefix));
+}
+
+export function parsePnpmAuditOutput(proc) {
+  if (proc?.error) {
+    return failAudit(`Failed to run pnpm audit: ${proc.error.message}`);
   }
+  const raw = (proc?.stdout || "").trim();
+  if (!raw) {
+    return failAudit((proc?.stderr || "Empty pnpm audit output").trim());
+  }
+  let parsed;
   try {
-    const parsed = JSON.parse(raw);
-    const vulns = parsed.metadata?.vulnerabilities ?? {
-      critical: 0,
-      high: 0,
-      moderate: 0,
-      low: 0,
-      info: 0,
-    };
-    const advisories = Object.values(parsed.advisories ?? {}).map((adv) => ({
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return failAudit(`Failed to parse pnpm audit JSON: ${err.message}`);
+  }
+  if (!isPlainObject(parsed)) {
+    return failAudit("Invalid pnpm audit JSON: root must be an object");
+  }
+  if (parsed.error != null) {
+    const detail = isPlainObject(parsed.error)
+      ? (parsed.error.summary ?? parsed.error.detail ?? JSON.stringify(parsed.error))
+      : String(parsed.error);
+    return failAudit(`pnpm audit reported error: ${detail}`);
+  }
+  const vulns = parsed.metadata?.vulnerabilities;
+  if (!isPlainObject(vulns)) {
+    return failAudit("Invalid pnpm audit JSON: missing metadata.vulnerabilities");
+  }
+  const counts = { critical: 0, high: 0, moderate: 0, low: 0, info: 0 };
+  for (const key of AUDIT_SEVERITIES) {
+    const val = vulns[key];
+    if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
+      return failAudit(`Invalid pnpm audit JSON: invalid count for "${key}"`);
+    }
+    counts[key] = val;
+  }
+  if (vulns.info !== undefined) {
+    if (typeof vulns.info !== "number" || !Number.isFinite(vulns.info) || vulns.info < 0) {
+      return failAudit('Invalid pnpm audit JSON: invalid count for "info"');
+    }
+    counts.info = vulns.info;
+  }
+  if (!isPlainObject(parsed.advisories)) {
+    return failAudit("Invalid pnpm audit JSON: missing or invalid advisories map");
+  }
+  const totalCount =
+    counts.critical + counts.high + counts.moderate + counts.low + counts.info;
+  if (typeof proc.status === "number" && proc.status !== 0 && totalCount === 0) {
+    const stderr = (proc.stderr || "").trim();
+    return failAudit(
+      `pnpm audit exited with status ${proc.status} and zero reported vulnerabilities${stderr ? `: ${stderr}` : ""}`,
+    );
+  }
+  const advisories = Object.values(parsed.advisories).map((adv) => {
+    const allPaths = Array.from(
+      new Set((adv.findings ?? []).flatMap((f) => f.paths ?? [])),
+    );
+    const hasPorosProdPath =
+      allPaths.length === 0
+        ? true
+        : allPaths.some((p) => !isStarterKitPath(p));
+    return {
       id: adv.github_advisory_id ?? String(adv.id),
       module: adv.module_name,
       severity: adv.severity,
       title: adv.title,
       patchedVersions: adv.patched_versions ?? "unknown",
       recommendation: adv.recommendation ?? "Upgrade to a patched version",
-      paths: (adv.findings ?? []).flatMap((f) => f.paths ?? []).slice(0, 3),
-    }));
-    return {
-      ok: true,
-      counts: {
-        critical: vulns.critical ?? 0,
-        high: vulns.high ?? 0,
-        moderate: vulns.moderate ?? 0,
-        low: vulns.low ?? 0,
-        info: vulns.info ?? 0,
-      },
-      advisories,
+      totalPaths: allPaths.length,
+      hasPorosProdPath,
+      paths: allPaths.slice(0, 3),
     };
-  } catch (err) {
-    return {
-      ok: false,
-      error: `Failed to parse pnpm audit JSON: ${err.message}`,
-      counts: { critical: 0, high: 0, moderate: 0, low: 0, info: 0 },
-      advisories: [],
-    };
+  });
+  return { ok: true, counts, advisories };
+}
+
+export function evaluateAuditGates(prodAudit, devAudit) {
+  const failures = [];
+  if (prodAudit) {
+    if (!prodAudit.ok) {
+      failures.push(`Production dependency audit failed: ${prodAudit.error}`);
+    } else if (prodAudit.counts.critical > 0 || prodAudit.counts.high > 0) {
+      const porosProdAdvisories = prodAudit.advisories.filter(
+        (adv) =>
+          (adv.severity === "critical" || adv.severity === "high") &&
+          adv.hasPorosProdPath,
+      );
+      if (porosProdAdvisories.length > 0) {
+        failures.push(
+          `Poros production high/critical dependency vulnerabilities (${porosProdAdvisories.length}): ${porosProdAdvisories.map((a) => `${a.module} (${a.severity}: ${a.id} — ${a.recommendation})`).join("; ")}`,
+        );
+      }
+    }
   }
+  if (devAudit && !devAudit.ok) {
+    failures.push(`Development dependency audit failed: ${devAudit.error}`);
+  }
+  return failures;
+}
+
+function runPnpmAudit(scopeFlag) {
+  const proc = spawnSync("pnpm", ["audit", scopeFlag, "--json"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 20 * 1024 * 1024,
+  });
+  return parsePnpmAuditOutput(proc);
 }
 
 function scanSecrets() {
@@ -312,103 +390,92 @@ function scanStaticSecurity() {
   };
 }
 
-const opts = parseArgs(process.argv.slice(2));
-const prodAudit = opts.skipAudit ? null : runPnpmAudit("--prod");
-const devAudit = opts.skipAudit ? null : runPnpmAudit("--dev");
-const secrets = scanSecrets();
-const staticSec = scanStaticSecurity();
+function main(argv = process.argv.slice(2)) {
+  const opts = parseArgs(argv);
+  const prodAudit = opts.skipAudit ? null : runPnpmAudit("--prod");
+  const devAudit = opts.skipAudit ? null : runPnpmAudit("--dev");
+  const secrets = scanSecrets();
+  const staticSec = scanStaticSecurity();
 
-const gateFailures = [];
-if (prodAudit) {
-  if (!prodAudit.ok) {
-    gateFailures.push(`Production dependency audit failed: ${prodAudit.error}`);
-  } else if (prodAudit.counts.critical > 0 || prodAudit.counts.high > 0) {
-    // Only fail on advisories affecting Poros production workspaces (excluding untouched Starter Kit web/db/ui).
-    const porosProdAdvisories = prodAudit.advisories.filter(
-      (adv) =>
-        (adv.severity === "critical" || adv.severity === "high") &&
-        adv.paths.some(
-          (p) =>
-            !p.startsWith("apps__web>") &&
-            !p.startsWith("packages__db>") &&
-            !p.startsWith("packages__ui>"),
-        ),
+  const gateFailures = evaluateAuditGates(prodAudit, devAudit);
+  if (secrets.findings.length > 0) {
+    gateFailures.push(
+      `Secret scan findings (${secrets.findings.length}): ${secrets.findings.map((f) => `${f.file}:${f.line} [${f.rule}]`).join("; ")}`,
     );
-    if (porosProdAdvisories.length > 0) {
-      gateFailures.push(
-        `Poros production high/critical dependency vulnerabilities (${porosProdAdvisories.length}): ${porosProdAdvisories.map((a) => `${a.module} (${a.severity}: ${a.id} — ${a.recommendation})`).join("; ")}`,
-      );
-    }
   }
-}
-if (secrets.findings.length > 0) {
-  gateFailures.push(
-    `Secret scan findings (${secrets.findings.length}): ${secrets.findings.map((f) => `${f.file}:${f.line} [${f.rule}]`).join("; ")}`,
-  );
-}
-if (staticSec.oxlintSecurityErrors > 0) {
-  gateFailures.push(
-    `Oxlint static security errors: ${staticSec.oxlintSecurityErrors}`,
-  );
-}
-if (staticSec.patternFindings.length > 0) {
-  gateFailures.push(
-    `Static security pattern findings (${staticSec.patternFindings.length}): ${staticSec.patternFindings.map((f) => `${f.file}:${f.line} [${f.rule}]`).join("; ")}`,
-  );
-}
-
-const report = {
-  generatedAt: new Date().toISOString(),
-  dependencyAudit: {
-    prod: prodAudit,
-    dev: devAudit,
-  },
-  secretScan: secrets,
-  staticSecurity: staticSec,
-  gateFailures,
-};
-
-if (opts.json) {
-  console.log(JSON.stringify(report, null, 2));
-} else {
-  console.log("\nPoros Security Quality Gate Report");
-  console.log("=".repeat(88));
-  if (prodAudit) {
-    console.log(
-      `Prod dependency audit : critical=${prodAudit.counts.critical} high=${prodAudit.counts.high} moderate=${prodAudit.counts.moderate} low=${prodAudit.counts.low}`,
+  if (staticSec.oxlintSecurityErrors > 0) {
+    gateFailures.push(
+      `Oxlint static security errors: ${staticSec.oxlintSecurityErrors}`,
     );
-    for (const adv of prodAudit.advisories.filter(
-      (a) => a.severity === "critical" || a.severity === "high",
-    )) {
+  }
+  if (staticSec.patternFindings.length > 0) {
+    gateFailures.push(
+      `Static security pattern findings (${staticSec.patternFindings.length}): ${staticSec.patternFindings.map((f) => `${f.file}:${f.line} [${f.rule}]`).join("; ")}`,
+    );
+  }
+
+  const report = {
+    generatedAt: new Date().toISOString(),
+    dependencyAudit: {
+      prod: prodAudit,
+      dev: devAudit,
+    },
+    secretScan: secrets,
+    staticSecurity: staticSec,
+    gateFailures,
+  };
+
+  if (opts.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log("\nPoros Security Quality Gate Report");
+    console.log("=".repeat(88));
+    if (prodAudit) {
       console.log(
-        `  [prod ${adv.severity}] ${adv.module} (${adv.id}): ${adv.title} | Fix: ${adv.recommendation} | Paths: ${adv.paths.join(", ")}`,
+        `Prod dependency audit : ${prodAudit.ok ? `critical=${prodAudit.counts.critical} high=${prodAudit.counts.high} moderate=${prodAudit.counts.moderate} low=${prodAudit.counts.low}` : `ERROR (${prodAudit.error})`}`,
       );
+      for (const adv of prodAudit.advisories.filter(
+        (a) => a.severity === "critical" || a.severity === "high",
+      )) {
+        console.log(
+          `  [prod ${adv.severity}] ${adv.module} (${adv.id}): ${adv.title} | Fix: ${adv.recommendation} | Paths (${adv.totalPaths}): ${adv.paths.join(", ")}`,
+        );
+      }
     }
-  }
-  if (devAudit) {
-    console.log(
-      `Dev dependency audit  : critical=${devAudit.counts.critical} high=${devAudit.counts.high} moderate=${devAudit.counts.moderate} low=${devAudit.counts.low}`,
-    );
-    for (const adv of devAudit.advisories.filter(
-      (a) => a.severity === "critical" || a.severity === "high",
-    )) {
+    if (devAudit) {
       console.log(
-        `  [dev ${adv.severity}] ${adv.module} (${adv.id}): ${adv.title} | Fix: ${adv.recommendation}`,
+        `Dev dependency audit  : ${devAudit.ok ? `critical=${devAudit.counts.critical} high=${devAudit.counts.high} moderate=${devAudit.counts.moderate} low=${devAudit.counts.low}` : `ERROR (${devAudit.error})`}`,
       );
+      for (const adv of devAudit.advisories.filter(
+        (a) => a.severity === "critical" || a.severity === "high",
+      )) {
+        console.log(
+          `  [dev ${adv.severity}] ${adv.module} (${adv.id}): ${adv.title} | Fix: ${adv.recommendation}`,
+        );
+      }
     }
+    console.log(
+      `Secret scan           : ${secrets.scanned} files scanned, ${secrets.findings.length} findings`,
+    );
+    console.log(
+      `Static security scan  : ${staticSec.filesScanned} src files, oxlint errors=${staticSec.oxlintSecurityErrors}, pattern findings=${staticSec.patternFindings.length}`,
+    );
+    console.log("=".repeat(88));
   }
-  console.log(
-    `Secret scan           : ${secrets.scanned} files scanned, ${secrets.findings.length} findings`,
-  );
-  console.log(
-    `Static security scan  : ${staticSec.filesScanned} src files, oxlint errors=${staticSec.oxlintSecurityErrors}, pattern findings=${staticSec.patternFindings.length}`,
-  );
-  console.log("=".repeat(88));
+
+  if (gateFailures.length > 0) {
+    console.error("\nSecurity quality gate failed:");
+    for (const msg of gateFailures) console.error(`  - ${msg}`);
+    process.exit(1);
+  }
+  if (!opts.json) {
+    console.log("\nAll security quality gates passed.");
+  }
 }
 
-if (gateFailures.length > 0) {
-  console.error("\nSecurity quality gate failed:");
-  for (const msg of gateFailures) console.error(`  - ${msg}`);
-  process.exit(1);
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  main();
 }
-console.log("\nAll security quality gates passed.");
