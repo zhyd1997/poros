@@ -1,0 +1,677 @@
+{
+  "notes": "Measured v0.5.3 ratchets for remaining algorithmic hotspots. Newly refactored modules that already meet 15/15/80/400/4/5 are held to those strict targets.",
+  "modules": {
+    "apps/cli/src/args.ts": {
+      "fileLines": 111,
+      "maxCyclomatic": 31,
+      "maxCognitive": 18,
+      "maxFunctionLines": 70,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "apps/cli/src/cli-io.ts": {
+      "fileLines": 74,
+      "maxCyclomatic": 11,
+      "maxCognitive": 16,
+      "maxFunctionLines": 43,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "apps/cli/src/cli-search.ts": {
+      "fileLines": 223,
+      "maxCyclomatic": 19,
+      "maxCognitive": 24,
+      "maxFunctionLines": 72,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "apps/cli/src/config.ts": {
+      "fileLines": 184,
+      "maxCyclomatic": 17,
+      "maxCognitive": 20,
+      "maxFunctionLines": 45,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "apps/gateway/src/execute/errors.ts": {
+      "fileLines": 244,
+      "maxCyclomatic": 19,
+      "maxCognitive": 25,
+      "maxFunctionLines": 126,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "apps/gateway/src/execute/parse-request.ts": {
+      "fileLines": 114,
+      "maxCyclomatic": 11,
+      "maxCognitive": 12,
+      "maxFunctionLines": 90,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "apps/gateway/src/execute/quota.ts": {
+      "fileLines": 166,
+      "maxCyclomatic": 9,
+      "maxCognitive": 10,
+      "maxFunctionLines": 133,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "apps/gateway/src/execute/response.ts": {
+      "fileLines": 396,
+      "maxCyclomatic": 15,
+      "maxCognitive": 17,
+      "maxFunctionLines": 180,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "apps/gateway/src/http-error.ts": {
+      "fileLines": 102,
+      "maxCyclomatic": 16,
+      "maxCognitive": 15,
+      "maxFunctionLines": 66,
+      "maxDepth": 1,
+      "maxParams": 2
+    },
+    "apps/gateway/src/middleware/request-context.ts": {
+      "fileLines": 162,
+      "maxCyclomatic": 16,
+      "maxCognitive": 19,
+      "maxFunctionLines": 89,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "apps/gateway/src/providers/registry.ts": {
+      "fileLines": 422,
+      "maxCyclomatic": 31,
+      "maxCognitive": 42,
+      "maxFunctionLines": 94,
+      "maxDepth": 4,
+      "maxParams": 3
+    },
+    "apps/gateway/src/quota/coordinator.ts": {
+      "fileLines": 490,
+      "maxCyclomatic": 13,
+      "maxCognitive": 11,
+      "maxFunctionLines": 213,
+      "maxDepth": 2,
+      "maxParams": 5
+    },
+    "apps/gateway/src/routes/capabilities.ts": {
+      "fileLines": 126,
+      "maxCyclomatic": 18,
+      "maxCognitive": 20,
+      "maxFunctionLines": 107,
+      "maxDepth": 3,
+      "maxParams": 1
+    },
+    "apps/gateway/src/routes/execute.ts": {
+      "fileLines": 277,
+      "maxCyclomatic": 24,
+      "maxCognitive": 27,
+      "maxFunctionLines": 249,
+      "maxDepth": 2,
+      "maxParams": 1
+    },
+    "apps/mcp-worker/src/auth-errors.ts": {
+      "fileLines": 183,
+      "maxCyclomatic": 18,
+      "maxCognitive": 17,
+      "maxFunctionLines": 108,
+      "maxDepth": 1,
+      "maxParams": 2
+    },
+    "apps/mcp-worker/src/auth.ts": {
+      "fileLines": 261,
+      "maxCyclomatic": 16,
+      "maxCognitive": 17,
+      "maxFunctionLines": 116,
+      "maxDepth": 2,
+      "maxParams": 5
+    },
+    "apps/mcp-worker/src/config.ts": {
+      "fileLines": 183,
+      "maxCyclomatic": 29,
+      "maxCognitive": 24,
+      "maxFunctionLines": 93,
+      "maxDepth": 2,
+      "maxParams": 4
+    },
+    "apps/mcp-worker/src/mcp-lifecycle.ts": {
+      "fileLines": 110,
+      "maxCyclomatic": 4,
+      "maxCognitive": 5,
+      "maxFunctionLines": 51,
+      "maxDepth": 2,
+      "maxParams": 6
+    },
+    "apps/mcp-worker/src/mcp-post.ts": {
+      "fileLines": 290,
+      "maxCyclomatic": 14,
+      "maxCognitive": 20,
+      "maxFunctionLines": 155,
+      "maxDepth": 3,
+      "maxParams": 5
+    },
+    "apps/mcp-worker/src/middleware/security.ts": {
+      "fileLines": 416,
+      "maxCyclomatic": 17,
+      "maxCognitive": 17,
+      "maxFunctionLines": 105,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "apps/mcp-worker/src/oauth-authenticate.ts": {
+      "fileLines": 257,
+      "maxCyclomatic": 13,
+      "maxCognitive": 14,
+      "maxFunctionLines": 89,
+      "maxDepth": 2,
+      "maxParams": 5
+    },
+    "apps/mcp-worker/src/oauth-delegation.ts": {
+      "fileLines": 201,
+      "maxCyclomatic": 16,
+      "maxCognitive": 16,
+      "maxFunctionLines": 59,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "apps/mcp-worker/src/oauth-redirect.ts": {
+      "fileLines": 100,
+      "maxCyclomatic": 18,
+      "maxCognitive": 13,
+      "maxFunctionLines": 37,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "apps/mcp-worker/src/oauth-routes.ts": {
+      "fileLines": 127,
+      "maxCyclomatic": 11,
+      "maxCognitive": 11,
+      "maxFunctionLines": 107,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "apps/mcp-worker/src/oauth-state-exchange.ts": {
+      "fileLines": 370,
+      "maxCyclomatic": 21,
+      "maxCognitive": 20,
+      "maxFunctionLines": 143,
+      "maxDepth": 4,
+      "maxParams": 2
+    },
+    "apps/mcp-worker/src/oauth-state.ts": {
+      "fileLines": 250,
+      "maxCyclomatic": 14,
+      "maxCognitive": 15,
+      "maxFunctionLines": 85,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "apps/mcp-worker/src/oauth-ui.ts": {
+      "fileLines": 174,
+      "maxCyclomatic": 5,
+      "maxCognitive": 7,
+      "maxFunctionLines": 43,
+      "maxDepth": 2,
+      "maxParams": 6
+    },
+    "apps/mcp-worker/src/stream.ts": {
+      "fileLines": 290,
+      "maxCyclomatic": 28,
+      "maxCognitive": 42,
+      "maxFunctionLines": 105,
+      "maxDepth": 4,
+      "maxParams": 3
+    },
+    "apps/mcp-worker/src/ui/consent.ts": {
+      "fileLines": 144,
+      "maxCyclomatic": 2,
+      "maxCognitive": 1,
+      "maxFunctionLines": 91,
+      "maxDepth": 1,
+      "maxParams": 1
+    },
+    "apps/mcp-worker/src/ui/error.ts": {
+      "fileLines": 159,
+      "maxCyclomatic": 17,
+      "maxCognitive": 2,
+      "maxFunctionLines": 42,
+      "maxDepth": 1,
+      "maxParams": 1
+    },
+    "apps/mcp/src/format.ts": {
+      "fileLines": 420,
+      "maxCyclomatic": 34,
+      "maxCognitive": 47,
+      "maxFunctionLines": 136,
+      "maxDepth": 4,
+      "maxParams": 5
+    },
+    "apps/mcp/src/server.ts": {
+      "fileLines": 358,
+      "maxCyclomatic": 8,
+      "maxCognitive": 6,
+      "maxFunctionLines": 259,
+      "maxDepth": 1,
+      "maxParams": 2
+    },
+    "packages/agent-runtime/src/agent-capabilities.ts": {
+      "fileLines": 174,
+      "maxCyclomatic": 16,
+      "maxCognitive": 13,
+      "maxFunctionLines": 149,
+      "maxDepth": 1,
+      "maxParams": 1
+    },
+    "packages/agent-runtime/src/assembly.ts": {
+      "fileLines": 327,
+      "maxCyclomatic": 18,
+      "maxCognitive": 27,
+      "maxFunctionLines": 199,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "packages/agent-runtime/src/config.ts": {
+      "fileLines": 156,
+      "maxCyclomatic": 20,
+      "maxCognitive": 22,
+      "maxFunctionLines": 75,
+      "maxDepth": 2,
+      "maxParams": 1
+    },
+    "packages/agent-runtime/src/gateway-errors.ts": {
+      "fileLines": 108,
+      "maxCyclomatic": 22,
+      "maxCognitive": 18,
+      "maxFunctionLines": 103,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "packages/agent-runtime/src/input-validation.ts": {
+      "fileLines": 261,
+      "maxCyclomatic": 25,
+      "maxCognitive": 29,
+      "maxFunctionLines": 150,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "packages/agent-runtime/src/lifecycle.ts": {
+      "fileLines": 158,
+      "maxCyclomatic": 16,
+      "maxCognitive": 19,
+      "maxFunctionLines": 79,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "packages/agent-runtime/src/limits.ts": {
+      "fileLines": 421,
+      "maxCyclomatic": 19,
+      "maxCognitive": 22,
+      "maxFunctionLines": 153,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "packages/agent-runtime/src/profile-selection.ts": {
+      "fileLines": 152,
+      "maxCyclomatic": 16,
+      "maxCognitive": 16,
+      "maxFunctionLines": 86,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "packages/agent-runtime/src/projection.ts": {
+      "fileLines": 387,
+      "maxCyclomatic": 37,
+      "maxCognitive": 48,
+      "maxFunctionLines": 99,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "packages/agent-runtime/src/provider-catalog.ts": {
+      "fileLines": 369,
+      "maxCyclomatic": 28,
+      "maxCognitive": 50,
+      "maxFunctionLines": 154,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "packages/agent-runtime/src/request-validation.ts": {
+      "fileLines": 370,
+      "maxCyclomatic": 35,
+      "maxCognitive": 40,
+      "maxFunctionLines": 309,
+      "maxDepth": 3,
+      "maxParams": 1
+    },
+    "packages/agent-runtime/src/response-budget.ts": {
+      "fileLines": 213,
+      "maxCyclomatic": 8,
+      "maxCognitive": 9,
+      "maxFunctionLines": 90,
+      "maxDepth": 2,
+      "maxParams": 4
+    },
+    "packages/agent-runtime/src/runtime.ts": {
+      "fileLines": 488,
+      "maxCyclomatic": 13,
+      "maxCognitive": 14,
+      "maxFunctionLines": 91,
+      "maxDepth": 2,
+      "maxParams": 4
+    },
+    "packages/agent-runtime/src/search-execution.ts": {
+      "fileLines": 249,
+      "maxCyclomatic": 35,
+      "maxCognitive": 44,
+      "maxFunctionLines": 215,
+      "maxDepth": 2,
+      "maxParams": 1
+    },
+    "packages/agent-runtime/src/search-planning.ts": {
+      "fileLines": 758,
+      "maxCyclomatic": 35,
+      "maxCognitive": 49,
+      "maxFunctionLines": 210,
+      "maxDepth": 4,
+      "maxParams": 1
+    },
+    "packages/core/src/geography/evaluate.ts": {
+      "fileLines": 134,
+      "maxCyclomatic": 22,
+      "maxCognitive": 33,
+      "maxFunctionLines": 46,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "packages/core/src/geography/reconcile-helpers.ts": {
+      "fileLines": 349,
+      "maxCyclomatic": 14,
+      "maxCognitive": 19,
+      "maxFunctionLines": 88,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "packages/core/src/geography/reconcile.ts": {
+      "fileLines": 97,
+      "maxCyclomatic": 17,
+      "maxCognitive": 14,
+      "maxFunctionLines": 77,
+      "maxDepth": 2,
+      "maxParams": 1
+    },
+    "packages/core/src/keywords.ts": {
+      "fileLines": 283,
+      "maxCyclomatic": 29,
+      "maxCognitive": 40,
+      "maxFunctionLines": 100,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "packages/core/src/temporal/evaluate.ts": {
+      "fileLines": 142,
+      "maxCyclomatic": 25,
+      "maxCognitive": 27,
+      "maxFunctionLines": 40,
+      "maxDepth": 2,
+      "maxParams": 4
+    },
+    "packages/core/src/temporal/reconcile.ts": {
+      "fileLines": 311,
+      "maxCyclomatic": 20,
+      "maxCognitive": 33,
+      "maxFunctionLines": 107,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "packages/core/src/temporal/timezone.ts": {
+      "fileLines": 63,
+      "maxCyclomatic": 17,
+      "maxCognitive": 15,
+      "maxFunctionLines": 30,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "packages/core/src/temporal/windows.ts": {
+      "fileLines": 54,
+      "maxCyclomatic": 17,
+      "maxCognitive": 21,
+      "maxFunctionLines": 37,
+      "maxDepth": 2,
+      "maxParams": 1
+    },
+    "packages/gateway-client/src/client-request.ts": {
+      "fileLines": 402,
+      "maxCyclomatic": 8,
+      "maxCognitive": 7,
+      "maxFunctionLines": 68,
+      "maxDepth": 2,
+      "maxParams": 6
+    },
+    "packages/gateway-client/src/client.ts": {
+      "fileLines": 250,
+      "maxCyclomatic": 12,
+      "maxCognitive": 14,
+      "maxFunctionLines": 82,
+      "maxDepth": 3,
+      "maxParams": 4
+    },
+    "packages/gateway-client/src/config.ts": {
+      "fileLines": 104,
+      "maxCyclomatic": 28,
+      "maxCognitive": 24,
+      "maxFunctionLines": 72,
+      "maxDepth": 3,
+      "maxParams": 1
+    },
+    "packages/gateway-client/src/executor.ts": {
+      "fileLines": 244,
+      "maxCyclomatic": 14,
+      "maxCognitive": 21,
+      "maxFunctionLines": 127,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "packages/gateway-contracts/src/delegation.ts": {
+      "fileLines": 131,
+      "maxCyclomatic": 21,
+      "maxCognitive": 13,
+      "maxFunctionLines": 65,
+      "maxDepth": 1,
+      "maxParams": 5
+    },
+    "packages/gateway-contracts/src/errors.ts": {
+      "fileLines": 164,
+      "maxCyclomatic": 22,
+      "maxCognitive": 4,
+      "maxFunctionLines": 60,
+      "maxDepth": 1,
+      "maxParams": 2
+    },
+    "packages/llm/src/openai-compatible.ts": {
+      "fileLines": 117,
+      "maxCyclomatic": 8,
+      "maxCognitive": 7,
+      "maxFunctionLines": 86,
+      "maxDepth": 1,
+      "maxParams": 2
+    },
+    "packages/llm/src/openai-support.ts": {
+      "fileLines": 370,
+      "maxCyclomatic": 16,
+      "maxCognitive": 14,
+      "maxFunctionLines": 76,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "packages/providers/src/exa.ts": {
+      "fileLines": 201,
+      "maxCyclomatic": 15,
+      "maxCognitive": 12,
+      "maxFunctionLines": 99,
+      "maxDepth": 2,
+      "maxParams": 2
+    },
+    "packages/providers/src/extraction/geography.ts": {
+      "fileLines": 145,
+      "maxCyclomatic": 23,
+      "maxCognitive": 37,
+      "maxFunctionLines": 79,
+      "maxDepth": 4,
+      "maxParams": 2
+    },
+    "packages/providers/src/extraction/salary.ts": {
+      "fileLines": 113,
+      "maxCyclomatic": 21,
+      "maxCognitive": 23,
+      "maxFunctionLines": 55,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "packages/providers/src/extraction/skills.ts": {
+      "fileLines": 97,
+      "maxCyclomatic": 16,
+      "maxCognitive": 20,
+      "maxFunctionLines": 48,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "packages/providers/src/extraction/temporal.ts": {
+      "fileLines": 202,
+      "maxCyclomatic": 14,
+      "maxCognitive": 21,
+      "maxFunctionLines": 87,
+      "maxDepth": 3,
+      "maxParams": 2
+    },
+    "packages/providers/src/firecrawl.ts": {
+      "fileLines": 156,
+      "maxCyclomatic": 16,
+      "maxCognitive": 13,
+      "maxFunctionLines": 95,
+      "maxDepth": 1,
+      "maxParams": 2
+    },
+    "packages/providers/src/greenhouse-map.ts": {
+      "fileLines": 123,
+      "maxCyclomatic": 17,
+      "maxCognitive": 16,
+      "maxFunctionLines": 70,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "packages/providers/src/http-request.ts": {
+      "fileLines": 176,
+      "maxCyclomatic": 11,
+      "maxCognitive": 13,
+      "maxFunctionLines": 56,
+      "maxDepth": 2,
+      "maxParams": 6
+    },
+    "packages/providers/src/jobo-map.ts": {
+      "fileLines": 245,
+      "maxCyclomatic": 33,
+      "maxCognitive": 32,
+      "maxFunctionLines": 100,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "packages/providers/src/jobpostings-map.ts": {
+      "fileLines": 248,
+      "maxCyclomatic": 31,
+      "maxCognitive": 30,
+      "maxFunctionLines": 97,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "packages/providers/src/jobspipe-map.ts": {
+      "fileLines": 145,
+      "maxCyclomatic": 27,
+      "maxCognitive": 26,
+      "maxFunctionLines": 89,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "packages/providers/src/serpapi-map.ts": {
+      "fileLines": 148,
+      "maxCyclomatic": 23,
+      "maxCognitive": 24,
+      "maxFunctionLines": 88,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "packages/providers/src/theirstack-map.ts": {
+      "fileLines": 199,
+      "maxCyclomatic": 33,
+      "maxCognitive": 30,
+      "maxFunctionLines": 81,
+      "maxDepth": 2,
+      "maxParams": 3
+    },
+    "packages/providers/src/verification-extract.ts": {
+      "fileLines": 339,
+      "maxCyclomatic": 13,
+      "maxCognitive": 26,
+      "maxFunctionLines": 70,
+      "maxDepth": 4,
+      "maxParams": 4
+    },
+    "packages/providers/src/verification.ts": {
+      "fileLines": 196,
+      "maxCyclomatic": 23,
+      "maxCognitive": 37,
+      "maxFunctionLines": 165,
+      "maxDepth": 3,
+      "maxParams": 1
+    },
+    "packages/providers/src/web-classify-boards.ts": {
+      "fileLines": 63,
+      "maxCyclomatic": 21,
+      "maxCognitive": 13,
+      "maxFunctionLines": 50,
+      "maxDepth": 2,
+      "maxParams": 1
+    },
+    "packages/providers/src/web-classify-bounty.ts": {
+      "fileLines": 77,
+      "maxCyclomatic": 13,
+      "maxCognitive": 17,
+      "maxFunctionLines": 62,
+      "maxDepth": 2,
+      "maxParams": 1
+    },
+    "packages/providers/src/web-classify-web.ts": {
+      "fileLines": 232,
+      "maxCyclomatic": 24,
+      "maxCognitive": 23,
+      "maxFunctionLines": 113,
+      "maxDepth": 2,
+      "maxParams": 1
+    },
+    "packages/providers/src/web-discovery-plan.ts": {
+      "fileLines": 298,
+      "maxCyclomatic": 26,
+      "maxCognitive": 31,
+      "maxFunctionLines": 72,
+      "maxDepth": 4,
+      "maxParams": 2
+    },
+    "packages/providers/src/web-discovery-query.ts": {
+      "fileLines": 219,
+      "maxCyclomatic": 20,
+      "maxCognitive": 24,
+      "maxFunctionLines": 81,
+      "maxDepth": 3,
+      "maxParams": 3
+    },
+    "packages/providers/src/web-opportunity.ts": {
+      "fileLines": 121,
+      "maxCyclomatic": 12,
+      "maxCognitive": 11,
+      "maxFunctionLines": 92,
+      "maxDepth": 2,
+      "maxParams": 1
+    }
+  }
+}

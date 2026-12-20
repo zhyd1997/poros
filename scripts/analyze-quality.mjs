@@ -12,8 +12,9 @@
  * - Code duplication (normalized block fingerprinting)
  *
  * Distinguishes declarative schema/config/style/mapping files from algorithmic
- * modules, and enforces strict quality budgets on refactored core modules plus
- * zero circular dependencies across the repository.
+ * modules, enforces strict quality budgets on newly refactored algorithmic
+ * modules, applies measured per-module ratchets to remaining legacy hotspots,
+ * and requires zero circular dependencies across the repository.
  *
  * Usage:
  *   node scripts/analyze-quality.mjs [--check] [--json] [--out <path>]
@@ -32,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { parseSync } from "oxc-parser";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const RATCHETS_PATH = join(ROOT, "scripts", "quality-ratchets.json");
 
 const PRODUCTION_SRC_DIRS = [
   "packages/core/src",
@@ -58,15 +60,6 @@ const DECLARATIVE_FILE_PATTERNS = [
   /\/result\.ts$/,
 ];
 
-// Refactored v0.5.0 core modules held to strict targets to prevent new debt.
-const STRICT_CORE_PREFIXES = [
-  "packages/core/src/engine/",
-  "packages/core/src/scheduler/",
-  "packages/core/src/processing/",
-  "packages/core/src/verification/",
-  "packages/core/src/expansion/",
-];
-
 const RECOMMENDED_TARGETS = {
   cyclomatic: 15,
   cognitive: 15,
@@ -75,6 +68,17 @@ const RECOMMENDED_TARGETS = {
   maxDepth: 4,
   maxParams: 5,
 };
+
+function loadQualityRatchets() {
+  if (!existsSync(RATCHETS_PATH)) {
+    throw new Error(`Missing quality ratchets at ${RATCHETS_PATH}`);
+  }
+  const parsed = JSON.parse(readFileSync(RATCHETS_PATH, "utf8"));
+  if (!parsed || typeof parsed !== "object" || !parsed.modules) {
+    throw new Error("quality-ratchets.json must contain a modules object");
+  }
+  return parsed.modules;
+}
 
 function parseArgs(argv) {
   const opts = { check: false, json: false, out: null };
@@ -700,7 +704,10 @@ for (const entry of fileEntries) {
 const duplicates = detectCodeDuplication(fileEntries);
 const oxlint = runOxlintQuality();
 
-// Strict gate enforcement on refactored core modules & global invariants
+const qualityRatchets = loadQualityRatchets();
+
+// Strict gate enforcement on refactored algorithmic modules, measured ratchets
+// for remaining legacy hotspots, and global invariants.
 const gateFailures = [];
 if (circularDependencies.length > 0) {
   gateFailures.push(
@@ -716,11 +723,46 @@ if (oxlint.errors.length > 0) {
   );
 }
 
+const seenRatchets = new Set();
 for (const entry of fileEntries) {
-  const isStrict = STRICT_CORE_PREFIXES.some((p) =>
-    entry.relPath.startsWith(p),
-  );
-  if (!isStrict) continue;
+  if (entry.isDeclarative) continue;
+  const ratchet = qualityRatchets[entry.relPath];
+  if (ratchet) {
+    seenRatchets.add(entry.relPath);
+    if (entry.totalLines > ratchet.fileLines) {
+      gateFailures.push(
+        `Ratcheted file exceeds measured ${ratchet.fileLines} lines: ${entry.relPath} (${entry.totalLines} lines)`,
+      );
+    }
+    for (const fn of entry.functions) {
+      if (fn.cyclomatic > ratchet.maxCyclomatic) {
+        gateFailures.push(
+          `Ratcheted function cyclomatic complexity > ${ratchet.maxCyclomatic}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.cyclomatic})`,
+        );
+      }
+      if (fn.cognitive > ratchet.maxCognitive) {
+        gateFailures.push(
+          `Ratcheted function cognitive complexity > ${ratchet.maxCognitive}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.cognitive})`,
+        );
+      }
+      if (fn.lines > ratchet.maxFunctionLines) {
+        gateFailures.push(
+          `Ratcheted function length > ${ratchet.maxFunctionLines} lines: ${fn.file}:${fn.startLine} ${fn.name} (${fn.lines} lines)`,
+        );
+      }
+      if (fn.maxDepth > ratchet.maxDepth) {
+        gateFailures.push(
+          `Ratcheted function nesting depth > ${ratchet.maxDepth}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.maxDepth})`,
+        );
+      }
+      if (fn.params > ratchet.maxParams) {
+        gateFailures.push(
+          `Ratcheted function parameter count > ${ratchet.maxParams}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.params})`,
+        );
+      }
+    }
+    continue;
+  }
   if (entry.totalLines > RECOMMENDED_TARGETS.fileLines) {
     gateFailures.push(
       `Refactored file exceeds ${RECOMMENDED_TARGETS.fileLines} lines: ${entry.relPath} (${entry.totalLines} lines)`,
@@ -742,6 +784,21 @@ for (const entry of fileEntries) {
         `Refactored function length > ${RECOMMENDED_TARGETS.functionLines} lines: ${fn.file}:${fn.startLine} ${fn.name} (${fn.lines} lines)`,
       );
     }
+    if (fn.maxDepth > RECOMMENDED_TARGETS.maxDepth) {
+      gateFailures.push(
+        `Refactored function nesting depth > ${RECOMMENDED_TARGETS.maxDepth}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.maxDepth})`,
+      );
+    }
+    if (fn.params > RECOMMENDED_TARGETS.maxParams) {
+      gateFailures.push(
+        `Refactored function parameter count > ${RECOMMENDED_TARGETS.maxParams}: ${fn.file}:${fn.startLine} ${fn.name} (${fn.params})`,
+      );
+    }
+  }
+}
+for (const file of Object.keys(qualityRatchets)) {
+  if (!seenRatchets.has(file)) {
+    gateFailures.push(`Quality ratchet references missing module: ${file}`);
   }
 }
 

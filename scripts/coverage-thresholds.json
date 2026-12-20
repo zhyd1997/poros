@@ -1,5 +1,5 @@
 {
-  "notes": "Initial regression gates calibrated against the v0.5.0 measured baseline. Long-term targets: 85% line, 80% branch, 85% function, 85% statement.",
+  "notes": "v0.5.3 regression gates. Workspaces that reached the long-term targets (85% line, 80% branch, 85% function, 85% statement) are gated at those targets or at a stronger existing floor. Workspaces still below a long-term target keep a measured regression floor.",
   "workspaces": {
     "@workspace/core": {
       "lines": 88,
@@ -8,13 +8,13 @@
     },
     "@workspace/providers": {
       "lines": 85,
-      "branches": 70,
-      "functions": 80
+      "branches": 77,
+      "functions": 85
     },
     "@workspace/llm": {
-      "lines": 75,
-      "branches": 75,
-      "functions": 70
+      "lines": 85,
+      "branches": 80,
+      "functions": 82
     },
     "@workspace/gateway-contracts": {
       "lines": 92,
@@ -22,36 +22,36 @@
       "functions": 92
     },
     "@workspace/gateway-client": {
-      "lines": 82,
-      "branches": 70,
-      "functions": 82
+      "lines": 85,
+      "branches": 80,
+      "functions": 85
     },
     "@workspace/agent-runtime": {
-      "lines": 80,
-      "branches": 70,
+      "lines": 85,
+      "branches": 75,
       "functions": 85
     },
     "poros-cli": {
       "lines": 88,
-      "branches": 50,
-      "functions": 82
+      "branches": 60,
+      "functions": 85
     },
     "poros-mcp": {
       "lines": 85,
-      "branches": 65,
-      "functions": 80
+      "branches": 80,
+      "functions": 85
     },
     "@workspace/gateway": {
       "lines": 85,
-      "branches": 72,
+      "branches": 77,
       "functions": 88,
       "statements": 85
     },
     "@workspace/mcp-worker": {
-      "lines": 84,
-      "branches": 74,
+      "lines": 85,
+      "branches": 80,
       "functions": 85,
-      "statements": 83
+      "statements": 85
     }
   },
   "highRiskModules": [
@@ -68,7 +68,11 @@
     {
       "name": "Gateway Auth & Authorization",
       "workspace": "@workspace/gateway",
-      "patterns": ["src/auth/", "src/middleware/auth.ts"],
+      "patterns": [
+        "src/auth/",
+        "src/middleware/auth.ts",
+        "src/execute/authorize-operation.ts"
+      ],
       "min": {
         "lines": 88,
         "branches": 80,
@@ -79,7 +83,11 @@
     {
       "name": "Gateway Rate Limit & Quota",
       "workspace": "@workspace/gateway",
-      "patterns": ["src/middleware/rate-limit.ts", "src/quota/"],
+      "patterns": [
+        "src/middleware/rate-limit.ts",
+        "src/quota/",
+        "src/execute/quota.ts"
+      ],
       "min": {
         "lines": 90,
         "branches": 75,
@@ -92,9 +100,8 @@
       "workspace": "@workspace/mcp-worker",
       "patterns": [
         "src/auth.ts",
-        "src/oauth.ts",
-        "src/oauth-provider.ts",
-        "src/oauth-state.ts",
+        "src/auth-",
+        "src/oauth",
         "src/middleware/security.ts"
       ],
       "min": {

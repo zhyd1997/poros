@@ -512,3 +512,46 @@ test("CLI validates scopeStrategy and distinguishes combined, budget-limited per
   assert.match(partialFail.stdout, /failed: community \(error\)/);
   assert.match(partialFail.stdout, /Senior Frontend Engineer/);
 });
+test("profile presets, text output, and valid execution flags stay within CLI bounds", (t) => {
+  const dir = workspace(t, {
+    ...demo,
+    profile: "quick",
+  });
+  const profiledRun = run(dir, [
+    "search",
+    "Frontend",
+    "--providers",
+    "mock",
+    "--format=json",
+  ]);
+  assert.ok([0, 3].includes(profiledRun.code), profiledRun.stderr);
+  const profiled = JSON.parse(profiledRun.stdout);
+  assert.ok(["complete", "partial"].includes(profiled.metadata.status));
+  assert.ok(profiled.opportunities.length >= 1);
+  const text = run(dir, ["search", "Frontend", "--providers", "mock"]);
+  assert.ok([0, 3].includes(text.code), text.stderr);
+  assert.match(text.stdout, /Frontend|Engineer|Poros|mock/i);
+  const limitedRun = run(dir, [
+    "search",
+    "Frontend",
+    "--providers",
+    "mock",
+    "--limit",
+    "1",
+    "--max-candidates",
+    "5",
+    "--page-size",
+    "1",
+    "--format=json",
+  ]);
+  assert.ok([0, 3].includes(limitedRun.code), limitedRun.stderr);
+  assert.equal(JSON.parse(limitedRun.stdout).opportunities.length, 1);
+  assert.equal(
+    json(
+      dir,
+      ["search", "Frontend", "--providers", "mock", "--limit", "100"],
+      2,
+    ).body.error.code,
+    "invalid-input",
+  );
+});
