@@ -1,6 +1,11 @@
 name: Check Lockfile Integrity
 
-on: push
+on:
+  push:
+    paths-ignore:
+      # Skill markdown does not affect the lockfile or peer dependency graph.
+      - "skills/**/*.md"
+      - "**/skills/**/*.md"
 
 permissions:
   contents: read

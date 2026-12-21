@@ -3,7 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      # Skill markdown is agent documentation and does not affect these jobs.
+      - "skills/**/*.md"
+      - "**/skills/**/*.md"
   pull_request:
+    paths-ignore:
+      - "skills/**/*.md"
+      - "**/skills/**/*.md"
 
 permissions:
   contents: read
