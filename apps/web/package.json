@@ -30,6 +30,6 @@
     "@types/react-dom": "19.2.3",
     "@workspace/db": "workspace:*",
     "@workspace/typescript-config": "workspace:*",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

@@ -32,6 +32,6 @@
     "@modelcontextprotocol/client": "^2.6.0",
     "@types/node": "^22.19.0",
     "@workspace/typescript-config": "workspace:*",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
