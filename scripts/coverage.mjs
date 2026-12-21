@@ -11,12 +11,19 @@
  *   node scripts/coverage.mjs [--report-only] [--workspace <name>] [--group <group>] [--out <path>]
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const THRESHOLDS_PATH = join(ROOT, "scripts", "coverage-thresholds.json");
+const METRICS = ["lines", "branches", "functions", "statements"];
 
 const WORKSPACES = [
   {
@@ -87,6 +94,7 @@ function parseArgs(argv) {
     workspaces: [],
     group: null,
     out: join(ROOT, "coverage", "summary.json"),
+    outExplicit: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -94,8 +102,10 @@ function parseArgs(argv) {
     else if (arg === "--workspace" && argv[i + 1])
       opts.workspaces.push(argv[++i]);
     else if (arg === "--group" && argv[i + 1]) opts.group = argv[++i];
-    else if (arg === "--out" && argv[i + 1])
+    else if (arg === "--out" && argv[i + 1]) {
       opts.out = resolve(ROOT, argv[++i]);
+      opts.outExplicit = true;
+    }
   }
   return opts;
 }
@@ -103,6 +113,22 @@ function parseArgs(argv) {
 function pct(covered, total) {
   if (total === 0) return 100;
   return Number(((covered / total) * 100).toFixed(2));
+}
+
+function isFiniteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function metricIssue(metric, label) {
+  if (metric == null) return `${label} is unavailable`;
+  if (
+    !isFiniteNumber(metric.pct) ||
+    !isFiniteNumber(metric.total) ||
+    !isFiniteNumber(metric.covered)
+  ) {
+    return `${label} is invalid or non-finite`;
+  }
+  return null;
 }
 
 function parseLcov(lcovText, workspaceDir) {
@@ -309,17 +335,93 @@ function formatPct(metric) {
   return `${metric.pct.toFixed(2)}%`;
 }
 
-function evaluateGates(results, thresholds) {
+export function loadThresholds(path = THRESHOLDS_PATH) {
+  if (!existsSync(path)) {
+    throw new Error(`Coverage threshold configuration is missing: ${path}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `Coverage threshold configuration is malformed: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Coverage threshold configuration must be a JSON object");
+  }
+  if (!parsed.workspaces || typeof parsed.workspaces !== "object") {
+    throw new Error(
+      "Coverage threshold configuration is missing a workspaces object",
+    );
+  }
+  if (
+    parsed.highRiskModules !== undefined &&
+    !Array.isArray(parsed.highRiskModules)
+  ) {
+    throw new Error(
+      "Coverage threshold configuration highRiskModules must be an array",
+    );
+  }
+  return parsed;
+}
+
+export function validateCoverageResults(results, selectedWorkspaces) {
   const failures = [];
   const byName = new Map(results.map((r) => [r.workspace, r]));
+  for (const ws of selectedWorkspaces) {
+    const res = byName.get(ws.name);
+    if (!res) {
+      failures.push(
+        `Selected workspace ${ws.name} produced no coverage result`,
+      );
+      continue;
+    }
+    if (!res.files || Object.keys(res.files).length === 0) {
+      failures.push(`${ws.name} unexpectedly produced no coverage files`);
+    }
+    for (const metric of ["lines", "branches", "functions"]) {
+      const issue = metricIssue(res.totals?.[metric], `${ws.name} ${metric}`);
+      if (issue) failures.push(issue);
+    }
+    if (ws.runner === "vitest") {
+      const issue = metricIssue(
+        res.totals?.statements,
+        `${ws.name} statements`,
+      );
+      if (issue) failures.push(issue);
+    }
+  }
+  return failures;
+}
+
+export function evaluateGates(results, thresholds, selectedWorkspaces = []) {
+  const failures = [];
+  const byName = new Map(results.map((r) => [r.workspace, r]));
+  const selectedNames = new Set(
+    (selectedWorkspaces.length > 0
+      ? selectedWorkspaces
+      : results.map((r) => ({ name: r.workspace }))
+    ).map((ws) => ws.name),
+  );
 
   for (const [wsName, min] of Object.entries(thresholds.workspaces ?? {})) {
+    if (!selectedNames.has(wsName)) continue;
     const res = byName.get(wsName);
-    if (!res) continue;
-    for (const metric of ["lines", "branches", "functions", "statements"]) {
+    if (!res) {
+      failures.push(
+        `Configured workspace ${wsName} is missing from coverage results`,
+      );
+      continue;
+    }
+    for (const metric of METRICS) {
       if (min[metric] === undefined) continue;
       const actual = res.totals[metric];
-      if (!actual) continue;
+      const issue = metricIssue(actual, `${wsName} ${metric}`);
+      if (issue) {
+        failures.push(issue);
+        continue;
+      }
       if (actual.pct < min[metric]) {
         failures.push(
           `${wsName} ${metric} coverage ${actual.pct.toFixed(2)}% < gate ${min[metric]}%`,
@@ -329,9 +431,15 @@ function evaluateGates(results, thresholds) {
   }
 
   for (const rule of thresholds.highRiskModules ?? []) {
+    if (!selectedNames.has(rule.workspace)) continue;
     const res = byName.get(rule.workspace);
-    if (!res) continue;
-    const matched = Object.entries(res.files).filter(([file]) =>
+    if (!res) {
+      failures.push(
+        `High-risk rule "${rule.name}" workspace ${rule.workspace} is missing from coverage results`,
+      );
+      continue;
+    }
+    const matched = Object.entries(res.files ?? {}).filter(([file]) =>
       rule.patterns.some((p) => file.startsWith(p) || file === p),
     );
     if (matched.length === 0) {
@@ -341,10 +449,14 @@ function evaluateGates(results, thresholds) {
       continue;
     }
     const agg = summarizeFiles(Object.fromEntries(matched));
-    for (const metric of ["lines", "branches", "functions", "statements"]) {
+    for (const metric of METRICS) {
       if (rule.min[metric] === undefined) continue;
       const actual = agg[metric];
-      if (!actual) continue;
+      const issue = metricIssue(actual, `High-risk [${rule.name}] ${metric}`);
+      if (issue) {
+        failures.push(issue);
+        continue;
+      }
       if (actual.pct < rule.min[metric]) {
         failures.push(
           `High-risk [${rule.name}] ${metric} coverage ${actual.pct.toFixed(2)}% < gate ${rule.min[metric]}%`,
@@ -356,73 +468,124 @@ function evaluateGates(results, thresholds) {
   return failures;
 }
 
-const opts = parseArgs(process.argv.slice(2));
-const selected = WORKSPACES.filter((ws) => {
-  if (opts.workspaces.length > 0) return opts.workspaces.includes(ws.name);
-  if (opts.group) return ws.group === opts.group;
-  return true;
-});
-
-if (selected.length === 0) {
-  console.error("No workspaces matched the selection.");
-  process.exit(1);
-}
-
-const results = [];
-for (const ws of selected) {
-  process.stdout.write(`Running coverage for ${ws.name} (${ws.runner})...\n`);
-  const res =
-    ws.runner === "node" ? runNodeCoverage(ws) : runVitestCoverage(ws);
-  results.push(res);
-}
-
-const allFiles = {};
-for (const r of results) {
-  for (const [f, stats] of Object.entries(r.files)) {
-    allFiles[`${r.dir}/${f}`] = stats;
+function writeCoverageSummary(results, overall, failures) {
+  const dest = process.env.GITHUB_STEP_SUMMARY;
+  if (!dest) return;
+  const lines = [
+    "## Coverage",
+    "",
+    "| Workspace | Lines | Branches | Functions | Statements |",
+    "| --- | ---: | ---: | ---: | ---: |",
+  ];
+  for (const result of results) {
+    lines.push(
+      `| ${result.workspace} | ${formatPct(result.totals.lines)} | ${formatPct(result.totals.branches)} | ${formatPct(result.totals.functions)} | ${formatPct(result.totals.statements)} |`,
+    );
   }
-}
-const overall = summarizeFiles(allFiles);
-
-console.log("\nPoros Coverage Summary");
-console.log("=".repeat(96));
-console.log(
-  `${"Workspace".padEnd(30)} ${"Runner".padEnd(16)} ${"Lines".padStart(10)} ${"Branches".padStart(10)} ${"Funcs".padStart(10)} ${"Stmts".padStart(10)}`,
-);
-console.log("-".repeat(96));
-for (const r of results) {
-  console.log(
-    `${r.workspace.padEnd(30)} ${r.runner.padEnd(16)} ${formatPct(r.totals.lines).padStart(10)} ${formatPct(r.totals.branches).padStart(10)} ${formatPct(r.totals.functions).padStart(10)} ${formatPct(r.totals.statements).padStart(10)}`,
+  lines.push(
+    `| TOTAL | ${formatPct(overall.lines)} | ${formatPct(overall.branches)} | ${formatPct(overall.functions)} | ${formatPct(overall.statements)} |`,
   );
+  lines.push("");
+  if (failures.length > 0) {
+    lines.push("Coverage gate failures:");
+    for (const failure of failures) lines.push(`- ${failure}`);
+    lines.push("");
+  }
+  appendFileSync(dest, `${lines.join("\n")}\n`);
 }
-console.log("-".repeat(96));
-console.log(
-  `${"TOTAL (selected)".padEnd(30)} ${"".padEnd(16)} ${formatPct(overall.lines).padStart(10)} ${formatPct(overall.branches).padStart(10)} ${formatPct(overall.functions).padStart(10)} ${formatPct(overall.statements).padStart(10)}`,
-);
-console.log("=".repeat(96));
 
-mkdirSync(dirname(opts.out), { recursive: true });
-writeFileSync(
-  opts.out,
-  JSON.stringify(
-    {
-      generatedAt: new Date().toISOString(),
-      overall,
-      workspaces: results,
-    },
-    null,
-    2,
-  ),
-);
-console.log(`Coverage report written to ${opts.out}`);
+function defaultOutPath(opts) {
+  if (opts.outExplicit) return opts.out;
+  if (opts.group) return join(ROOT, "coverage", `summary-${opts.group}.json`);
+  return opts.out;
+}
 
-if (!opts.reportOnly && existsSync(THRESHOLDS_PATH)) {
-  const thresholds = JSON.parse(readFileSync(THRESHOLDS_PATH, "utf8"));
-  const failures = evaluateGates(results, thresholds);
+export async function runCoverage(argv = process.argv.slice(2)) {
+  const opts = parseArgs(argv);
+  opts.out = defaultOutPath(opts);
+  const selected = WORKSPACES.filter((ws) => {
+    if (opts.workspaces.length > 0) return opts.workspaces.includes(ws.name);
+    if (opts.group) return ws.group === opts.group;
+    return true;
+  });
+
+  if (selected.length === 0) {
+    console.error("No workspaces matched the selection.");
+    process.exit(1);
+  }
+
+  const results = [];
+  for (const ws of selected) {
+    process.stdout.write(`Running coverage for ${ws.name} (${ws.runner})...\n`);
+    const res =
+      ws.runner === "node" ? runNodeCoverage(ws) : runVitestCoverage(ws);
+    results.push(res);
+  }
+
+  const allFiles = {};
+  for (const r of results) {
+    for (const [f, stats] of Object.entries(r.files)) {
+      allFiles[`${r.dir}/${f}`] = stats;
+    }
+  }
+  const overall = summarizeFiles(allFiles);
+
+  console.log("\nPoros Coverage Summary");
+  console.log("=".repeat(96));
+  console.log(
+    `${"Workspace".padEnd(30)} ${"Runner".padEnd(16)} ${"Lines".padStart(10)} ${"Branches".padStart(10)} ${"Funcs".padStart(10)} ${"Stmts".padStart(10)}`,
+  );
+  console.log("-".repeat(96));
+  for (const r of results) {
+    console.log(
+      `${r.workspace.padEnd(30)} ${r.runner.padEnd(16)} ${formatPct(r.totals.lines).padStart(10)} ${formatPct(r.totals.branches).padStart(10)} ${formatPct(r.totals.functions).padStart(10)} ${formatPct(r.totals.statements).padStart(10)}`,
+    );
+  }
+  console.log("-".repeat(96));
+  console.log(
+    `${"TOTAL (selected)".padEnd(30)} ${"".padEnd(16)} ${formatPct(overall.lines).padStart(10)} ${formatPct(overall.branches).padStart(10)} ${formatPct(overall.functions).padStart(10)} ${formatPct(overall.statements).padStart(10)}`,
+  );
+  console.log("=".repeat(96));
+
+  mkdirSync(dirname(opts.out), { recursive: true });
+  writeFileSync(
+    opts.out,
+    JSON.stringify(
+      {
+        generatedAt: new Date().toISOString(),
+        overall,
+        workspaces: results,
+      },
+      null,
+      2,
+    ),
+  );
+  console.log(`Coverage report written to ${opts.out}`);
+
+  const resultFailures = validateCoverageResults(results, selected);
+  let gateFailures = [];
+  if (!opts.reportOnly) {
+    const thresholds = loadThresholds(
+      process.env.COVERAGE_THRESHOLDS_PATH || THRESHOLDS_PATH,
+    );
+    gateFailures = evaluateGates(results, thresholds, selected);
+  }
+  const failures = [...resultFailures, ...gateFailures];
+  writeCoverageSummary(results, overall, failures);
   if (failures.length > 0) {
     console.error("\nCoverage quality gate failed:");
     for (const msg of failures) console.error(`  - ${msg}`);
     process.exit(1);
   }
-  console.log("\nAll coverage quality gates passed.");
+  if (!opts.reportOnly) {
+    console.log("\nAll coverage quality gates passed.");
+  }
+}
+
+const isDirectRun =
+  process.argv[1] &&
+  fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+
+if (isDirectRun) {
+  await runCoverage();
 }

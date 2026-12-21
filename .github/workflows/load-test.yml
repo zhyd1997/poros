@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   concurrent-load-test:
     name: Offline Concurrent Load Test (Synthetic & Local Workers)
@@ -25,26 +29,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install pnpm
-        uses: pnpm/setup@v3
-        with:
-          install: false
-
-      - name: Install Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22.21.1
-          cache: "pnpm"
-
-      - name: Install dependencies (frozen lockfile)
-        run: pnpm install --frozen-lockfile
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Build Poros libraries and workers
         run: |
-          pnpm --filter poros-cli... build
-          pnpm --filter poros-mcp... build
-          pnpm --filter @workspace/gateway build
-          pnpm --filter @workspace/mcp-worker build
+          pnpm --filter poros-cli... --filter poros-mcp... --filter @workspace/gateway --filter @workspace/mcp-worker build
 
       - name: Run concurrent load tests (zero paid API calls)
         env:

@@ -23,6 +23,7 @@
     "prepare": "husky",
     "test": "turbo test",
     "test:coverage": "node scripts/coverage.mjs",
+    "test:ci-scripts": "node --test scripts/*.test.mjs",
     "analyze:quality": "node scripts/analyze-quality.mjs --check",
     "security:scan": "node scripts/security-scan.mjs",
     "test:load": "node scripts/load-test.mjs",
