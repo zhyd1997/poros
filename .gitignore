@@ -25,6 +25,7 @@ coverage
 # Wrangler
 .wrangler/
 wrangler.production.local.jsonc
+principals.production.local.json
 
 # Vercel
 .vercel
