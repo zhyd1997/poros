@@ -422,6 +422,7 @@ pnpm install --frozen-lockfile
 pnpm --filter poros-cli... build
 pnpm test
 pnpm test:coverage
+pnpm test:ci-scripts
 pnpm analyze:quality
 pnpm security:scan
 pnpm test:load
@@ -429,6 +430,6 @@ pnpm lint
 pnpm typecheck
 ```
 
-Contributor conventions: [`AGENTS.md`](AGENTS.md). Quality engineering docs: [`docs/quality/overview.md`](docs/quality/overview.md). Architecture and provider docs: [`docs/`](docs/).
+Contributor conventions: [`AGENTS.md`](AGENTS.md). CI architecture: [`docs/ci.md`](docs/ci.md). Quality engineering docs: [`docs/quality/overview.md`](docs/quality/overview.md). Architecture and provider docs: [`docs/`](docs/).
 
 **License:** [MIT](LICENSE) © Yadong (Adam) Zhang

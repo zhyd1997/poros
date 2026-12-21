@@ -220,6 +220,8 @@ pnpm --filter @workspace/mcp-worker test:oauth-browser
 pnpm --filter @workspace/mcp-worker test:e2e
 ```
 
+CI runs the shared OAuth probe suite once through `test:e2e`. Use `test:oauth-browser` locally when debugging consent without the Worker integration path.
+
 ## Troubleshooting: CSP form-action and callback chains
 
 Chrome applies the consent document’s `form-action` directive to every hop of a redirect chain that begins as a form POST, and the console cites the original action URL. On the v0.4.0 consent page that policy was `form-action 'self' <callback-origin>`. `POST /authorize` is same-origin, so the credential POST is sent and the worker answers `303` to the registered redirect URI. When that URI is a relay that redirects to a second origin, Chrome cancels the rest of the chain. The DevTools text is:
