@@ -171,7 +171,7 @@ export async function resolveLaunchableChrome(options = {}) {
     "/usr/bin/chromium-browser",
     "/opt/google/chrome/chrome",
   );
-  for (const candidate of [...new Set(candidates.filter(Boolean))]) {
+  for (const candidate of new Set(candidates.filter(Boolean))) {
     if (!executableExists(candidate)) continue;
     try {
       const version = readChromeVersion(candidate);
