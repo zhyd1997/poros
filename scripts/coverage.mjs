@@ -119,8 +119,27 @@ function isFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isNonNegativeInteger(value) {
+  return Number.isInteger(value) && value >= 0;
+}
+
+function requiredMetricsForRunner(runner) {
+  return runner === "vitest"
+    ? ["lines", "branches", "functions", "statements"]
+    : ["lines", "branches", "functions"];
+}
+
+function workspaceByName(name) {
+  return WORKSPACES.find((ws) => ws.name === name);
+}
+
 function metricIssue(metric, label) {
   if (metric == null) return `${label} is unavailable`;
+  if (!isPlainObject(metric)) return `${label} is structurally invalid`;
   if (
     !isFiniteNumber(metric.pct) ||
     !isFiniteNumber(metric.total) ||
@@ -128,7 +147,51 @@ function metricIssue(metric, label) {
   ) {
     return `${label} is invalid or non-finite`;
   }
+  if (
+    !isNonNegativeInteger(metric.total) ||
+    !isNonNegativeInteger(metric.covered)
+  ) {
+    return `${label} counts must be finite nonnegative integers`;
+  }
+  if (metric.covered > metric.total) {
+    return `${label} covered count exceeds total`;
+  }
+  if (metric.pct < 0 || metric.pct > 100) {
+    return `${label} percentage is outside [0, 100]`;
+  }
+  const expected = pct(metric.covered, metric.total);
+  if (Math.abs(metric.pct - expected) > 0.05) {
+    return `${label} percentage ${metric.pct} is inconsistent with ${metric.covered}/${metric.total}`;
+  }
   return null;
+}
+
+function thresholdValueIssue(value, label) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return `${label} must be a finite number`;
+  }
+  if (value < 0 || value > 100) {
+    return `${label} must be within [0, 100]`;
+  }
+  return null;
+}
+
+function validateThresholdMap(map, runner, label) {
+  if (!isPlainObject(map) || Object.keys(map).length === 0) {
+    throw new Error(`${label} must be a nonempty threshold object`);
+  }
+  for (const metric of Object.keys(map)) {
+    if (!METRICS.includes(metric)) {
+      throw new Error(`${label} has unknown metric "${metric}"`);
+    }
+    const issue = thresholdValueIssue(map[metric], `${label} ${metric}`);
+    if (issue) throw new Error(issue);
+  }
+  for (const metric of requiredMetricsForRunner(runner)) {
+    if (map[metric] === undefined) {
+      throw new Error(`${label} is missing required metric "${metric}"`);
+    }
+  }
 }
 
 function parseLcov(lcovText, workspaceDir) {
@@ -350,10 +413,29 @@ export function loadThresholds(path = THRESHOLDS_PATH) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Coverage threshold configuration must be a JSON object");
   }
-  if (!parsed.workspaces || typeof parsed.workspaces !== "object") {
+  if (
+    !isPlainObject(parsed.workspaces) ||
+    Object.keys(parsed.workspaces).length === 0
+  ) {
     throw new Error(
-      "Coverage threshold configuration is missing a workspaces object",
+      "Coverage threshold configuration workspaces must be a nonempty object",
     );
+  }
+  for (const [wsName, min] of Object.entries(parsed.workspaces)) {
+    const ws = workspaceByName(wsName);
+    if (!ws) {
+      throw new Error(
+        `Coverage threshold configuration has unknown workspace "${wsName}"`,
+      );
+    }
+    validateThresholdMap(min, ws.runner, `workspace ${wsName}`);
+  }
+  for (const ws of WORKSPACES) {
+    if (!parsed.workspaces[ws.name]) {
+      throw new Error(
+        `Coverage threshold configuration is missing workspace "${ws.name}"`,
+      );
+    }
   }
   if (
     parsed.highRiskModules !== undefined &&
@@ -362,6 +444,28 @@ export function loadThresholds(path = THRESHOLDS_PATH) {
     throw new Error(
       "Coverage threshold configuration highRiskModules must be an array",
     );
+  }
+  for (const [index, rule] of (parsed.highRiskModules ?? []).entries()) {
+    const label = `highRiskModules[${index}]`;
+    if (!isPlainObject(rule)) {
+      throw new Error(`${label} must be an object`);
+    }
+    if (typeof rule.name !== "string" || rule.name.trim() === "") {
+      throw new Error(`${label} must have a nonempty name`);
+    }
+    const ws = workspaceByName(rule.workspace);
+    if (!ws) {
+      throw new Error(`${label} has unknown workspace "${rule.workspace}"`);
+    }
+    if (!Array.isArray(rule.patterns) || rule.patterns.length === 0) {
+      throw new Error(`${label} patterns must be a nonempty array`);
+    }
+    for (const pattern of rule.patterns) {
+      if (typeof pattern !== "string" || pattern.trim() === "") {
+        throw new Error(`${label} patterns must be nonempty strings`);
+      }
+    }
+    validateThresholdMap(rule.min, ws.runner, `${label} min`);
   }
   return parsed;
 }
@@ -377,18 +481,34 @@ export function validateCoverageResults(results, selectedWorkspaces) {
       );
       continue;
     }
-    if (!res.files || Object.keys(res.files).length === 0) {
+    if (!isPlainObject(res.files) || Object.keys(res.files).length === 0) {
       failures.push(`${ws.name} unexpectedly produced no coverage files`);
+      continue;
     }
-    for (const metric of ["lines", "branches", "functions"]) {
+    for (const [file, stats] of Object.entries(res.files)) {
+      if (!isPlainObject(stats)) {
+        failures.push(
+          `${ws.name} ${file} coverage entry is structurally invalid`,
+        );
+        continue;
+      }
+      for (const metric of requiredMetricsForRunner(ws.runner)) {
+        const issue = metricIssue(
+          stats[metric],
+          `${ws.name} ${file} ${metric}`,
+        );
+        if (issue) failures.push(issue);
+      }
+      if (ws.runner !== "vitest" && stats.statements != null) {
+        const issue = metricIssue(
+          stats.statements,
+          `${ws.name} ${file} statements`,
+        );
+        if (issue) failures.push(issue);
+      }
+    }
+    for (const metric of requiredMetricsForRunner(ws.runner)) {
       const issue = metricIssue(res.totals?.[metric], `${ws.name} ${metric}`);
-      if (issue) failures.push(issue);
-    }
-    if (ws.runner === "vitest") {
-      const issue = metricIssue(
-        res.totals?.statements,
-        `${ws.name} statements`,
-      );
       if (issue) failures.push(issue);
     }
   }
@@ -404,6 +524,14 @@ export function evaluateGates(results, thresholds, selectedWorkspaces = []) {
       : results.map((r) => ({ name: r.workspace }))
     ).map((ws) => ws.name),
   );
+
+  for (const wsName of selectedNames) {
+    if (!thresholds.workspaces?.[wsName]) {
+      failures.push(
+        `Selected workspace ${wsName} has no applicable threshold definition`,
+      );
+    }
+  }
 
   for (const [wsName, min] of Object.entries(thresholds.workspaces ?? {})) {
     if (!selectedNames.has(wsName)) continue;

@@ -97,6 +97,7 @@ test("documentation-only and skills markdown-only skip application jobs", () => 
   assert.equal(docs.jobs.quality, true);
   const skills = classifyChanges(["skills/poros/SKILL.md"]);
   assert.equal(skills.jobs.mcp, false);
+  assert.equal(skills.jobs.quality, true);
   assert.equal(skills.reason, "skills markdown only");
 });
 

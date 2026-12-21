@@ -3,20 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      # Skill markdown is agent documentation and does not affect these jobs.
-      - "skills/**/*.md"
-      - "**/skills/**/*.md"
   pull_request:
-    paths-ignore:
-      - "skills/**/*.md"
-      - "**/skills/**/*.md"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -32,6 +25,7 @@ jobs:
       quality: ${{ steps.detect.outputs.quality }}
       lockfile: ${{ steps.detect.outputs.lockfile }}
       full: ${{ steps.detect.outputs.full }}
+      fallback: ${{ steps.detect.outputs.fallback }}
       reason: ${{ steps.detect.outputs.reason }}
 
     steps:
@@ -75,7 +69,7 @@ jobs:
 
       - name: Upload search-engine coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-search-engine
           path: |
@@ -118,7 +112,7 @@ jobs:
 
       - name: Dependency Review (Pull Requests)
         if: github.event_name == 'pull_request'
-        uses: actions/dependency-review-action@v4
+        uses: actions/dependency-review-action@v5
         with:
           fail-on-severity: high
 
@@ -170,7 +164,7 @@ jobs:
 
       - name: Upload gateway coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-gateway
           path: |
@@ -216,7 +210,7 @@ jobs:
 
       - name: Upload MCP coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-mcp
           path: |
@@ -269,6 +263,7 @@ jobs:
           install-dependencies: true
 
       - name: Validate fallback Chrome
+        id: chrome-fallback
         if: steps.chrome.outputs.found != 'true'
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
@@ -277,12 +272,12 @@ jobs:
 
       - name: Run offline end-to-end MCP (stdio + HTTP Worker) to local Gateway Worker parity check
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.path || steps.setup-chrome.outputs.chrome-path }}
+          CHROME_PATH: ${{ steps.chrome-fallback.outputs.path || steps.chrome.outputs.path }}
         run: pnpm --filter @workspace/mcp-worker test:e2e
 
       - name: Upload OAuth browser diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: oauth-ui-diagnostics
           path: .artifacts/oauth-ui
@@ -304,7 +299,7 @@ jobs:
         uses: ./.github/actions/setup-workspace
 
       - name: Cache Next.js build artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: apps/web/.next/cache
           key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/**', 'packages/ui/**', 'packages/db/**') }}
@@ -349,6 +344,8 @@ jobs:
       - name: Evaluate required CI jobs
         env:
           DETECT_RESULT: ${{ needs.detect.result }}
+          DETECT_FULL: ${{ needs.detect.outputs.full }}
+          DETECT_FALLBACK: ${{ needs.detect.outputs.fallback }}
           SEARCH_RESULT: ${{ needs.search-engine.result }}
           SEARCH_REQUIRED: ${{ needs.detect.outputs.search }}
           GATEWAY_RESULT: ${{ needs.gateway.result }}

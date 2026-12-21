@@ -3,15 +3,8 @@ name: CodeQL
 on:
   push:
     branches: [main]
-    paths-ignore:
-      # Skill markdown is not JavaScript/TypeScript and does not need CodeQL.
-      - "skills/**/*.md"
-      - "**/skills/**/*.md"
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "skills/**/*.md"
-      - "**/skills/**/*.md"
   schedule:
     - cron: "30 6 * * 1"
 
@@ -21,7 +14,7 @@ permissions:
   security-events: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

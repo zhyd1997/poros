@@ -1,74 +1,151 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluateCiResult } from "./evaluate-ci-result.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { collectFromEnv, evaluateCiResult } from "./evaluate-ci-result.mjs";
 
-function jobs(overrides = {}) {
-  const base = {
-    search: { result: "success", required: true },
-    gateway: { result: "success", required: true },
-    mcp: { result: "success", required: true },
-    web: { result: "skipped", required: false },
-    quality: { result: "success", required: true },
-    lockfile: { result: "skipped", required: false },
+const script = fileURLToPath(
+  new URL("./evaluate-ci-result.mjs", import.meta.url),
+);
+
+function completeEnv(overrides = {}) {
+  return {
+    DETECT_RESULT: "success",
+    DETECT_FULL: "false",
+    DETECT_FALLBACK: "false",
+    SEARCH_RESULT: "success",
+    SEARCH_REQUIRED: "true",
+    GATEWAY_RESULT: "success",
+    GATEWAY_REQUIRED: "true",
+    MCP_RESULT: "success",
+    MCP_REQUIRED: "true",
+    WEB_RESULT: "skipped",
+    WEB_REQUIRED: "false",
+    QUALITY_RESULT: "success",
+    QUALITY_REQUIRED: "true",
+    LOCKFILE_RESULT: "skipped",
+    LOCKFILE_REQUIRED: "false",
+    ...overrides,
   };
-  return Object.entries({ ...base, ...overrides }).map(([name, value]) => ({
-    name,
-    ...value,
-  }));
 }
 
-test("passes when required jobs succeed and optional jobs skip", () => {
-  const evaluation = evaluateCiResult({
-    detectResult: "success",
-    jobs: jobs(),
+function evaluateEnv(env) {
+  return evaluateCiResult(collectFromEnv(env));
+}
+
+function runCli(env) {
+  return spawnSync(process.execPath, [script], {
+    encoding: "utf8",
+    env: { ...process.env, ...env },
   });
+}
+
+test("successful complete validation passes", () => {
+  const evaluation = evaluateEnv(completeEnv());
   assert.equal(evaluation.ok, true);
+  assert.equal(runCli(completeEnv()).status, 0);
 });
 
-test("fails when a required upstream job fails", () => {
+test("missing WEB_REQUIRED with a skipped Web job fails", () => {
+  const env = completeEnv();
+  delete env.WEB_REQUIRED;
+  const evaluation = evaluateEnv(env);
+  assert.equal(evaluation.ok, false);
+  assert.match(evaluation.failures.join("\n"), /WEB_REQUIRED is missing/);
+  assert.notEqual(runCli(env).status, 0);
+});
+
+test("missing MCP_REQUIRED fails", () => {
+  const env = completeEnv();
+  delete env.MCP_REQUIRED;
+  const evaluation = evaluateEnv(env);
+  assert.equal(evaluation.ok, false);
+  assert.match(evaluation.failures.join("\n"), /MCP_REQUIRED is missing/);
+});
+
+test("empty required flags fail", () => {
+  const evaluation = evaluateEnv(completeEnv({ WEB_REQUIRED: "" }));
+  assert.equal(evaluation.ok, false);
+  assert.match(evaluation.failures.join("\n"), /WEB_REQUIRED is empty/);
+});
+
+test("invalid required flags fail", () => {
+  const evaluation = evaluateEnv(completeEnv({ WEB_REQUIRED: "yes" }));
+  assert.equal(evaluation.ok, false);
+  assert.match(evaluation.failures.join("\n"), /WEB_REQUIRED is malformed/);
+});
+
+test("missing upstream results fail", () => {
+  const env = completeEnv();
+  delete env.MCP_RESULT;
+  const evaluation = evaluateEnv(env);
+  assert.equal(evaluation.ok, false);
+  assert.match(evaluation.failures.join("\n"), /MCP_RESULT is missing/);
+});
+
+test("unexpected result values fail", () => {
+  const evaluation = evaluateEnv(completeEnv({ MCP_RESULT: "neutral" }));
+  assert.equal(evaluation.ok, false);
+  assert.match(evaluation.failures.join("\n"), /unexpected value/);
+});
+
+test("missing validation groups fail", () => {
   const evaluation = evaluateCiResult({
     detectResult: "success",
-    jobs: jobs({ mcp: { result: "failure", required: true } }),
+    detectFull: false,
+    detectFallback: false,
+    jobs: [
+      { name: "search", result: "success", required: true },
+      { name: "gateway", result: "success", required: true },
+    ],
   });
   assert.equal(evaluation.ok, false);
-  assert.match(evaluation.failures.join("\n"), /mcp finished with result/);
+  assert.match(
+    evaluation.failures.join("\n"),
+    /validation group mcp is missing/,
+  );
 });
 
-test("allows intentionally skipped upstream jobs", () => {
-  const evaluation = evaluateCiResult({
-    detectResult: "success",
-    jobs: jobs({
-      search: { result: "skipped", required: false },
-      gateway: { result: "skipped", required: false },
-      mcp: { result: "skipped", required: false },
-      web: { result: "success", required: true },
-    }),
-  });
-  assert.equal(evaluation.ok, true);
-});
-
-test("fails when a selected required job is unexpectedly skipped", () => {
-  const evaluation = evaluateCiResult({
-    detectResult: "success",
-    jobs: jobs({ web: { result: "skipped", required: true } }),
-  });
+test("required job unexpectedly skipped fails", () => {
+  const evaluation = evaluateEnv(
+    completeEnv({ WEB_RESULT: "skipped", WEB_REQUIRED: "true" }),
+  );
   assert.equal(evaluation.ok, false);
   assert.match(evaluation.failures.join("\n"), /web was required but skipped/);
 });
 
-test("fails when change detection fails", () => {
-  const evaluation = evaluateCiResult({
-    detectResult: "failure",
-    jobs: jobs(),
-  });
-  assert.equal(evaluation.ok, false);
+test("explicitly optional job skipped passes", () => {
+  const evaluation = evaluateEnv(
+    completeEnv({
+      SEARCH_RESULT: "skipped",
+      SEARCH_REQUIRED: "false",
+      GATEWAY_RESULT: "skipped",
+      GATEWAY_REQUIRED: "false",
+      MCP_RESULT: "skipped",
+      MCP_REQUIRED: "false",
+      WEB_RESULT: "success",
+      WEB_REQUIRED: "true",
+    }),
+  );
+  assert.equal(evaluation.ok, true);
 });
 
-test("does not treat cancelled jobs as success", () => {
-  const evaluation = evaluateCiResult({
-    detectResult: "success",
-    jobs: jobs({ search: { result: "cancelled", required: true } }),
-  });
+test("failed detection fails", () => {
+  const evaluation = evaluateEnv(completeEnv({ DETECT_RESULT: "failure" }));
+  assert.equal(evaluation.ok, false);
+  assert.match(evaluation.failures.join("\n"), /change detection finished/);
+});
+
+test("canceled upstream job fails", () => {
+  const evaluation = evaluateEnv(completeEnv({ SEARCH_RESULT: "cancelled" }));
   assert.equal(evaluation.ok, false);
   assert.match(evaluation.failures.join("\n"), /cancelled/);
+});
+
+test("incomplete detection outputs fail even when detection reports success", () => {
+  const env = completeEnv();
+  delete env.DETECT_FULL;
+  const evaluation = evaluateEnv(env);
+  assert.equal(evaluation.ok, false);
+  assert.match(evaluation.failures.join("\n"), /DETECT_FULL is missing/);
 });
