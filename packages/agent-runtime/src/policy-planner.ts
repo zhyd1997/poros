@@ -59,24 +59,28 @@ function resolveDefaultProviderTimeouts(
   const resolved: Record<string, number> = {
     ...boundedPolicy.providerTimeouts,
   };
-  if (rawExecution?.timeoutMs !== undefined) {
-    return Object.keys(resolved).length > 0 ? resolved : undefined;
-  }
+  const allowDescriptorExtensions = rawExecution?.timeoutMs === undefined;
   for (const providerId of selectedProviders) {
     if (resolved[providerId] !== undefined) continue;
-    const descriptor = findBuiltInProvider(providerId);
-    if (!descriptor?.defaultTimeoutMs) continue;
     const ceiling = providerTimeoutCeilingFor(bounds, providerId);
-    if (
-      descriptor.defaultTimeoutMs > boundedPolicy.timeoutMs &&
-      ceiling > boundedPolicy.timeoutMs
-    ) {
-      resolved[providerId] = Math.min(
-        descriptor.defaultTimeoutMs,
-        ceiling,
-        bounds.maxProviderTimeoutMs,
-        boundedPolicy.deadlineMs,
-      );
+    if (allowDescriptorExtensions) {
+      const descriptor = findBuiltInProvider(providerId);
+      if (
+        descriptor?.defaultTimeoutMs &&
+        descriptor.defaultTimeoutMs > boundedPolicy.timeoutMs &&
+        ceiling > boundedPolicy.timeoutMs
+      ) {
+        resolved[providerId] = Math.min(
+          descriptor.defaultTimeoutMs,
+          ceiling,
+          bounds.maxProviderTimeoutMs,
+          boundedPolicy.deadlineMs,
+        );
+        continue;
+      }
+    }
+    if (ceiling < boundedPolicy.timeoutMs) {
+      resolved[providerId] = Math.min(ceiling, boundedPolicy.deadlineMs);
     }
   }
   return Object.keys(resolved).length > 0 ? resolved : undefined;
