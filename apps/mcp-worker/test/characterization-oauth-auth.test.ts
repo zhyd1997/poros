@@ -79,8 +79,29 @@ describe("MCP Worker OAuth & auth characterization", () => {
       ),
     ).toBe(false);
     expect(serializeInlineScript("</script>&\u2028\u2029")).toBe(
-      '"\\u003c/script>\\u0026\\u2028\\u2029"'.replace(">", "\\u003e"),
+      '"\\u003c/script\\u003e\\u0026\\u2028\\u2029"',
     );
+    expect(serializeInlineScript("<<>>&&")).toBe(
+      '"\\u003c\\u003c\\u003e\\u003e\\u0026\\u0026"',
+    );
+    expect(serializeInlineScript("</script></script><!--<script>")).toBe(
+      '"\\u003c/script\\u003e\\u003c/script\\u003e\\u003c!--\\u003cscript\\u003e"',
+    );
+    expect(serializeInlineScript("a&b&amp;&c")).toBe(
+      '"a\\u0026b\\u0026amp;\\u0026c"',
+    );
+    expect(serializeInlineScript("a\u2028b\u2028c")).toBe(
+      '"a\\u2028b\\u2028c"',
+    );
+    expect(serializeInlineScript("a\u2029b\u2029c")).toBe(
+      '"a\\u2029b\\u2029c"',
+    );
+    const mixed = "</script>&\u2028<svg>\u2029&</script>";
+    const serialized = serializeInlineScript(mixed);
+    expect(serialized).toBe(
+      '"\\u003c/script\\u003e\\u0026\\u2028\\u003csvg\\u003e\\u2029\\u0026\\u003c/script\\u003e"',
+    );
+    expect(JSON.parse(serialized)).toBe(mixed);
   });
 
   it("returns 405 with Allow: POST on GET/DELETE /mcp without invoking Gateway execute", async () => {
