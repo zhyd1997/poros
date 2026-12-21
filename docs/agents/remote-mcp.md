@@ -112,7 +112,7 @@ OAuth routes exist only when `MCP_AUTH_MODE` is `oauth` or `hybrid`. Sequence di
 2. Copy `apps/mcp-worker/.dev.vars.example` to `apps/mcp-worker/.dev.vars` (never commit `.dev.vars`).
 3. Build workspace dependencies and start the MCP Worker:
    ```sh
-   pnpm --filter poros-mcp... build
+   pnpm --filter "@workspace/mcp-worker^..." build
    pnpm --filter @workspace/mcp-worker dev
    ```
 
@@ -164,7 +164,7 @@ Deploy both Workers from the **same git revision**. Deployment is ordered but no
    ```
 2. **Validate `apps/mcp-worker` production config** (verify `env.GATEWAY (poros-gateway-production)`, `MCP_GATEWAY_TRANSPORT="service-binding"`, and inherited `compatibility_flags: ["global_fetch_strictly_public"]`):
    ```sh
-   pnpm --filter poros-mcp... build
+   pnpm --filter "@workspace/mcp-worker^..." build
    pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production --outdir dist
    ```
 3. **Deploy `apps/mcp-worker`** when approved by an operator:

@@ -31,7 +31,7 @@ Output is printed as a unified summary table and written to `coverage/summary.js
 
 ## Measured Coverage & Enforced Gates (`v0.5.3`)
 
-Thresholds live in [`scripts/coverage-thresholds.json`](../../scripts/coverage-thresholds.json). Existing ratified thresholds are preserved without excluding any source files. `@workspace/mcp-server` reuses the previous `poros-mcp` gates (`85 / 72 / 85`).
+Thresholds live in [`scripts/coverage-thresholds.json`](../../scripts/coverage-thresholds.json). Existing ratified thresholds are preserved without excluding any source files. `@workspace/mcp-server` owns shared MCP formatting and server branches and reuses the previous `poros-mcp` gates (`85 / 72 / 85`). `poros-mcp` now measures the local stdio transport only and keeps the same gates.
 
 | Workspace                      | Measured Lines | Measured Branches | Measured Functions |  Measured Statements | Enforced Gate (L/B/F/S) |
 | ------------------------------ | -------------: | ----------------: | -----------------: | -------------------: | ----------------------- |

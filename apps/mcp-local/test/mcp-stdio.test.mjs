@@ -26,6 +26,107 @@ function runCliJson(args, env) {
   });
 }
 
+function isChildClosed(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function trackChild(child) {
+  let stderr = "";
+  const stderrWaiters = new Set();
+  if (child.stderr) {
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+      for (const waiter of stderrWaiters) waiter();
+    });
+  }
+
+  const closed = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({ code, signal }));
+  });
+
+  return {
+    child,
+    closed,
+    get stderr() {
+      return stderr;
+    },
+    waitForStderr(predicate, timeoutMs, message) {
+      if (predicate(stderr)) return Promise.resolve(stderr);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new Error(message));
+        }, timeoutMs);
+        const check = () => {
+          if (!predicate(stderr)) return;
+          cleanup();
+          resolve(stderr);
+        };
+        const cleanup = () => {
+          clearTimeout(timer);
+          stderrWaiters.delete(check);
+        };
+        stderrWaiters.add(check);
+      });
+    },
+  };
+}
+
+function waitForTrackedClose(tracked, timeoutMs, message) {
+  if (isChildClosed(tracked.child)) {
+    return Promise.resolve({
+      code: tracked.child.exitCode,
+      signal: tracked.child.signalCode,
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(message));
+    }, timeoutMs);
+    const onClose = (result) => {
+      cleanup();
+      resolve(result);
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+    };
+    tracked.closed.then(onClose, onError);
+  });
+}
+
+async function stopChild(tracked, { termMs = 2000, killMs = 2000 } = {}) {
+  const { child } = tracked;
+  if (isChildClosed(child)) {
+    return waitForTrackedClose(tracked, killMs, "Child close wait timed out");
+  }
+  child.kill("SIGTERM");
+  try {
+    return await waitForTrackedClose(
+      tracked,
+      termMs,
+      "SIGTERM shutdown timed out",
+    );
+  } catch (error) {
+    if (!isChildClosed(child)) child.kill("SIGKILL");
+    try {
+      return await waitForTrackedClose(
+        tracked,
+        killMs,
+        "SIGKILL shutdown timed out",
+      );
+    } catch {
+      throw error;
+    }
+  }
+}
+
 function cleanEnv(overrides = {}) {
   const env = { ...process.env };
   delete env.POROS_EXECUTION_MODE;
@@ -393,51 +494,41 @@ test("stdio MCP shuts down gracefully on SIGTERM and aborts in-flight gateway se
 });
 
 test("stdio MCP exits with code 2 when execution mode is invalid", async () => {
-  const child = spawn(process.execPath, [mcpBin], {
-    env: cleanEnv({ POROS_EXECUTION_MODE: "not-a-mode" }),
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk;
-  });
-  const exitCode = await new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error("Invalid mode startup timed out")),
+  const tracked = trackChild(
+    spawn(process.execPath, [mcpBin], {
+      env: cleanEnv({ POROS_EXECUTION_MODE: "not-a-mode" }),
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
+  try {
+    const { code } = await waitForTrackedClose(
+      tracked,
       5000,
+      "Invalid mode startup timed out",
     );
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve(code);
-    });
-  });
-  assert.equal(exitCode, 2);
-  assert.match(stderr, /\[poros-mcp\].*Invalid POROS_EXECUTION_MODE/);
+    assert.equal(code, 2);
+    assert.match(tracked.stderr, /\[poros-mcp\].*Invalid POROS_EXECUTION_MODE/);
+  } finally {
+    await stopChild(tracked);
+  }
 });
 
 test("stdio MCP reports transport errors for malformed JSON-RPC input", async () => {
-  const child = spawn(process.execPath, [mcpBin], {
-    env: cleanEnv({ POROS_EXECUTION_MODE: "fixture" }),
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk;
-  });
+  const tracked = trackChild(
+    spawn(process.execPath, [mcpBin], {
+      env: cleanEnv({ POROS_EXECUTION_MODE: "fixture" }),
+      stdio: ["pipe", "pipe", "pipe"],
+    }),
+  );
   try {
-    child.stdin.write('{"not":"a json-rpc message"}\n');
-    const started = Date.now();
-    while (
-      !stderr.includes("Transport error:") &&
-      Date.now() - started < 4000
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    assert.match(stderr, /\[poros-mcp\] Transport error:/);
+    tracked.child.stdin.write('{"not":"a json-rpc message"}\n');
+    await tracked.waitForStderr(
+      (stderr) => stderr.includes("Transport error:"),
+      4000,
+      "Timed out waiting for stdio transport error",
+    );
+    assert.match(tracked.stderr, /\[poros-mcp\] Transport error:/);
   } finally {
-    child.kill("SIGTERM");
-    await new Promise((resolve) => child.on("close", resolve));
+    await stopChild(tracked);
   }
 });

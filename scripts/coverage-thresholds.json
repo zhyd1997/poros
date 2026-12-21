@@ -1,5 +1,5 @@
 {
-  "notes": "Calibrated for v0.5.3. Target: >=85% lines, >=80% branches, >=85% functions, >=85% statements (Workers). Stronger legacy thresholds preserved. poros-cli (65.05% B) and poros-mcp (74.05% B) are ratified just below measured coverage due to Node V8 subprocess branch tracking and full MCP transport formatting branches; no source files are excluded.",
+  "notes": "Calibrated for v0.5.3. Target: >=85% lines, >=80% branches, >=85% functions, >=85% statements (Workers). Stronger legacy thresholds preserved. poros-cli remains below the default branch target because Node V8 subprocess tracking under-counts CLI branches. Shared MCP formatting and server branches now belong to @workspace/mcp-server; poros-mcp covers the local stdio transport. Both MCP packages keep the previously ratified branch floor. No source files are excluded.",
   "workspaces": {
     "@workspace/core": {
       "lines": 88,
