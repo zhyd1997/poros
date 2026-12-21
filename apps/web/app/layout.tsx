@@ -24,7 +24,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <meta name="apple-mobile-web-app-title" content="Velokit" />
+      <meta name="apple-mobile-web-app-title" content="Poros" />
 
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}

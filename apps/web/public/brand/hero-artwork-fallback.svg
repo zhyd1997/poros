@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" fill="none" aria-hidden="true">
+  <defs>
+    <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#ddd9d2"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="520" fill="#f9f9f8"/>
+  <rect width="800" height="520" fill="url(#dots)"/>
+  <g opacity="0.85">
+    <circle cx="520" cy="210" r="2" fill="#111"/>
+    <circle cx="540" cy="200" r="2" fill="#ff4d00"/>
+    <circle cx="560" cy="195" r="2" fill="#ff4d00"/>
+    <circle cx="580" cy="205" r="2" fill="#111"/>
+    <circle cx="500" cy="230" r="2" fill="#111"/>
+    <circle cx="520" cy="240" r="2" fill="#ff6a22"/>
+    <circle cx="545" cy="250" r="2" fill="#ff4d00"/>
+    <circle cx="570" cy="260" r="2" fill="#111"/>
+    <circle cx="420" cy="280" r="2" fill="#111"/>
+    <circle cx="400" cy="300" r="2" fill="#ff4d00"/>
+    <circle cx="380" cy="320" r="2" fill="#111"/>
+    <circle cx="360" cy="340" r="2" fill="#ff6a22"/>
+    <circle cx="200" cy="380" r="2" fill="#111"/>
+    <circle cx="220" cy="360" r="2" fill="#ff4d00"/>
+    <circle cx="240" cy="340" r="2" fill="#111"/>
+  </g>
+  <text x="620" y="470" fill="#9c9890" font-family="ui-monospace, monospace" font-size="12" letter-spacing="3">FIG.01 / POROS</text>
+</svg>

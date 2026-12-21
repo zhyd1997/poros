@@ -25,6 +25,8 @@
     "**/.next/**",
     "**/dist/**",
     "**/generated/**",
-    "**/coverage/**"
+    "**/coverage/**",
+    "apps/web/.agents/**",
+    "apps/web/.claude/**"
   ]
 }

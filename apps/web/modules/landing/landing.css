@@ -1,0 +1,67 @@
+.poros-landing {
+  --poros-bg: #f9f9f8;
+  --poros-charcoal: #111111;
+  --poros-charcoal-muted: #5c5c5a;
+  --poros-border: #e6e4e0;
+  --poros-vermilion: #ff4d00;
+  --poros-vermilion-soft: #fff1eb;
+  --poros-panel: #f3f2ef;
+  --poros-charcoal-band: #141414;
+
+  background: var(--poros-bg);
+  color: var(--poros-charcoal);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+.poros-landing a {
+  color: inherit;
+}
+
+.poros-landing .poros-section-border {
+  border-color: var(--poros-border);
+}
+
+.poros-landing .poros-label {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.poros-landing .poros-accent-dot {
+  color: var(--poros-vermilion);
+}
+
+.poros-landing .poros-link-accent {
+  color: var(--poros-vermilion);
+}
+
+.poros-landing .poros-btn-primary {
+  background: var(--poros-charcoal);
+  color: #fff;
+}
+
+.poros-landing .poros-btn-primary:hover {
+  opacity: 0.92;
+}
+
+.poros-landing .poros-btn-secondary {
+  background: #fff;
+  border: 1px solid var(--poros-charcoal);
+  color: var(--poros-charcoal);
+}
+
+.poros-landing .poros-btn-secondary:hover {
+  background: #fafafa;
+}
+
+.poros-landing .poros-dot-grid {
+  background-image: radial-gradient(circle, #ddd9d2 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .poros-landing .poros-motion-only {
+    display: none !important;
+  }
+}
