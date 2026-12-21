@@ -27,7 +27,7 @@ node scripts/coverage.mjs --group mcp
 node scripts/coverage.mjs --workspace @workspace/core
 ```
 
-Output is printed as a unified summary table and written to `coverage/summary.json`.
+Output is printed as a unified summary table and written to `coverage/summary.json`, or `coverage/summary-<group>.json` when `--group` is set. CI uploads those reports as group-specific artifacts and fails if the threshold file is missing, malformed, or if a selected workspace produces empty or invalid coverage.
 
 ## Measured Coverage & Enforced Gates (`v0.5.3`)
 

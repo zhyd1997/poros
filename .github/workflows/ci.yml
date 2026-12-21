@@ -3,40 +3,57 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      # Skill markdown is agent documentation and does not affect these jobs.
-      - "skills/**/*.md"
-      - "**/skills/**/*.md"
   pull_request:
-    paths-ignore:
-      - "skills/**/*.md"
-      - "**/skills/**/*.md"
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  detect:
+    name: Detect Affected Workspaces
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      search: ${{ steps.detect.outputs.search }}
+      gateway: ${{ steps.detect.outputs.gateway }}
+      mcp: ${{ steps.detect.outputs.mcp }}
+      web: ${{ steps.detect.outputs.web }}
+      quality: ${{ steps.detect.outputs.quality }}
+      lockfile: ${{ steps.detect.outputs.lockfile }}
+      full: ${{ steps.detect.outputs.full }}
+      fallback: ${{ steps.detect.outputs.fallback }}
+      reason: ${{ steps.detect.outputs.reason }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Detect affected validation groups
+        id: detect
+        env:
+          POROS_CI_BASE: ${{ github.event.pull_request.base.sha }}
+          POROS_CI_HEAD: ${{ github.sha }}
+        run: node scripts/detect-affected.mjs
+
   search-engine:
     name: Standalone Search Engine
+    needs: detect
+    if: needs.detect.outputs.search == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 8
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install pnpm
-        uses: pnpm/setup@v3
-        with:
-          install: false
-
-      - name: Install Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22.21.1
-          cache: "pnpm"
-
-      - name: Install dependencies (frozen lockfile)
-        run: pnpm install --frozen-lockfile
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Build search libraries and CLI
         run: pnpm --filter poros-cli... build
@@ -50,6 +67,20 @@ jobs:
       - name: Run offline unit, contract, PBT, and CLI subprocess tests with coverage gates
         run: node scripts/coverage.mjs --group search-engine
 
+      - name: Upload search-engine coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-search-engine
+          path: |
+            coverage/summary-search-engine.json
+            packages/core/coverage
+            packages/providers/coverage
+            packages/llm/coverage
+            apps/cli/coverage
+          retention-days: 14
+          if-no-files-found: ignore
+
       - name: Offline end-to-end CLI smoke check
         run: |
           pnpm poros --version
@@ -58,25 +89,20 @@ jobs:
 
   quality-and-security:
     name: Static Quality Analysis & Security Gates
+    needs: detect
+    if: needs.detect.outputs.quality == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 8
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install pnpm
-        uses: pnpm/setup@v3
-        with:
-          install: false
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
 
-      - name: Install Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22.21.1
-          cache: "pnpm"
-
-      - name: Install dependencies (frozen lockfile)
-        run: pnpm install --frozen-lockfile
+      - name: Run CI script regression tests
+        run: node --test scripts/*.test.mjs
 
       - name: Run static complexity, coupling, and circular dependency gates
         run: pnpm analyze:quality
@@ -86,97 +112,114 @@ jobs:
 
       - name: Dependency Review (Pull Requests)
         if: github.event_name == 'pull_request'
-        uses: actions/dependency-review-action@v4
+        uses: actions/dependency-review-action@v5
         with:
           fail-on-severity: high
 
-  gateway:
-    name: Trusted Provider Gateway (Offline)
+  verify-lockfile:
+    name: verify-lockfile
+    needs: detect
+    if: needs.detect.outputs.lockfile == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install pnpm
-        uses: pnpm/setup@v3
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
         with:
-          install: false
+          strict-peer-dependencies: "true"
 
-      - name: Install Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22.21.1
-          cache: "pnpm"
+  gateway:
+    name: Trusted Provider Gateway (Offline)
+    needs: detect
+    if: needs.detect.outputs.gateway == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
 
-      - name: Install dependencies (frozen lockfile)
-        run: pnpm install --frozen-lockfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Build Gateway dependencies and validate Worker bundle (dry run)
         run: |
-          pnpm --filter poros-cli... build
-          pnpm --filter @workspace/gateway build
+          pnpm --filter poros-cli... --filter @workspace/gateway build
           pnpm --filter @workspace/gateway exec wrangler deploy --dry-run --env production --outdir dist
 
       - name: Typecheck Gateway and shared contracts
         run: |
-          pnpm --filter @workspace/gateway-client... typecheck
-          pnpm --filter @workspace/gateway typecheck
+          pnpm --filter @workspace/gateway-client... --filter @workspace/gateway typecheck
 
       - name: Lint Gateway and shared contracts
         run: |
-          pnpm --filter @workspace/gateway-client... lint
-          pnpm --filter @workspace/gateway lint
+          pnpm --filter @workspace/gateway-client... --filter @workspace/gateway lint
 
       - name: Run offline Gateway contract, client, and Workers Vitest suites with coverage gates
         run: node scripts/coverage.mjs --group gateway
+
+      - name: Upload gateway coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-gateway
+          path: |
+            coverage/summary-gateway.json
+            packages/gateway-contracts/coverage
+            packages/gateway-client/coverage
+            apps/gateway/coverage
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Run offline CLI-to-local-Worker E2E parity check
         run: pnpm --filter @workspace/gateway test:e2e
 
   agent-runtime-and-mcp:
     name: Agent Runtime & MCP Surfaces (Offline)
+    needs: detect
+    if: needs.detect.outputs.mcp == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 12
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install pnpm
-        uses: pnpm/setup@v3
-        with:
-          install: false
-
-      - name: Install Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22.21.1
-          cache: "pnpm"
-
-      - name: Install dependencies (frozen lockfile)
-        run: pnpm install --frozen-lockfile
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Build Agent Runtime, Local MCP, and Remote MCP Worker bundles (dry run)
         run: |
-          pnpm --filter poros-cli... build
-          pnpm --filter poros-mcp... build
-          pnpm --filter @workspace/mcp-worker build
+          pnpm --filter poros-cli... --filter poros-mcp... --filter @workspace/mcp-worker build
           pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production --outdir dist
 
       - name: Typecheck Agent Runtime and MCP apps
         run: |
-          pnpm --filter @workspace/agent-runtime typecheck
-          pnpm --filter poros-mcp typecheck
-          pnpm --filter @workspace/mcp-worker typecheck
+          pnpm --filter @workspace/agent-runtime --filter poros-mcp --filter @workspace/mcp-worker typecheck
 
       - name: Lint Agent Runtime and MCP apps
         run: |
-          pnpm --filter @workspace/agent-runtime lint
-          pnpm --filter poros-mcp lint
-          pnpm --filter @workspace/mcp-worker lint
+          pnpm --filter @workspace/agent-runtime --filter poros-mcp --filter @workspace/mcp-worker lint
 
       - name: Run offline Agent Runtime, stdio MCP, and Workers MCP suites with coverage gates
         run: node scripts/coverage.mjs --group mcp
+
+      - name: Upload MCP coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-mcp
+          path: |
+            coverage/summary-mcp.json
+            packages/agent-runtime/coverage
+            apps/mcp/coverage
+            apps/mcp-worker/coverage
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Offline stdio MCP smoke check (fixture mode)
         run: |
@@ -207,16 +250,112 @@ jobs:
             }
           '
 
-      - name: Install Chrome for OAuth consent browser regression
+      - name: Resolve existing Chrome or Chromium
+        id: chrome
+        run: node scripts/resolve-chrome.mjs
+
+      - name: Install Chrome fallback for OAuth consent browser regression
+        if: steps.chrome.outputs.found != 'true'
         uses: browser-actions/setup-chrome@v2
         id: setup-chrome
         with:
           chrome-version: stable
           install-dependencies: true
 
-      - name: Run offline end-to-end MCP (stdio + HTTP Worker) to local Gateway Worker parity check
+      - name: Validate fallback Chrome
+        id: chrome-fallback
+        if: steps.chrome.outputs.found != 'true'
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          POROS_CHROME_REQUIRED: "1"
+        run: node scripts/resolve-chrome.mjs
+
+      - name: Run offline end-to-end MCP (stdio + HTTP Worker) to local Gateway Worker parity check
+        env:
+          CHROME_PATH: ${{ steps.chrome-fallback.outputs.path || steps.chrome.outputs.path }}
+        run: pnpm --filter @workspace/mcp-worker test:e2e
+
+      - name: Upload OAuth browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: oauth-ui-diagnostics
+          path: .artifacts/oauth-ui
+          retention-days: 14
+          if-no-files-found: ignore
+
+  web:
+    name: Web & Shared UI
+    needs: detect
+    if: needs.detect.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
+
+      - name: Cache Next.js build artifacts
+        uses: actions/cache@v6
+        with:
+          path: apps/web/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/**', 'packages/ui/**', 'packages/db/**') }}
+          restore-keys: |
+            nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Lint web and shared UI
+        run: pnpm --filter web --filter @workspace/ui lint
+
+      - name: Generate Prisma Client
+        run: pnpm --filter @workspace/db db:generate
+
+      - name: Typecheck web and shared UI
         run: |
-          pnpm --filter @workspace/mcp-worker test:oauth-browser
-          pnpm --filter @workspace/mcp-worker test:e2e
+          pnpm --filter web typecheck
+          pnpm --filter @workspace/ui exec tsc --noEmit
+
+      - name: Run landing page, directory, logo, and hero tests
+        run: pnpm --filter web test
+
+      - name: Build the Next.js production bundle
+        run: pnpm --filter web build
+
+  ci-result:
+    name: CI Result
+    needs:
+      - detect
+      - search-engine
+      - gateway
+      - agent-runtime-and-mcp
+      - web
+      - quality-and-security
+      - verify-lockfile
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Evaluate required CI jobs
+        env:
+          DETECT_RESULT: ${{ needs.detect.result }}
+          DETECT_FULL: ${{ needs.detect.outputs.full }}
+          DETECT_FALLBACK: ${{ needs.detect.outputs.fallback }}
+          SEARCH_RESULT: ${{ needs.search-engine.result }}
+          SEARCH_REQUIRED: ${{ needs.detect.outputs.search }}
+          GATEWAY_RESULT: ${{ needs.gateway.result }}
+          GATEWAY_REQUIRED: ${{ needs.detect.outputs.gateway }}
+          MCP_RESULT: ${{ needs.agent-runtime-and-mcp.result }}
+          MCP_REQUIRED: ${{ needs.detect.outputs.mcp }}
+          WEB_RESULT: ${{ needs.web.result }}
+          WEB_REQUIRED: ${{ needs.detect.outputs.web }}
+          QUALITY_RESULT: ${{ needs.quality-and-security.result }}
+          QUALITY_REQUIRED: ${{ needs.detect.outputs.quality }}
+          LOCKFILE_RESULT: ${{ needs.verify-lockfile.result }}
+          LOCKFILE_REQUIRED: ${{ needs.detect.outputs.lockfile }}
+        run: node scripts/evaluate-ci-result.mjs
