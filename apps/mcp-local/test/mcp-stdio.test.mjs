@@ -391,3 +391,53 @@ test("stdio MCP shuts down gracefully on SIGTERM and aborts in-flight gateway se
     await new Promise((resolve) => slowGateway.close(resolve));
   }
 });
+
+test("stdio MCP exits with code 2 when execution mode is invalid", async () => {
+  const child = spawn(process.execPath, [mcpBin], {
+    env: cleanEnv({ POROS_EXECUTION_MODE: "not-a-mode" }),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const exitCode = await new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("Invalid mode startup timed out")),
+      5000,
+    );
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+  assert.equal(exitCode, 2);
+  assert.match(stderr, /\[poros-mcp\].*Invalid POROS_EXECUTION_MODE/);
+});
+
+test("stdio MCP reports transport errors for malformed JSON-RPC input", async () => {
+  const child = spawn(process.execPath, [mcpBin], {
+    env: cleanEnv({ POROS_EXECUTION_MODE: "fixture" }),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  try {
+    child.stdin.write('{"not":"a json-rpc message"}\n');
+    const started = Date.now();
+    while (
+      !stderr.includes("Transport error:") &&
+      Date.now() - started < 4000
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.match(stderr, /\[poros-mcp\] Transport error:/);
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((resolve) => child.on("close", resolve));
+  }
+});

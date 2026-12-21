@@ -296,7 +296,7 @@ importers:
         specifier: ^4.171.0
         version: 4.171.0(@types/node@22.19.0)(vitest@5.1.2)
 
-  apps/mcp:
+  apps/mcp-local:
     dependencies:
       '@modelcontextprotocol/server':
         specifier: ^2.6.0
@@ -304,15 +304,12 @@ importers:
       '@workspace/agent-runtime':
         specifier: workspace:*
         version: link:../../packages/agent-runtime
-      '@workspace/core':
-        specifier: workspace:*
-        version: link:../../packages/core
       '@workspace/gateway-contracts':
         specifier: workspace:*
         version: link:../../packages/gateway-contracts
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
+      '@workspace/mcp-server':
+        specifier: workspace:*
+        version: link:../../packages/mcp-server
     devDependencies:
       '@modelcontextprotocol/client':
         specifier: ^2.6.0
@@ -344,12 +341,12 @@ importers:
       '@workspace/gateway-contracts':
         specifier: workspace:*
         version: link:../../packages/gateway-contracts
+      '@workspace/mcp-server':
+        specifier: workspace:*
+        version: link:../../packages/mcp-server
       hono:
         specifier: ^5.0.0
         version: 5.0.0
-      poros-mcp:
-        specifier: workspace:*
-        version: link:../mcp
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -547,6 +544,31 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  packages/mcp-server:
+    dependencies:
+      '@modelcontextprotocol/server':
+        specifier: ^2.6.0
+        version: 2.6.0
+      '@workspace/agent-runtime':
+        specifier: workspace:*
+        version: link:../agent-runtime
+      '@workspace/core':
+        specifier: workspace:*
+        version: link:../core
+      '@workspace/gateway-contracts':
+        specifier: workspace:*
+        version: link:../gateway-contracts
+    devDependencies:
+      '@modelcontextprotocol/client':
+        specifier: ^2.6.0
+        version: 2.6.0
       '@workspace/typescript-config':
         specifier: workspace:*
         version: link:../typescript-config

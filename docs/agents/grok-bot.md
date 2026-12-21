@@ -23,7 +23,7 @@ Copy or link `skills/poros/` into the documented Grok skill discovery path:
 
 ### Option A — Stdio MCP (Local / Grok Build CLI)
 
-Build Poros MCP locally (`pnpm --filter poros-mcp... build`) and register the stdio binary (`node /absolute/path/to/poros/apps/mcp/bin/poros-mcp`) with runtime environment variables:
+Build Poros MCP locally (`pnpm --filter poros-mcp... build`) and register the stdio binary (`node /absolute/path/to/poros/apps/mcp-local/bin/poros-mcp`) with runtime environment variables. Existing configs that still reference `apps/mcp/bin/poros-mcp` should use this path; the `poros-mcp` executable name is unchanged:
 
 - `POROS_EXECUTION_MODE=gateway` (or `fixture` for offline synthetic testing)
 - `POROS_GATEWAY_URL=https://gateway.example.com`

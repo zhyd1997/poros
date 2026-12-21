@@ -167,7 +167,7 @@ export interface ExecuteAssembledSearchParams {
 
 /**
  * Shared, host-policy-neutral Core search invocation primitive used by both
- * trusted local CLI (`apps/cli`) and `AgentRuntime` (`apps/mcp`, `apps/mcp-worker`).
+ * trusted local CLI (`apps/cli`) and `AgentRuntime` (`apps/mcp-local`, `apps/mcp-worker`).
  *
  * Intentionally does NOT impose hosted MCP execution bounds or hosted byte
  * ceilings so local CLI workloads remain unrestricted while sharing runtime

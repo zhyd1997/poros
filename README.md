@@ -119,7 +119,7 @@ flowchart TB
 
   subgraph Entry["Entry points"]
     CLI["CLI<br/>apps/cli"]
-    Stdio["Local stdio MCP<br/>apps/mcp"]
+    Stdio["Local stdio MCP<br/>apps/mcp-local"]
     Worker["Remote Streamable HTTP MCP<br/>apps/mcp-worker"]
   end
 
@@ -231,8 +231,10 @@ Poros supports two transports:
 
 | Transport | Package | Typical use |
 | --- | --- | --- |
-| Local stdio | `apps/mcp` (`pnpm poros-mcp`) | IDE agents and local sandboxes |
+| Local stdio | `apps/mcp-local` (`pnpm poros-mcp`) | IDE agents and local sandboxes |
 | Remote Streamable HTTP | `apps/mcp-worker` | Hosted agents over HTTPS. Bearer by default. OAuth or hybrid when the operator enables them |
+
+Shared tool registration lives in `@workspace/mcp-server`. Existing MCP client configs that still point at `apps/mcp/bin/poros-mcp` should use `apps/mcp-local/bin/poros-mcp`. The `poros-mcp` executable name is unchanged.
 
 ### Tools
 

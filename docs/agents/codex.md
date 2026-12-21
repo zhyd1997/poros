@@ -24,12 +24,12 @@ Install the portable `skills/poros/` directory (containing `SKILL.md` and `refer
 
 ### Local Stdio MCP (`~/.codex/config.toml`)
 
-Configure a stdio MCP server pointing to `apps/mcp/bin/poros-mcp` and inject environment variables from your shell session rather than hardcoding secrets in tracked files:
+Configure a stdio MCP server pointing to `apps/mcp-local/bin/poros-mcp` and inject environment variables from your shell session rather than hardcoding secrets in tracked files. Existing configs that still reference `apps/mcp/bin/poros-mcp` should be updated to this path; the `poros-mcp` executable name is unchanged.
 
 ```toml
 [mcp_servers.poros]
 command = "node"
-args = ["/absolute/path/to/poros/apps/mcp/bin/poros-mcp"]
+args = ["/absolute/path/to/poros/apps/mcp-local/bin/poros-mcp"]
 
 [mcp_servers.poros.env]
 POROS_EXECUTION_MODE = "gateway"

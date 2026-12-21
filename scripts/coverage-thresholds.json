@@ -36,6 +36,11 @@
       "branches": 63,
       "functions": 85
     },
+    "@workspace/mcp-server": {
+      "lines": 85,
+      "branches": 72,
+      "functions": 85
+    },
     "poros-mcp": {
       "lines": 85,
       "branches": 72,

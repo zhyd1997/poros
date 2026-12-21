@@ -52,6 +52,9 @@
     "poros-mcp#test": {
       "dependsOn": ["build"]
     },
+    "@workspace/mcp-server#test": {
+      "dependsOn": ["build"]
+    },
     "@workspace/mcp-worker#test": {
       "dependsOn": ["^build"]
     }

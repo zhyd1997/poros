@@ -199,11 +199,11 @@ jobs:
 
       - name: Typecheck Agent Runtime and MCP apps
         run: |
-          pnpm --filter @workspace/agent-runtime --filter poros-mcp --filter @workspace/mcp-worker typecheck
+          pnpm --filter @workspace/agent-runtime --filter @workspace/mcp-server --filter poros-mcp --filter @workspace/mcp-worker typecheck
 
       - name: Lint Agent Runtime and MCP apps
         run: |
-          pnpm --filter @workspace/agent-runtime --filter poros-mcp --filter @workspace/mcp-worker lint
+          pnpm --filter @workspace/agent-runtime --filter @workspace/mcp-server --filter poros-mcp --filter @workspace/mcp-worker lint
 
       - name: Run offline Agent Runtime, stdio MCP, and Workers MCP suites with coverage gates
         run: node scripts/coverage.mjs --group mcp
@@ -216,7 +216,8 @@ jobs:
           path: |
             coverage/summary-mcp.json
             packages/agent-runtime/coverage
-            apps/mcp/coverage
+            packages/mcp-server/coverage
+            apps/mcp-local/coverage
             apps/mcp-worker/coverage
           retention-days: 14
           if-no-files-found: ignore

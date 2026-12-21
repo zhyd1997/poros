@@ -24,14 +24,14 @@ Install the portable `skills/poros/` directory (containing `SKILL.md` and `refer
 
 ### Local Stdio MCP (`mcp_config.json`)
 
-Configure the Poros stdio MCP server in Antigravity's MCP configuration file:
+Configure the Poros stdio MCP server in Antigravity's MCP configuration file. Existing configs that still point at `apps/mcp/bin/poros-mcp` should use `apps/mcp-local/bin/poros-mcp`; the `poros-mcp` executable name is unchanged:
 
 ```json
 {
   "mcpServers": {
     "poros": {
       "command": "node",
-      "args": ["/absolute/path/to/poros/apps/mcp/bin/poros-mcp"],
+      "args": ["/absolute/path/to/poros/apps/mcp-local/bin/poros-mcp"],
       "env": {
         "POROS_EXECUTION_MODE": "gateway",
         "POROS_GATEWAY_URL": "https://gateway.example.com",

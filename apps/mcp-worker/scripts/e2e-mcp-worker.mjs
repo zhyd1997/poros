@@ -26,7 +26,7 @@ import {
 const gatewayDir = fileURLToPath(new URL("../../gateway", import.meta.url));
 const mcpWorkerDir = fileURLToPath(new URL("..", import.meta.url));
 const mcpBin = fileURLToPath(
-  new URL("../../mcp/bin/poros-mcp", import.meta.url),
+  new URL("../../mcp-local/bin/poros-mcp", import.meta.url),
 );
 const cliBin = fileURLToPath(new URL("../../cli/bin/poros", import.meta.url));
 

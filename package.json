@@ -29,7 +29,7 @@
     "test:load": "node scripts/load-test.mjs",
     "typecheck": "turbo typecheck",
     "poros": "node apps/cli/bin/poros",
-    "poros-mcp": "node apps/mcp/bin/poros-mcp",
+    "poros-mcp": "node apps/mcp-local/bin/poros-mcp",
     "smoke:mcp-production": "pnpm --filter @workspace/mcp-worker smoke:production",
     "bench:offline": "pnpm --filter @workspace/agent-runtime bench:offline"
   },

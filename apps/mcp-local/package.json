@@ -1,0 +1,37 @@
+{
+  "name": "poros-mcp",
+  "version": "0.5.3",
+  "private": true,
+  "bin": {
+    "poros-mcp": "./bin/poros-mcp"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    },
+    "./stdio": {
+      "types": "./dist/stdio.d.ts",
+      "import": "./dist/stdio.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src bin test --max-warnings 0",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@workspace/agent-runtime": "workspace:*",
+    "@workspace/gateway-contracts": "workspace:*",
+    "@workspace/mcp-server": "workspace:*"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@types/node": "^22.19.0",
+    "@workspace/typescript-config": "workspace:*",
+    "typescript": "^7.0.2"
+  }
+}

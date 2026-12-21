@@ -57,6 +57,29 @@ test("mcp worker-only change selects mcp", () => {
   assert.equal(jobs.gateway, false);
 });
 
+test("local mcp change selects mcp", () => {
+  const jobs = jobsOf(["apps/mcp-local/src/stdio.ts"]);
+  assert.equal(jobs.mcp, true);
+  assert.equal(jobs.search, false);
+  assert.equal(jobs.gateway, false);
+  assert.equal(jobs.web, false);
+});
+
+test("shared mcp-server change selects mcp for both consumers", () => {
+  const jobs = jobsOf(["packages/mcp-server/src/server.ts"]);
+  assert.equal(jobs.mcp, true);
+  assert.equal(jobs.search, false);
+  assert.equal(jobs.gateway, false);
+  assert.equal(jobs.web, false);
+});
+
+test("legacy apps/mcp path is unknown and falls back to full validation", () => {
+  const result = classifyChanges(["apps/mcp/src/server.ts"]);
+  assert.equal(result.full, true);
+  assert.equal(result.fallback, true);
+  assert.equal(result.jobs.mcp, true);
+});
+
 test("core and provider package changes select backend jobs", () => {
   for (const file of [
     "packages/core/src/engine.ts",

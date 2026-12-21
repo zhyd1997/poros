@@ -3,7 +3,7 @@
 In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
 
 
-The Poros Trusted Provider Gateway (`apps/gateway`) isolates upstream job-search API credentials inside a Cloudflare Workers execution boundary so humans and external AI agents (via `apps/cli`, `apps/mcp`, or `apps/mcp-worker`) can run Poros without possessing upstream provider API keys.
+The Poros Trusted Provider Gateway (`apps/gateway`) isolates upstream job-search API credentials inside a Cloudflare Workers execution boundary so humans and external AI agents (via `apps/cli`, `apps/mcp-local`, or `apps/mcp-worker`) can run Poros without possessing upstream provider API keys.
 
 ## Design Principles
 
@@ -16,9 +16,10 @@ The Poros Trusted Provider Gateway (`apps/gateway`) isolates upstream job-search
 ## Package Dependency Boundaries
 
 ```text
-apps/cli        ──▶ @workspace/agent-runtime ──▶ @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
-apps/mcp        ──▶ @workspace/agent-runtime, @modelcontextprotocol/server
-apps/mcp-worker ──▶ poros-mcp, @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server
+apps/cli         ──▶ @workspace/agent-runtime ──▶ @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
+apps/mcp-local   ──▶ @workspace/mcp-server, @workspace/agent-runtime, @modelcontextprotocol/server
+apps/mcp-worker  ──▶ @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server
+@workspace/mcp-server ──▶ @workspace/agent-runtime, @modelcontextprotocol/server
 
 apps/gateway    ──▶ @workspace/core
                 ──▶ @workspace/providers
@@ -26,7 +27,7 @@ apps/gateway    ──▶ @workspace/core
                 ──▶ @workspace/gateway-contracts
 ```
 
-`apps/gateway` remains strictly separate from `apps/mcp-worker` and has zero dependencies on `apps/cli`, `apps/mcp`, `apps/web`, or `packages/db`. In Cloudflare production deployments (`v0.3.2+`), `apps/mcp-worker` connects to `apps/gateway` via a Cloudflare HTTP Service Binding (`env.GATEWAY -> poros-gateway-production`) while keeping portable HTTPS transport supported and preserving full Bearer token authentication, principal authorization, rate limits, and DO quotas on every call.
+`apps/gateway` remains strictly separate from `apps/mcp-worker` and has zero dependencies on `apps/cli`, `apps/mcp-local`, `apps/web`, or `packages/db`. In Cloudflare production deployments (`v0.3.2+`), `apps/mcp-worker` connects to `apps/gateway` via a Cloudflare HTTP Service Binding (`env.GATEWAY -> poros-gateway-production`) while keeping portable HTTPS transport supported and preserving full Bearer token authentication, principal authorization, rate limits, and DO quotas on every call.
 
 ## Request Execution Lifecycle
 

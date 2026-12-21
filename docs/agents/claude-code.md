@@ -27,14 +27,14 @@ Copy or symlink `skills/poros/` into Claude Code's project or user skill directo
 
 ### Option A — Local Stdio MCP (Recommended for Local Repositories)
 
-Add to `.mcp.json` (using environment variable expansion rather than hardcoding secrets):
+Add to `.mcp.json` (using environment variable expansion rather than hardcoding secrets). Existing configs that still point at `apps/mcp/bin/poros-mcp` should use `apps/mcp-local/bin/poros-mcp`; the `poros-mcp` executable name is unchanged:
 
 ```json
 {
   "mcpServers": {
     "poros": {
       "command": "node",
-      "args": ["/absolute/path/to/poros/apps/mcp/bin/poros-mcp"],
+      "args": ["/absolute/path/to/poros/apps/mcp-local/bin/poros-mcp"],
       "env": {
         "POROS_EXECUTION_MODE": "gateway",
         "POROS_GATEWAY_URL": "${POROS_GATEWAY_URL}",

@@ -5,7 +5,7 @@ import {
   type RequestLifecycle,
 } from "@workspace/agent-runtime";
 import type { Context } from "hono";
-import { createPorosMcpServer } from "poros-mcp";
+import { createPorosMcpServer } from "@workspace/mcp-server";
 import type { McpRequestAuthenticator } from "../auth.js";
 import {
   emitMcpLog,

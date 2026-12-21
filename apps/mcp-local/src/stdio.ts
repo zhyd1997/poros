@@ -10,7 +10,7 @@ import {
   type AgentHostBounds,
 } from "@workspace/agent-runtime";
 import { redactSecretText } from "@workspace/gateway-contracts";
-import { createPorosMcpServer } from "./server.js";
+import { createPorosMcpServer } from "@workspace/mcp-server";
 
 export interface StartStdioOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;

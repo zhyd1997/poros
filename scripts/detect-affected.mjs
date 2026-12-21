@@ -101,7 +101,11 @@ function classifyFile(file) {
   if (file.startsWith("apps/gateway/")) {
     return { kind: "jobs", jobs: ["gateway", "mcp"] };
   }
-  if (file.startsWith("apps/mcp/") || file.startsWith("apps/mcp-worker/")) {
+  if (
+    file.startsWith("apps/mcp-local/") ||
+    file.startsWith("apps/mcp-worker/") ||
+    file.startsWith("packages/mcp-server/")
+  ) {
     return { kind: "jobs", jobs: ["mcp"] };
   }
   if (

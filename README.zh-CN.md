@@ -119,7 +119,7 @@ flowchart TB
 
   subgraph Entry["入口"]
     CLI["CLI<br/>apps/cli"]
-    Stdio["本地 stdio MCP<br/>apps/mcp"]
+    Stdio["本地 stdio MCP<br/>apps/mcp-local"]
     Worker["远程 Streamable HTTP MCP<br/>apps/mcp-worker"]
   end
 
@@ -231,8 +231,10 @@ Poros 支持两种传输：
 
 | 传输 | 包 | 典型场景 |
 | --- | --- | --- |
-| 本地 stdio | `apps/mcp`（`pnpm poros-mcp`） | IDE Agent 与本地沙箱 |
+| 本地 stdio | `apps/mcp-local`（`pnpm poros-mcp`） | IDE Agent 与本地沙箱 |
 | 远程 Streamable HTTP | `apps/mcp-worker` | 经 HTTPS 的托管 Agent。默认 Bearer。运营方启用后可用 OAuth 或混合模式 |
+
+共享工具注册位于 `@workspace/mcp-server`。若现有 MCP 客户端配置仍指向 `apps/mcp/bin/poros-mcp`，请改为 `apps/mcp-local/bin/poros-mcp`。`poros-mcp` 可执行文件名保持不变。
 
 ### 工具
 
