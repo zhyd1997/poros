@@ -47,7 +47,7 @@ New checks are `Detect Affected Workspaces`, `Web & Shared UI`, `verify-lockfile
 | `apps/web/**`, `packages/ui/**`, `packages/db/**` | Web |
 | `apps/cli/**` | Search, Gateway, MCP |
 | `apps/gateway/**` | Gateway, MCP |
-| `apps/mcp/**`, `apps/mcp-worker/**` | MCP |
+| `apps/mcp-local/**`, `apps/mcp-worker/**`, `packages/mcp-server/**` | MCP |
 | `packages/core/**`, `packages/providers/**`, `packages/llm/**`, `packages/agent-runtime/**` | Search, Gateway, MCP |
 | `packages/gateway-client/**`, `packages/gateway-contracts/**` | Search, Gateway, MCP |
 | `packages/typescript-config/**`, `pnpm-lock.yaml`, root `package.json`, `pnpm-workspace.yaml`, `turbo.json`, `scripts/**`, `.github/**` | Full |
@@ -77,7 +77,7 @@ node scripts/coverage.mjs --group search-engine
 pnpm --filter poros-cli... --filter @workspace/gateway build
 node scripts/coverage.mjs --group gateway
 pnpm --filter @workspace/gateway test:e2e
-pnpm --filter poros-cli... --filter poros-mcp... --filter @workspace/mcp-worker build
+pnpm --filter poros-cli... --filter @workspace/mcp-server --filter poros-mcp... --filter @workspace/mcp-worker build
 node scripts/coverage.mjs --group mcp
 pnpm --filter @workspace/mcp-worker test:oauth-browser
 pnpm --filter @workspace/mcp-worker test:e2e

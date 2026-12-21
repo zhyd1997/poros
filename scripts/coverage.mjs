@@ -2,7 +2,7 @@
 /**
  * Unified code coverage runner and quality gate for Poros.
  *
- * - Node.js Test Runner workspaces (8): Node 22 native `--experimental-test-coverage`
+ * - Node.js Test Runner workspaces (9): Node 22 native `--experimental-test-coverage`
  *   with LCOV output (Line, Branch, Function).
  * - Cloudflare Workers Vitest workspaces (2): `@vitest/coverage-istanbul`
  *   (Line, Branch, Function, Statement).
@@ -69,8 +69,14 @@ const WORKSPACES = [
     group: "search-engine",
   },
   {
+    name: "@workspace/mcp-server",
+    dir: "packages/mcp-server",
+    runner: "node",
+    group: "mcp",
+  },
+  {
     name: "poros-mcp",
-    dir: "apps/mcp",
+    dir: "apps/mcp-local",
     runner: "node",
     group: "mcp",
   },

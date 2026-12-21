@@ -40,8 +40,9 @@ const PRODUCTION_SRC_DIRS = [
   "packages/gateway-contracts/src",
   "packages/gateway-client/src",
   "packages/agent-runtime/src",
+  "packages/mcp-server/src",
   "apps/cli/src",
-  "apps/mcp/src",
+  "apps/mcp-local/src",
   "apps/gateway/src",
   "apps/mcp-worker/src",
 ];

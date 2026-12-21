@@ -246,7 +246,7 @@ From the repository root, build and record the current production version ID for
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter poros-mcp... build
+pnpm --filter "@workspace/mcp-worker^..." build
 export MCP_CONFIG="$PWD/apps/mcp-worker/wrangler.production.local.jsonc"
 pnpm --filter @workspace/mcp-worker exec wrangler deployments list --env production --config "$MCP_CONFIG"
 pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production --config "$MCP_CONFIG" --outdir dist

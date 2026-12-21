@@ -26,6 +26,241 @@ function runCliJson(args, env) {
   });
 }
 
+function isChildClosed(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function trackChild(child) {
+  let stderr = "";
+  let spawnError = null;
+  let closedResult = null;
+  const stderrWaiters = new Set();
+  let resolveClosed;
+  const closed = new Promise((resolve) => {
+    resolveClosed = resolve;
+  });
+
+  const notify = () => {
+    for (const waiter of stderrWaiters) waiter();
+  };
+
+  if (child.stderr) {
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+      notify();
+    });
+  }
+
+  child.once("error", (error) => {
+    spawnError = error;
+    notify();
+  });
+  child.once("close", (code, signal) => {
+    closedResult = { code, signal, error: spawnError };
+    resolveClosed(closedResult);
+    notify();
+  });
+
+  function withTimeout(promise, timeoutMs, message) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  return {
+    child,
+    closed,
+    get stderr() {
+      return stderr;
+    },
+    get spawnError() {
+      return spawnError;
+    },
+    async waitUntilClosed(timeoutMs, message) {
+      return closedResult ?? (await withTimeout(closed, timeoutMs, message));
+    },
+    async waitForClose(timeoutMs, message) {
+      if (spawnError) throw spawnError;
+      const result = await this.waitUntilClosed(timeoutMs, message);
+      if (result.error) throw result.error;
+      return result;
+    },
+    waitForStderr(predicate, timeoutMs, message) {
+      if (predicate(stderr)) return Promise.resolve(stderr);
+      if (spawnError) return Promise.reject(spawnError);
+      if (closedResult) {
+        return Promise.reject(
+          closedResult.error ??
+            new Error(
+              `${message}: process closed before expected stderr (code=${closedResult.code}, signal=${closedResult.signal})`,
+            ),
+        );
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new Error(message));
+        }, timeoutMs);
+        const check = () => {
+          if (predicate(stderr)) {
+            cleanup();
+            resolve(stderr);
+            return;
+          }
+          if (spawnError) {
+            cleanup();
+            reject(spawnError);
+            return;
+          }
+          if (closedResult) {
+            cleanup();
+            reject(
+              closedResult.error ??
+                new Error(
+                  `${message}: process closed before expected stderr (code=${closedResult.code}, signal=${closedResult.signal})`,
+                ),
+            );
+          }
+        };
+        const cleanup = () => {
+          clearTimeout(timer);
+          stderrWaiters.delete(check);
+        };
+        stderrWaiters.add(check);
+      });
+    },
+  };
+}
+
+async function stopChild(tracked, { termMs = 2000, killMs = 2000 } = {}) {
+  const { child } = tracked;
+  if (!tracked.spawnError && !isChildClosed(child) && child.pid) {
+    child.kill("SIGTERM");
+    try {
+      await tracked.waitUntilClosed(termMs, "SIGTERM shutdown timed out");
+    } catch (error) {
+      if (!isChildClosed(child) && child.pid) child.kill("SIGKILL");
+      await tracked.waitUntilClosed(killMs, "SIGKILL shutdown timed out");
+      if (!isChildClosed(child)) throw error;
+    }
+  }
+  await tracked.waitUntilClosed(killMs, "Child close wait timed out");
+}
+
+test("trackChild propagates spawn ENOENT without a stderr timeout", async () => {
+  const tracked = trackChild(
+    spawn("/definitely/missing-poros-mcp-bin", [], {
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
+  const started = Date.now();
+  try {
+    await assert.rejects(
+      () =>
+        tracked.waitForStderr(
+          () => false,
+          2000,
+          "Timed out waiting for stdio transport error",
+        ),
+      (error) => error.code === "ENOENT",
+    );
+    assert.ok(Date.now() - started < 1000);
+  } finally {
+    await stopChild(tracked);
+  }
+});
+
+test("waitForStderr fails immediately when the child closes first", async () => {
+  const tracked = trackChild(
+    spawn(process.execPath, ["-e", "process.exit(0)"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
+  const started = Date.now();
+  try {
+    await assert.rejects(
+      () =>
+        tracked.waitForStderr(
+          (stderr) => stderr.includes("never-emitted"),
+          2000,
+          "Timed out waiting for stderr",
+        ),
+      /process closed before expected stderr/,
+    );
+    assert.ok(Date.now() - started < 1000);
+  } finally {
+    await stopChild(tracked);
+  }
+});
+
+test("waitForStderr resolves when the expected output arrives", async () => {
+  const tracked = trackChild(
+    spawn(process.execPath, ["-e", "process.stderr.write('ready\\n')"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
+  try {
+    const stderr = await tracked.waitForStderr(
+      (output) => output.includes("ready"),
+      2000,
+      "Timed out waiting for ready",
+    );
+    assert.match(stderr, /ready/);
+  } finally {
+    await stopChild(tracked);
+  }
+});
+
+test("stopChild terminates a running process with SIGTERM", async () => {
+  const tracked = trackChild(
+    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
+  try {
+    await stopChild(tracked, { termMs: 1000, killMs: 1000 });
+    assert.equal(tracked.child.signalCode, "SIGTERM");
+    assert.equal(isChildClosed(tracked.child), true);
+  } finally {
+    await stopChild(tracked);
+  }
+});
+
+test("stopChild falls back to SIGKILL when SIGTERM is ignored", async () => {
+  const tracked = trackChild(
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); process.stderr.write('ready\\n');",
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    ),
+  );
+  try {
+    await tracked.waitForStderr(
+      (stderr) => stderr.includes("ready"),
+      2000,
+      "Timed out waiting for ready",
+    );
+    await stopChild(tracked, { termMs: 150, killMs: 1000 });
+    assert.equal(tracked.child.signalCode, "SIGKILL");
+  } finally {
+    await stopChild(tracked);
+  }
+});
+
 function cleanEnv(overrides = {}) {
   const env = { ...process.env };
   delete env.POROS_EXECUTION_MODE;
@@ -389,5 +624,44 @@ test("stdio MCP shuts down gracefully on SIGTERM and aborts in-flight gateway se
   } finally {
     child.kill("SIGKILL");
     await new Promise((resolve) => slowGateway.close(resolve));
+  }
+});
+
+test("stdio MCP exits with code 2 when execution mode is invalid", async () => {
+  const tracked = trackChild(
+    spawn(process.execPath, [mcpBin], {
+      env: cleanEnv({ POROS_EXECUTION_MODE: "not-a-mode" }),
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
+  try {
+    const { code } = await tracked.waitForClose(
+      5000,
+      "Invalid mode startup timed out",
+    );
+    assert.equal(code, 2);
+    assert.match(tracked.stderr, /\[poros-mcp\].*Invalid POROS_EXECUTION_MODE/);
+  } finally {
+    await stopChild(tracked);
+  }
+});
+
+test("stdio MCP reports transport errors for malformed JSON-RPC input", async () => {
+  const tracked = trackChild(
+    spawn(process.execPath, [mcpBin], {
+      env: cleanEnv({ POROS_EXECUTION_MODE: "fixture" }),
+      stdio: ["pipe", "pipe", "pipe"],
+    }),
+  );
+  try {
+    tracked.child.stdin.write('{"not":"a json-rpc message"}\n');
+    await tracked.waitForStderr(
+      (stderr) => stderr.includes("Transport error:"),
+      4000,
+      "Timed out waiting for stdio transport error",
+    );
+    assert.match(tracked.stderr, /\[poros-mcp\] Transport error:/);
+  } finally {
+    await stopChild(tracked);
   }
 });

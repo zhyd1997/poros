@@ -28,14 +28,14 @@ Place `skills/poros/` in Cursor's skill discovery path:
 
 ### Cursor IDE — MCP (Stdio or Streamable HTTP)
 
-In Cursor's MCP configuration (`.cursor/mcp.json` or user MCP settings):
+In Cursor's MCP configuration (`.cursor/mcp.json` or user MCP settings). Existing configs that still point at `apps/mcp/bin/poros-mcp` should use `apps/mcp-local/bin/poros-mcp`; the `poros-mcp` executable name is unchanged:
 
 ```json
 {
   "mcpServers": {
     "poros": {
       "command": "node",
-      "args": ["/absolute/path/to/poros/apps/mcp/bin/poros-mcp"],
+      "args": ["/absolute/path/to/poros/apps/mcp-local/bin/poros-mcp"],
       "env": {
         "POROS_EXECUTION_MODE": "gateway",
         "POROS_GATEWAY_URL": "https://gateway.example.com",

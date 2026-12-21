@@ -39,7 +39,8 @@ flowchart TB
 | Piece | Role in the current tree |
 | --- | --- |
 | CLI (`apps/cli`) | Direct mode with local provider keys, or Gateway mode with `POROS_GATEWAY_URL` and `POROS_GATEWAY_TOKEN`. No remote OAuth dance |
-| stdio MCP (`apps/mcp`) | Same tools as the remote Worker. Defaults to Gateway mode. `fixture` and `direct` are explicit |
+| stdio MCP (`apps/mcp-local`) | Same tools as the remote Worker. Defaults to Gateway mode. `fixture` and `direct` are explicit |
+| MCP server (`@workspace/mcp-server`) | Transport-independent tool registration and `createPorosMcpServer`, reused by local stdio and the remote Worker |
 | MCP server tools | `poros_search`, `poros_list_providers`, `poros_validate_request`, `poros_get_capabilities` |
 | MCP Worker (`apps/mcp-worker`) | Public Streamable HTTP front door. Bearer, OAuth, or hybrid. Signs Gateway calls in OAuth mode |
 | Gateway Worker (`apps/gateway`) | Principal policy, rate limits, daily quota, Secrets Store, provider execution |
@@ -86,11 +87,12 @@ Client ID Metadata Documents, OIDC, a separate authorization Worker, public plug
 ## Package boundaries
 
 ```text
-apps/cli        → @workspace/agent-runtime, @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
-apps/mcp        → @workspace/agent-runtime, @workspace/core, @workspace/gateway-contracts, @modelcontextprotocol/server
-apps/mcp-worker → poros-mcp (runtime-neutral server), @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server, @cloudflare/workers-oauth-provider, hono
+apps/cli         → @workspace/agent-runtime, @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
+apps/mcp-local   → @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-contracts, @modelcontextprotocol/server
+apps/mcp-worker  → @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server, @cloudflare/workers-oauth-provider, hono
+@workspace/mcp-server → @workspace/agent-runtime, @workspace/core, @workspace/gateway-contracts, @modelcontextprotocol/server
 @workspace/agent-runtime → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
-apps/gateway    → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-contracts
+apps/gateway     → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-contracts
 ```
 
 Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, MCP transports, the Gateway runtime, and the web/database workspaces. `@workspace/agent-runtime` stays runtime-agnostic (zero Node.js APIs or MCP SDK imports) and shares execution configuration, host bounds, validation, and provider assembly across CLI, stdio MCP, and remote Streamable HTTP MCP. `ProviderExecutor` (`createDirectProviderExecutor` / `createExecutorBackedProvider`) separates direct and Gateway execution cleanly without duplicating provider adapters. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts discover and validate adapters without hardcoded branching. See [Gateway Architecture](gateway/architecture.md) and [External Agent Integrations](agents/README.md).
@@ -156,7 +158,7 @@ Quality engineering gates (coverage, static complexity, property-based testing, 
 - **Partial vs provider-wide failures**: Scope-level failures (`unavailable`, `timeout`, `invalid-response`, `invalid-request`) affect only the failing unit while unrelated scopes continue and preserve successful candidates. Provider-wide terminal failures (`unauthorized`, non-retryable `rate-limited` such as HTTP `402`, exhausted `429` retries, `cancelled`, or expired `deadline`) immediately stop dispatching queued units for that provider and mark unexecuted scopes as `"skipped"` with the corresponding `stopReason`. Completed searches with zero matches return `status: "complete"` (CLI exit `0`).
 - **Resource bounds & execution surfaces**: `searchRequestSchema` and `executionPolicySchema` enforce Core upper bounds (`EXECUTION_LIMITS`: query length ≤ 512, filter terms ≤ 128 chars / ≤ 25 items, providers ≤ 32, concurrency ≤ 32, `maxResults` ≤ 500, `maxCandidates` ≤ 5000, `providerPageSize` ≤ 250, `requestBudget` ≤ 50, `totalRequestBudget` ≤ 200, `maxPlannedUnitsPerProvider` ≤ 50, `maxTotalPlannedUnits` ≤ 200, `retries` ≤ 5, weights ≤ `1_000_000`, HTTP responses ≤ 4 MiB default). Poros preserves an explicit boundary across execution surfaces while sharing `executeAssembledSearch` / `assembleSearchRuntime`:
   - **Trusted local CLI (`apps/cli`)**: Defaults to Direct mode and enforces Core `EXECUTION_LIMITS` without hosted MCP clamping or hosted response-byte truncation.
-  - **Local stdio MCP (`apps/mcp`)** and **Hosted remote MCP (`apps/mcp-worker`)**: Default to Gateway mode (remote is Gateway-only) and enforce `DEFAULT_AGENT_HOST_BOUNDS` (`HOSTED_EXECUTION_BOUNDS`: `maxProviders: 8`, `maxRequestBudget: 5`, `maxTotalRequestBudget: 25`, `maxRetries: 2`, `maxTimeoutMs: 10_000`, `maxDeadlineMs: 30_000`, `maxProviderPageSize: 50`), intersected with per-principal Gateway `/v1/capabilities` limits and a single non-resetting request lifecycle deadline (`createRequestLifecycle`).
+  - **Local stdio MCP (`apps/mcp-local`)** and **Hosted remote MCP (`apps/mcp-worker`)**: Default to Gateway mode (remote is Gateway-only) and enforce `DEFAULT_AGENT_HOST_BOUNDS` (`HOSTED_EXECUTION_BOUNDS`: `maxProviders: 8`, `maxRequestBudget: 5`, `maxTotalRequestBudget: 25`, `maxRetries: 2`, `maxTimeoutMs: 10_000`, `maxDeadlineMs: 30_000`, `maxProviderPageSize: 50`), intersected with per-principal Gateway `/v1/capabilities` limits and a single non-resetting request lifecycle deadline (`createRequestLifecycle`).
   - **Known budget limitation**: Running all 5–7 per-scope web discovery scopes (or combining multiple scopes with LLM query expansion, which can multiply planned units up to 3×) can exceed the default hosted `maxRequestBudget: 5`, causing remaining units to stop cleanly with `stopReason: "budget"`. Named profiles `quick`, `standard`, and `deep` select bounds inside that model. They do not remove the hosted ceilings or the Gateway quota.
 
 ## Optional query expansion
