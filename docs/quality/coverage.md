@@ -31,21 +31,21 @@ Output is printed as a unified summary table and written to `coverage/summary.js
 
 ## Measured Coverage & Enforced Gates (`v0.5.3`)
 
-Thresholds live in [`scripts/coverage-thresholds.json`](../../scripts/coverage-thresholds.json). In `v0.5.3`, 8 of 10 workspaces meet or exceed `≥85%` line / `≥80%` branch / `≥85%` function / `≥85%` statement (Workers), stronger legacy thresholds are preserved, and `poros-cli` / `poros-mcp` branch gates are ratified just below measured values without excluding any source files.
+Thresholds live in [`scripts/coverage-thresholds.json`](../../scripts/coverage-thresholds.json). In `v0.5.3` (following pre-merge correctness and coverage hardening), all 10 of 10 workspaces exceed `≥91%` line, `≥80%` branch, and `≥87%` function coverage (and `≥90%` statement coverage on Workers). Existing ratified thresholds are preserved without excluding any source files.
 
 | Workspace                      | Measured Lines | Measured Branches | Measured Functions |  Measured Statements | Enforced Gate (L/B/F/S) |
 | ------------------------------ | -------------: | ----------------: | -----------------: | -------------------: | ----------------------- |
-| `@workspace/core`              |         95.50% |            87.26% |             96.83% |                  N/A | 88 / 80 / 90 / —        |
+| `@workspace/core`              |         95.50% |            87.35% |             96.83% |                  N/A | 88 / 80 / 90 / —        |
 | `@workspace/providers`         |         94.96% |            80.30% |             87.11% |                  N/A | 85 / 80 / 85 / —        |
-| `@workspace/llm`               |         94.05% |            87.65% |             92.31% |                  N/A | 85 / 80 / 85 / —        |
-| `@workspace/gateway-contracts` |         97.57% |            88.37% |             96.77% |                  N/A | 92 / 85 / 92 / —        |
-| `@workspace/gateway-client`    |         90.69% |            81.85% |             88.33% |                  N/A | 85 / 80 / 85 / —        |
-| `@workspace/agent-runtime`     |         87.85% |            83.13% |             92.39% |                  N/A | 85 / 80 / 85 / —        |
-| `poros-cli`                    |         90.91% |            65.05% |             97.83% |                  N/A | 88 / 63 / 85 / —        |
-| `poros-mcp`                    |         91.74% |            74.05% |             87.50% |                  N/A | 85 / 72 / 85 / —        |
+| `@workspace/llm`               |         99.54% |            98.34% |             92.31% |                  N/A | 85 / 80 / 85 / —        |
+| `@workspace/gateway-contracts` |         98.48% |            88.89% |            100.00% |                  N/A | 92 / 85 / 92 / —        |
+| `@workspace/gateway-client`    |         94.44% |            85.82% |             88.33% |                  N/A | 85 / 80 / 85 / —        |
+| `@workspace/agent-runtime`     |         94.37% |            87.19% |             96.57% |                  N/A | 85 / 80 / 85 / —        |
+| `poros-cli`                    |         97.18% |            85.48% |            100.00% |                  N/A | 88 / 63 / 85 / —        |
+| `poros-mcp`                    |         97.04% |            90.95% |             96.43% |                  N/A | 85 / 72 / 85 / —        |
 | `@workspace/gateway`           |         91.97% |            80.60% |             96.58% |               91.05% | 85 / 80 / 88 / 85       |
 | `@workspace/mcp-worker`        |         91.64% |            82.22% |             93.72% |               90.16% | 85 / 80 / 85 / 85       |
-| **Total (10 workspaces)**      |     **93.01%** |        **82.99%** |         **93.21%** | **90.53%** (Workers) | —                       |
+| **Total (10 workspaces)**      |     **95.08%** |        **84.87%** |         **94.18%** | **90.53%** (Workers) | —                       |
 
 ### High-Risk Module Gates
 

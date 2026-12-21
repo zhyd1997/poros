@@ -34,7 +34,7 @@ node scripts/analyze-quality.mjs --json
 1. **Runtime circular dependencies > 0** anywhere in Poros production `src/`.
 2. **Oxlint quality/security errors > 0** (`import/no-cycle`, `no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`).
 3. **Repository ceilings (`REPO_CEILINGS`)** exceeded:
-   - Oxlint quality warnings > `80` (measured: `42`)
+   - Oxlint quality warnings > `80` (measured: `37`)
    - Duplicate blocks (≥12 lines) > `15` (measured: `4`)
    - Unused internal exports > `10` (measured: `4`, all confirmed false positives)
    - Maximum cyclomatic complexity > `30` (measured: `29`)
@@ -46,13 +46,13 @@ node scripts/analyze-quality.mjs --json
 
 ## Measured Status & Ratcheted Functions (`v0.5.3`)
 
-All 10 baseline (`v0.5.2`) complexity hotspots were decomposed in `v0.5.3` across `204` analyzed production files and `1,594` functions:
+All 10 baseline (`v0.5.2`) complexity hotspots were decomposed in `v0.5.3` across `205` analyzed production files and `1,608` functions:
 
 | Metric                           |                          v0.5.2 Baseline |                                                               v0.5.3 Measured |     Gate |
 | -------------------------------- | ---------------------------------------: | ----------------------------------------------------------------------------: | -------: |
 | Runtime circular dependencies    |                                        0 |                                                                             0 |        0 |
 | Type-only cycles (informational) |                                        2 |                                                                             6 |        — |
-| Oxlint quality errors / warnings |                                  0 / 196 |                                                                        0 / 42 | 0 / ≤ 80 |
+| Oxlint quality errors / warnings |                                  0 / 196 |                                                                        0 / 37 | 0 / ≤ 80 |
 | Duplicate blocks (≥12 lines)     |                                       29 |                                                                             4 |     ≤ 15 |
 | Unused internal exports          |                                       45 |                                                          4 (0 confirmed dead) |     ≤ 10 |
 | Max cyclomatic complexity        |       125 (`runtime.ts#validateRequest`) |                      29 (`apps/mcp-worker/src/config.ts#loadMcpWorkerConfig`) |     ≤ 30 |
@@ -69,4 +69,4 @@ Top remaining ratcheted functions in `LEGACY_FUNCTION_RATCHETS` (23 total; see [
 | `packages/agent-runtime/src/config.ts#resolveExecutionConfig`             |    75 |         20 |        22 |     2 |      1 |
 | `packages/agent-runtime/src/catalog-builder.ts#buildGatewayProviderEntry` |    69 |         17 |        21 |     2 |      3 |
 | `apps/gateway/src/routes/capabilities.ts#handleCapabilitiesGet`           |   101 |         18 |        20 |     3 |      1 |
-| `packages/agent-runtime/src/search-plan.ts#createSearchPlan`              |   116 |          9 |         8 |     1 |      1 |
+| `packages/agent-runtime/src/search-plan.ts#createSearchPlan`              |   116 |          8 |         7 |     1 |      1 |
