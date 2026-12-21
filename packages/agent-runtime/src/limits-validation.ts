@@ -108,7 +108,7 @@ function collectProviderPolicyIssues(
   }
 }
 
-function collectBudgetConflictWarnings(
+export function collectBudgetConflictWarnings(
   boundedPolicy: ExecutionPolicy,
   issues: ValidationIssue[],
 ): void {
@@ -152,6 +152,7 @@ function collectBudgetConflictWarnings(
 export function validatePolicyAgainstBounds(
   rawPolicy: Partial<ExecutionPolicy> | undefined,
   bounds: AgentHostBounds,
+  options?: { readonly skipConflictWarnings?: boolean },
 ): { issues: ValidationIssue[]; boundedPolicy: ExecutionPolicy } {
   const issues: ValidationIssue[] = [];
   const input = rawPolicy ?? {};
@@ -159,7 +160,9 @@ export function validatePolicyAgainstBounds(
   collectProviderPolicyIssues(input, bounds, issues);
   const parsed = executionPolicySchema.parse(input);
   const boundedPolicy = enforceExecutionPolicyBounds(parsed, bounds);
-  collectBudgetConflictWarnings(boundedPolicy, issues);
+  if (!options?.skipConflictWarnings) {
+    collectBudgetConflictWarnings(boundedPolicy, issues);
+  }
   return { issues, boundedPolicy };
 }
 

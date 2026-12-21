@@ -17,8 +17,8 @@ import { validatePolicyAgainstBounds, type AgentHostBounds } from "./limits.js";
 import type { OperationContext } from "./operation-context.js";
 import { evaluateGatewayCapabilities } from "./gateway-planner.js";
 import {
+  finalizeEffectiveExecutionPolicy,
   planSelectedProviders,
-  resolveDefaultProviderTimeouts,
   resolveEffectiveBounds,
 } from "./policy-planner.js";
 import { resolveExecutionProfile } from "./profile-selection.js";
@@ -115,6 +115,7 @@ export async function createSearchPlan(
   const { issues: policyIssues, boundedPolicy } = validatePolicyAgainstBounds(
     normalizedInput.execution,
     hostBounds,
+    { skipConflictWarnings: true },
   );
   issues.push(...policyIssues);
   issues.push(...validateProviderKeyMaps(normalizedInput, selectedProviders));
@@ -162,28 +163,27 @@ export async function createSearchPlan(
     hostBounds,
     gatewayState.capabilities,
   );
-  const effectiveProviderTimeouts = resolveDefaultProviderTimeouts(
+  const finalized = finalizeEffectiveExecutionPolicy({
     selectedProviders,
-    normalizedInput.execution,
-    { ...boundedPolicy, timeoutMs: gatewayState.effectiveTimeoutMs },
+    rawExecution: normalizedInput.execution,
+    hostBoundedPolicy: boundedPolicy,
     effectiveBounds,
-  );
-  const policy: ExecutionPolicy = effectiveProviderTimeouts
-    ? { ...boundedPolicy, providerTimeouts: effectiveProviderTimeouts }
-    : boundedPolicy;
-
+  });
+  issues.push(...finalized.conflictIssues);
   return {
     normalizedInput,
     selectedProviders,
     mergedOptions,
     ...(llmResult.llmConfig ? { llmConfig: llmResult.llmConfig } : {}),
     effectiveBounds,
-    policy,
-    ...(gatewayState.effectiveProviderPageSize !== undefined
-      ? { effectiveProviderPageSize: gatewayState.effectiveProviderPageSize }
+    policy: finalized.policy,
+    ...(finalized.effectiveProviderPageSize !== undefined
+      ? { effectiveProviderPageSize: finalized.effectiveProviderPageSize }
       : {}),
-    effectiveTimeoutMs: gatewayState.effectiveTimeoutMs,
-    ...(effectiveProviderTimeouts ? { effectiveProviderTimeouts } : {}),
+    effectiveTimeoutMs: finalized.effectiveTimeoutMs,
+    ...(finalized.effectiveProviderTimeouts
+      ? { effectiveProviderTimeouts: finalized.effectiveProviderTimeouts }
+      : {}),
     ...(normalizedInput.response?.maxResponseBytes !== undefined
       ? {
           effectiveMaxResponseBytes: Math.min(

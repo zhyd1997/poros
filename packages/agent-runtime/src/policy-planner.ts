@@ -1,5 +1,6 @@
 import {
   EXECUTION_LIMITS,
+  enforceExecutionPolicyBounds,
   planFilterPushdown,
   validateProviderExecutionPlan,
   type ExecutionPolicy,
@@ -15,10 +16,11 @@ import {
   type ProviderConfigEntry,
 } from "./assembly.js";
 import {
+  collectBudgetConflictWarnings,
   providerTimeoutCeilingFor,
   validateHostedProviderOptionCeilings,
-  type AgentHostBounds,
-} from "./limits.js";
+} from "./limits-validation.js";
+import type { AgentHostBounds } from "./limits.js";
 import { computeEffectiveProviderMaxTimeouts } from "./operation-context.js";
 import type {
   AgentSearchInput,
@@ -48,7 +50,7 @@ export function resolveEffectiveBounds(
   };
 }
 
-export function resolveDefaultProviderTimeouts(
+function resolveDefaultProviderTimeouts(
   selectedProviders: readonly string[],
   rawExecution: AgentSearchInput["execution"] | undefined,
   boundedPolicy: ExecutionPolicy,
@@ -78,6 +80,57 @@ export function resolveDefaultProviderTimeouts(
     }
   }
   return Object.keys(resolved).length > 0 ? resolved : undefined;
+}
+
+export interface FinalizedExecutionPolicy {
+  readonly policy: ExecutionPolicy;
+  readonly effectiveTimeoutMs: number;
+  readonly effectiveProviderPageSize: number | undefined;
+  readonly effectiveProviderTimeouts: Record<string, number> | undefined;
+  readonly conflictIssues: ValidationIssue[];
+}
+
+export function finalizeEffectiveExecutionPolicy(params: {
+  readonly selectedProviders: readonly string[];
+  readonly rawExecution: AgentSearchInput["execution"] | undefined;
+  readonly hostBoundedPolicy: ExecutionPolicy;
+  readonly effectiveBounds: AgentHostBounds;
+}): FinalizedExecutionPolicy {
+  const bounded = enforceExecutionPolicyBounds(
+    params.hostBoundedPolicy,
+    params.effectiveBounds,
+  );
+  const coreImplicitPageSize = Math.min(100, Math.max(bounded.maxResults, 25));
+  const effectiveProviderPageSize =
+    bounded.providerPageSize !== undefined
+      ? bounded.providerPageSize
+      : params.effectiveBounds.maxProviderPageSize < coreImplicitPageSize
+        ? params.effectiveBounds.maxProviderPageSize
+        : undefined;
+  const effectiveProviderTimeouts = resolveDefaultProviderTimeouts(
+    params.selectedProviders,
+    params.rawExecution,
+    bounded,
+    params.effectiveBounds,
+  );
+  const policy: ExecutionPolicy = {
+    ...bounded,
+    ...(effectiveProviderPageSize !== undefined
+      ? { providerPageSize: effectiveProviderPageSize }
+      : {}),
+    ...(effectiveProviderTimeouts
+      ? { providerTimeouts: effectiveProviderTimeouts }
+      : {}),
+  };
+  const conflictIssues: ValidationIssue[] = [];
+  collectBudgetConflictWarnings(policy, conflictIssues);
+  return {
+    policy,
+    effectiveTimeoutMs: policy.timeoutMs,
+    effectiveProviderPageSize,
+    effectiveProviderTimeouts,
+    conflictIssues,
+  };
 }
 
 export interface PlannedProvidersSummary {

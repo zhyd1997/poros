@@ -69,13 +69,13 @@ function boundTimeoutMs(baseMs: number, remainingMs?: number): number {
 function computeBaseTimeout(
   factory: GatewayClientFactoryParams,
   defaultTimeout: number,
-  providerTimeouts: readonly number[],
-  minProviderTimeoutMs = 0,
+  minProviderTimeoutMs?: number,
 ): number {
-  return Math.min(
-    factory.hostBounds.maxProviderTimeoutMs,
-    Math.max(defaultTimeout, minProviderTimeoutMs, ...providerTimeouts),
-  );
+  const floor =
+    minProviderTimeoutMs !== undefined
+      ? Math.max(defaultTimeout, minProviderTimeoutMs)
+      : defaultTimeout;
+  return Math.min(factory.hostBounds.maxProviderTimeoutMs, floor);
 }
 
 function buildPerRequestGatewayClient(
@@ -87,16 +87,12 @@ function buildPerRequestGatewayClient(
 ): GatewayClient {
   const caps = options.capabilities ?? options.context?.gatewayCapabilities;
   const capLimits = caps?.limits;
-  const providerTimeouts = Object.values(
-    computeEffectiveProviderMaxTimeouts(factory.hostBounds, caps),
-  );
   const defaultTimeout = capLimits
     ? Math.min(factory.hostBounds.maxTimeoutMs, capLimits.maxTimeoutMs)
     : factory.hostBounds.maxTimeoutMs;
   const baseTimeout = computeBaseTimeout(
     factory,
     defaultTimeout,
-    providerTimeouts,
     options.minProviderTimeoutMs,
   );
   const maxResponseBytes =
@@ -125,9 +121,6 @@ function buildConfiguredGatewayClient(
 ): GatewayClient {
   const caps = options.capabilities ?? options.context?.gatewayCapabilities;
   const capLimits = caps?.limits;
-  const providerTimeouts = Object.values(
-    computeEffectiveProviderMaxTimeouts(factory.hostBounds, caps),
-  );
   const defaultTimeout = Math.min(
     configured.timeoutMs,
     factory.hostBounds.maxTimeoutMs,
@@ -136,7 +129,6 @@ function buildConfiguredGatewayClient(
   const baseTimeout = computeBaseTimeout(
     factory,
     defaultTimeout,
-    providerTimeouts,
     options.minProviderTimeoutMs,
   );
   return new GatewayClient(
