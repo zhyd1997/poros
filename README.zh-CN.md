@@ -276,7 +276,7 @@ Poros 支持两种传输：
 | OAuth 2.1 | 客户端自行注册并能打开浏览器。已实现 PKCE `S256` 与动态客户端注册。ChatGPT 走这条路径 |
 | 混合 | 同一个 MCP 地址必须同时接受两种凭证。旧 Token 必须以 SHA-256 摘要列入名单 |
 
-指南：[`docs/agents/README.md`](docs/agents/README.md)、[`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md)、[`docs/agents/chatgpt.md`](docs/agents/chatgpt.md)、[`docs/oauth.md`](docs/oauth.md)、[`docs/troubleshooting.md`](docs/troubleshooting.md)。详细运维文档为英文。
+指南：[`docs/agents/README.md`](docs/agents/README.md)、[`docs/agents/remote-mcp.md`](docs/agents/remote-mcp.md)、[`docs/agents/chatgpt.md`](docs/agents/chatgpt.md)、[`docs/agents/muse.md`](docs/agents/muse.md)、[`docs/oauth.md`](docs/oauth.md)、[`docs/troubleshooting.md`](docs/troubleshooting.md)。详细运维文档为英文。
 
 ---
 
@@ -295,6 +295,7 @@ Poros 支持两种传输：
 | Grok Bot / Grok Build | 有条件（CLI） | v0.3.1 生产 Bearer `initialize` 已验证。完整工具流与 OAuth 未验证 | `.grok/skills/poros/` | **有条件** |
 | Claude | 协议兼容 | Bearer 未验证。OAuth 未验证 | `.claude/skills/poros/` | **协议兼容** |
 | Gemini | 无已记录会话 | OAuth 令牌刷新 | — | **运营者确认生产环境刷新成功，后续已认证请求正常（2026-12-19）** |
+| Muse | 读取仓库后由 Muse 选择 | 读取仓库后由 Muse 选择 | 自定义连接 | **运营方报告。** 把仓库地址发给 Muse，它会完成接入。尚未记录真实搜索 |
 | Codex | 协议兼容 | Bearer 未验证。OAuth 未验证 | Skill 目录 | **协议兼容** |
 | Google Antigravity | 协议兼容 | 若支持 Bearer 则为有条件。OAuth 未验证 | Skills 目录 | **协议兼容** |
 

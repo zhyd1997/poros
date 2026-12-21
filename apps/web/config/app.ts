@@ -10,5 +10,6 @@ export const links = {
   chatgpt: docs + "/agents/chatgpt.md",
   claude: docs + "/agents/claude-code.md",
   grok: docs + "/agents/grok-bot.md",
+  muse: docs + "/agents/muse.md",
   oauth: docs + "/oauth.md#verify-an-existing-oauth-deployment",
 };
