@@ -1089,26 +1089,28 @@ function makeProviderExecuteResponse(provider, timeoutMs) {
 
 function makeTimeoutRuntime(caps, extra = {}) {
   const seen = new Map();
+  const executeCalls = { count: 0 };
   const runtime = makeGatewayRuntime(async (url, init) => {
     const pathname = new URL(String(url)).pathname;
     if (pathname === "/v1/capabilities") return Response.json(caps);
     const match = /^\/v1\/providers\/([^/]+)\/execute$/.exec(pathname);
     const provider = match?.[1] ?? "unknown";
     const payload = JSON.parse(String(init?.body));
+    executeCalls.count++;
     seen.set(provider, payload);
     return makeProviderExecuteResponse(
       provider,
       payload?.input?.timeoutMs ?? 8_000,
     );
   }, extra);
-  return { runtime, seen };
+  return { runtime, seen, executeCalls };
 }
 
 test("P1 provider ceilings: lower Exa ceiling clamps default and explicit global timeouts", async () => {
   const caps = makeTimeoutGatewayCaps({
     providerMaxTimeoutMs: { exa: 2_000, serpapi: 20_000 },
   });
-  const { runtime, seen } = makeTimeoutRuntime(caps);
+  const { runtime, seen, executeCalls } = makeTimeoutRuntime(caps);
   const ctx = { gatewayCapabilities: caps };
 
   const defaultVal = await runtime.validateRequest(
@@ -1189,7 +1191,7 @@ test("P1 provider ceilings: lower Exa ceiling clamps default and explicit global
   );
   assert.equal(seen.get("exa")?.input?.timeoutMs, 1_500);
 
-  const beforeReject = seen.size;
+  const beforeReject = executeCalls.count;
   const tooHigh = await runtime.validateRequest(
     {
       query: "Frontend",
@@ -1218,7 +1220,7 @@ test("P1 provider ceilings: lower Exa ceiling clamps default and explicit global
       ),
     (err) => err instanceof AgentRuntimeError && err.code === "LIMIT_EXCEEDED",
   );
-  assert.equal(seen.size, beforeReject);
+  assert.equal(executeCalls.count, beforeReject);
 });
 
 test("P1 provider ceilings: global ceilings, SerpApi defaults, and remaining deadlines stay consistent", async () => {
