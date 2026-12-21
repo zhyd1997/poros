@@ -37,7 +37,7 @@ export const clients = [
   },
   {
     name: "Grok Bot",
-    icon: "grok.svg",
+    icon: "grokbot.svg",
     transport: "Remote MCP",
     auth: "Bearer",
     guide: "grok",
@@ -50,7 +50,7 @@ export const clients = [
   },
   {
     name: "Grok Build",
-    icon: "grok.svg",
+    icon: "grok-build.svg",
     transport: "Local stdio",
     auth: "Local config",
     guide: "grok",

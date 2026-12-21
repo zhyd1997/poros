@@ -32,6 +32,10 @@ test("the landing directory stays curated and every mark is local", () => {
   assert.equal(muse.transport, "Repo URL");
   assert.equal(muse.auth, "Custom connector");
   assert.equal(muse.icon, "muse-color.svg");
+  const grokBot = clients.find((c) => c.name === "Grok Bot");
+  const grokBuild = clients.find((c) => c.name === "Grok Build");
+  assert.equal(grokBot.icon, "grokbot.svg");
+  assert.equal(grokBuild.icon, "grok-build.svg");
 });
 
 test("the passage is deterministic, fits its frame, and leaves the arch open", () => {
