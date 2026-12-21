@@ -4,6 +4,7 @@ import type { CapabilitiesResponse } from "@workspace/gateway-contracts";
 import type { ProviderRuntimeDependencies } from "@workspace/providers";
 import {
   buildCapabilitiesResult,
+  formatThrownValidationError,
   formatValidationResult,
   throwIfFatalSearchIssue,
 } from "./capabilities-builder.js";
@@ -233,21 +234,11 @@ export class AgentRuntime {
       ) {
         throw error;
       }
-      return validateRequestResultSchema.parse({
-        schemaVersion: AGENT_SCHEMA_VERSION,
-        valid: false,
-        executionMode: this.executionMode,
-        validationScope: { local: true, gateway: false },
-        issues: [
-          {
-            severity: "error",
-            scope: "local",
-            path: "profile",
-            code: error.code.toLowerCase(),
-            message: error.message,
-          },
-        ],
-      });
+      return formatThrownValidationError(
+        this.executionMode,
+        error,
+        op.peekCapabilities()?.contractVersion,
+      );
     } finally {
       op.dispose();
     }

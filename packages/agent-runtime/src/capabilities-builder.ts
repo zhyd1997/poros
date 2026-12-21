@@ -7,9 +7,13 @@ import {
   unknownPolicySchema,
   upstreamFilterKeySchema,
 } from "@workspace/core";
-import type { CapabilitiesResponse } from "@workspace/gateway-contracts";
+import {
+  GATEWAY_CONTRACT_MIN_REQUIRED,
+  type CapabilitiesResponse,
+} from "@workspace/gateway-contracts";
 import { webSearchScopeSchema } from "@workspace/providers";
-import { AgentRuntimeError } from "./config.js";
+import type { AgentRuntimeError } from "./config.js";
+import { classifyValidationIssueForSearch } from "./issue-classification.js";
 import type { AgentHostBounds } from "./limits.js";
 import { computeEffectiveProviderMaxTimeouts } from "./operation-context.js";
 import { buildProfilePresets } from "./profile-selection.js";
@@ -229,51 +233,47 @@ export function formatValidationResult(
   });
 }
 
+export function formatThrownValidationError(
+  executionMode: ExecutionMode,
+  error: AgentRuntimeError,
+  serverContractVersion?: string,
+): ValidateRequestResult {
+  const isProtocol = error.code === "PROTOCOL_INCOMPATIBLE";
+  return validateRequestResultSchema.parse({
+    schemaVersion: AGENT_SCHEMA_VERSION,
+    valid: false,
+    executionMode,
+    validationScope: { local: true, gateway: isProtocol },
+    issues: [
+      {
+        severity: "error",
+        scope: isProtocol ? "gateway" : "local",
+        ...(isProtocol ? {} : { path: "profile" }),
+        code: isProtocol ? "protocol-incompatible" : error.code.toLowerCase(),
+        message: error.message,
+      },
+    ],
+    ...(isProtocol
+      ? {
+          gatewayCompatibility: {
+            compatible: false,
+            clientMinContractVersion: GATEWAY_CONTRACT_MIN_REQUIRED,
+            serverContractVersion: serverContractVersion ?? "unknown",
+            reason: error.message,
+          },
+        }
+      : {}),
+  });
+}
+
 export function throwIfFatalSearchIssue(
   issues: readonly ValidationIssue[],
   rawHasProfile: boolean,
 ): void {
   for (const issue of issues) {
-    if (issue.severity !== "error") continue;
-    if (issue.code === "limit-exceeded") {
-      throw new AgentRuntimeError({
-        code: "LIMIT_EXCEEDED",
-        message: issue.message,
-      });
-    }
-    if (issue.scope === "gateway") {
-      if (issue.code === "llm-unauthorized") {
-        throw new AgentRuntimeError({
-          code: "AUTHORIZATION_FAILED",
-          message: issue.message,
-          status: 403,
-        });
-      }
-      if (
-        issue.code === "llm-unavailable" ||
-        issue.code === "llm-model-not-allowed"
-      ) {
-        throw new AgentRuntimeError({
-          code: "INVALID_INPUT",
-          message: issue.message,
-        });
-      }
-      // Explicit non-profile Gateway searches dispatch provider-level checks
-      // to Gateway so per-provider SearchError diagnostics are preserved.
-      if (!rawHasProfile) continue;
-      continue;
-    }
-    if (
-      issue.code === "blocked-provider" ||
-      issue.code === "invalid-provider" ||
-      issue.code === "provider-unavailable" ||
-      issue.code === "unsupported-feature" ||
-      issue.code === "unsupported-option"
-    ) {
-      throw new AgentRuntimeError({
-        code: "INVALID_INPUT",
-        message: issue.message,
-      });
+    const decision = classifyValidationIssueForSearch(issue, rawHasProfile);
+    if (decision.kind === "fatal") {
+      throw decision.error;
     }
   }
 }
