@@ -43,7 +43,7 @@ export interface ProviderCredentialMapping {
  * Server-controlled static mapping from provider IDs to Cloudflare Secrets Store
  * binding names. Clients can never supply or override binding names or values.
  */
-export const PROVIDER_CREDENTIAL_MAPPINGS: Readonly<
+const PROVIDER_CREDENTIAL_MAPPINGS: Readonly<
   Record<string, ProviderCredentialMapping>
 > = {
   exa: {

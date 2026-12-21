@@ -19,7 +19,7 @@ import type { GatewayAppEnv, GatewayRuntimeDeps } from "../types.js";
 export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
   const route = new Hono<GatewayAppEnv>();
 
-  route.get("/", async (c) => {
+  route.get("/", async function handleCapabilitiesGet(c) {
     const principal = c.get("principal");
     if (!principal) {
       return jsonGatewayError(c, {

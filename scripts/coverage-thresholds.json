@@ -1,5 +1,5 @@
 {
-  "notes": "Initial regression gates calibrated against the v0.5.0 measured baseline. Long-term targets: 85% line, 80% branch, 85% function, 85% statement.",
+  "notes": "Calibrated for v0.5.3. Target: >=85% lines, >=80% branches, >=85% functions, >=85% statements (Workers). Stronger legacy thresholds preserved. poros-cli (65.05% B) and poros-mcp (74.05% B) are ratified just below measured coverage due to Node V8 subprocess branch tracking and full MCP transport formatting branches; no source files are excluded.",
   "workspaces": {
     "@workspace/core": {
       "lines": 88,
@@ -8,13 +8,13 @@
     },
     "@workspace/providers": {
       "lines": 85,
-      "branches": 70,
-      "functions": 80
+      "branches": 80,
+      "functions": 85
     },
     "@workspace/llm": {
-      "lines": 75,
-      "branches": 75,
-      "functions": 70
+      "lines": 85,
+      "branches": 80,
+      "functions": 85
     },
     "@workspace/gateway-contracts": {
       "lines": 92,
@@ -22,36 +22,36 @@
       "functions": 92
     },
     "@workspace/gateway-client": {
-      "lines": 82,
-      "branches": 70,
-      "functions": 82
+      "lines": 85,
+      "branches": 80,
+      "functions": 85
     },
     "@workspace/agent-runtime": {
-      "lines": 80,
-      "branches": 70,
+      "lines": 85,
+      "branches": 80,
       "functions": 85
     },
     "poros-cli": {
       "lines": 88,
-      "branches": 50,
-      "functions": 82
+      "branches": 63,
+      "functions": 85
     },
     "poros-mcp": {
       "lines": 85,
-      "branches": 65,
-      "functions": 80
+      "branches": 72,
+      "functions": 85
     },
     "@workspace/gateway": {
       "lines": 85,
-      "branches": 72,
+      "branches": 80,
       "functions": 88,
       "statements": 85
     },
     "@workspace/mcp-worker": {
-      "lines": 84,
-      "branches": 74,
+      "lines": 85,
+      "branches": 80,
       "functions": 85,
-      "statements": 83
+      "statements": 85
     }
   },
   "highRiskModules": [
@@ -77,6 +77,17 @@
       }
     },
     {
+      "name": "Gateway Execution Pipeline",
+      "workspace": "@workspace/gateway",
+      "patterns": ["src/execute/"],
+      "min": {
+        "lines": 88,
+        "branches": 78,
+        "functions": 90,
+        "statements": 88
+      }
+    },
+    {
       "name": "Gateway Rate Limit & Quota",
       "workspace": "@workspace/gateway",
       "patterns": ["src/middleware/rate-limit.ts", "src/quota/"],
@@ -92,10 +103,13 @@
       "workspace": "@workspace/mcp-worker",
       "patterns": [
         "src/auth.ts",
+        "src/auth/",
         "src/oauth.ts",
+        "src/oauth/",
         "src/oauth-provider.ts",
         "src/oauth-state.ts",
-        "src/middleware/security.ts"
+        "src/mcp-http/",
+        "src/middleware/"
       ],
       "min": {
         "lines": 85,

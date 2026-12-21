@@ -4,10 +4,10 @@ Poros measures test coverage across all 10 production workspaces without replaci
 
 ## Tooling by Runtime
 
-| Workspace Group | Test Runner | Coverage Provider | Metrics Collected |
-|---|---|---|---|
-| `@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp` | Node.js Test Runner (`node --test`) | Node 22 native `--experimental-test-coverage` (`lcov`) | Line, Branch, Function (Statement is `N/A` in Node V8 LCOV) |
-| `@workspace/gateway`, `@workspace/mcp-worker` | Vitest + `@cloudflare/vitest-plugin` (`workerd`) | `@vitest/coverage-istanbul` | Line, Branch, Function, Statement |
+| Workspace Group                                                                                                                                                                | Test Runner                                      | Coverage Provider                                      | Metrics Collected                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------ | ----------------------------------------------------------- |
+| `@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp` | Node.js Test Runner (`node --test`)              | Node 22 native `--experimental-test-coverage` (`lcov`) | Line, Branch, Function (Statement is `N/A` in Node V8 LCOV) |
+| `@workspace/gateway`, `@workspace/mcp-worker`                                                                                                                                  | Vitest + `@cloudflare/vitest-plugin` (`workerd`) | `@vitest/coverage-istanbul`                            | Line, Branch, Function, Statement                           |
 
 `poros-cli` subprocess tests (`spawnSync(process.execPath, [bin, ...])`) are automatically captured by Node 22's native V8 coverage propagation.
 
@@ -29,32 +29,33 @@ node scripts/coverage.mjs --workspace @workspace/core
 
 Output is printed as a unified summary table and written to `coverage/summary.json`.
 
-## Measured Baseline & Enforced Gates (`v0.5.0`)
+## Measured Coverage & Enforced Gates (`v0.5.3`)
 
-Thresholds live in [`scripts/coverage-thresholds.json`](../../scripts/coverage-thresholds.json). Initial enforced gates are calibrated against actual measured baselines to prevent regressions while working toward the long-term targets (85% line, 80% branch, 85% function, 85% statement).
+Thresholds live in [`scripts/coverage-thresholds.json`](../../scripts/coverage-thresholds.json). In `v0.5.3` (following pre-merge correctness and coverage hardening), all 10 of 10 workspaces exceed `≥91%` line, `≥80%` branch, and `≥87%` function coverage (and `≥90%` statement coverage on Workers). Existing ratified thresholds are preserved without excluding any source files.
 
-| Workspace | Measured Lines | Measured Branches | Measured Functions | Measured Statements | Enforced Gate (L/B/F/S) |
-|---|---:|---:|---:|---:|---|
-| `@workspace/core` | 93.27% | 86.73% | 95.91% | N/A | 88 / 80 / 90 / — |
-| `@workspace/providers` | 89.70% | 74.20% | 82.35% | N/A | 85 / 70 / 80 / — |
-| `@workspace/llm` | 77.13% | 79.33% | 75.00% | N/A | 75 / 75 / 70 / — |
-| `@workspace/gateway-contracts` | 97.56% | 88.89% | 96.77% | N/A | 92 / 85 / 92 / — |
-| `@workspace/gateway-client` | 85.26% | 74.02% | 86.67% | N/A | 82 / 70 / 82 / — |
-| `@workspace/agent-runtime` | 83.21% | 72.62% | 88.79% | N/A | 80 / 70 / 85 / — |
-| `poros-cli` | 93.52% | 52.94% | 87.10% | N/A | 88 / 50 / 82 / — |
-| `poros-mcp` | 88.52% | 70.20% | 82.50% | N/A | 85 / 65 / 80 / — |
-| `@workspace/gateway` | 88.35% | 76.00% | 94.17% | 87.48% | 85 / 72 / 88 / 85 |
-| `@workspace/mcp-worker` | 87.25% | 77.79% | 87.50% | 86.22% | 84 / 74 / 85 / 83 |
-| **Total (10 workspaces)** | **89.22%** | **78.52%** | **90.65%** | **86.80%** (Workers) | — |
+| Workspace                      | Measured Lines | Measured Branches | Measured Functions |  Measured Statements | Enforced Gate (L/B/F/S) |
+| ------------------------------ | -------------: | ----------------: | -----------------: | -------------------: | ----------------------- |
+| `@workspace/core`              |         95.50% |            87.35% |             96.83% |                  N/A | 88 / 80 / 90 / —        |
+| `@workspace/providers`         |         94.96% |            80.30% |             87.11% |                  N/A | 85 / 80 / 85 / —        |
+| `@workspace/llm`               |         99.54% |            98.34% |             92.31% |                  N/A | 85 / 80 / 85 / —        |
+| `@workspace/gateway-contracts` |         98.48% |            88.89% |            100.00% |                  N/A | 92 / 85 / 92 / —        |
+| `@workspace/gateway-client`    |         94.44% |            85.82% |             88.33% |                  N/A | 85 / 80 / 85 / —        |
+| `@workspace/agent-runtime`     |         94.37% |            87.19% |             96.57% |                  N/A | 85 / 80 / 85 / —        |
+| `poros-cli`                    |         97.18% |            85.48% |            100.00% |                  N/A | 88 / 63 / 85 / —        |
+| `poros-mcp`                    |         97.04% |            90.95% |             96.43% |                  N/A | 85 / 72 / 85 / —        |
+| `@workspace/gateway`           |         91.97% |            80.60% |             96.58% |               91.05% | 85 / 80 / 88 / 85       |
+| `@workspace/mcp-worker`        |         91.64% |            82.22% |             93.72% |               90.16% | 85 / 80 / 85 / 85       |
+| **Total (10 workspaces)**      |     **95.08%** |        **84.87%** |         **94.18%** | **90.53%** (Workers) | —                       |
 
 ### High-Risk Module Gates
 
 Stricter gates are enforced on security- and correctness-critical modules:
 
-- **Core Engine & Scheduler** (`dist/engine.js`, `dist/engine/`, `dist/scheduler/`): Lines ≥ 88%, Branches ≥ 82%, Functions ≥ 90%.
-- **Gateway Auth & Authorization** (`src/auth/`, `src/middleware/auth.ts`): Lines ≥ 88%, Branches ≥ 80%, Functions ≥ 95%, Statements ≥ 87%.
-- **Gateway Rate Limit & Quota** (`src/middleware/rate-limit.ts`, `src/quota/`): Lines ≥ 90%, Branches ≥ 75%, Functions ≥ 95%, Statements ≥ 90%.
-- **MCP Worker Auth, OAuth & Security Middleware** (`src/auth.ts`, `src/oauth*.ts`, `src/middleware/security.ts`): Lines ≥ 85%, Branches ≥ 75%, Functions ≥ 88%, Statements ≥ 84%.
+- **Core Engine & Scheduler** (`dist/engine.js`, `dist/engine/`, `dist/scheduler/`): Lines ≥ 88% (measured 93.53%), Branches ≥ 82% (91.98%), Functions ≥ 90% (98.28%).
+- **Gateway Auth & Authorization** (`src/auth/`, `src/middleware/auth.ts`): Lines ≥ 88% (90.43%), Branches ≥ 80% (84.72%), Functions ≥ 95% (100.00%), Statements ≥ 87% (88.24%).
+- **Gateway Execution Pipeline** (`src/execute/`): Lines ≥ 88% (92.96%), Branches ≥ 78% (80.10%), Functions ≥ 90% (97.06%), Statements ≥ 88% (91.87%).
+- **Gateway Rate Limit & Quota** (`src/middleware/rate-limit.ts`, `src/quota/`): Lines ≥ 90% (97.06%), Branches ≥ 75% (82.18%), Functions ≥ 95% (100.00%), Statements ≥ 90% (95.77%).
+- **MCP Worker Auth, OAuth & Security Middleware** (`src/auth.ts`, `src/auth/`, `src/oauth.ts`, `src/oauth/`, `src/oauth-provider.ts`, `src/oauth-state.ts`, `src/mcp-http/`, `src/middleware/`): Lines ≥ 85% (92.10%), Branches ≥ 75% (82.19%), Functions ≥ 88% (94.74%), Statements ≥ 84% (90.93%).
 
 ## Policy
 

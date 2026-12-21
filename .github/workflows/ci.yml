@@ -183,7 +183,7 @@ jobs:
               env: { ...process.env, POROS_EXECUTION_MODE: "fixture" },
               stderr: "pipe",
             });
-            const client = new Client({ name: "ci-smoke", version: "0.5.2" });
+            const client = new Client({ name: "ci-smoke", version: "0.5.3" });
             try {
               await client.connect(transport);
               const { tools } = await client.listTools();
@@ -213,5 +213,3 @@ jobs:
         run: |
           pnpm --filter @workspace/mcp-worker test:oauth-browser
           pnpm --filter @workspace/mcp-worker test:e2e
-
-

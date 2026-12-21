@@ -19,93 +19,95 @@ const FORBIDDEN_QUERY_CREDENTIAL_PARAMS = new Set([
 ]);
 
 export function createRequestContextMiddleware(deps: GatewayRuntimeDeps) {
-  return createMiddleware<GatewayAppEnv>(async (c, next) => {
-    const requestId = crypto.randomUUID();
-    const correlationId =
-      sanitizeCorrelationId(c.req.header("x-correlation-id")) ??
-      sanitizeCorrelationId(c.req.header("x-request-id"));
-    const now = deps.now?.() ?? new Date();
-    c.set("requestId", requestId);
-    if (correlationId) {
-      c.set("correlationId", correlationId);
-    }
-    c.set("startedAtMs", now.getTime());
-    // Always advertise the Gateway-minted request id; echo correlation separately.
-    c.header("X-Request-Id", requestId);
-    if (correlationId) {
-      c.header("X-Correlation-Id", correlationId);
-    }
-    c.header("Cache-Control", "no-store");
-    c.header("X-Content-Type-Options", "nosniff");
-    c.header("X-Frame-Options", "DENY");
-    c.header("Referrer-Policy", "no-referrer");
-
-    // Never permit tokens or API keys in URL query parameters.
-    const url = new URL(c.req.url);
-    for (const key of url.searchParams.keys()) {
-      if (FORBIDDEN_QUERY_CREDENTIAL_PARAMS.has(key.toLowerCase())) {
-        return jsonGatewayError(c, {
-          code: "INVALID_REQUEST",
-          message: "Credentials must not be passed in URL query parameters.",
-          event: "gateway.request.rejected",
-          logSink: deps.logSink,
-          now: deps.now,
-        });
+  return createMiddleware<GatewayAppEnv>(
+    async function handleRequestContext(c, next) {
+      const requestId = crypto.randomUUID();
+      const correlationId =
+        sanitizeCorrelationId(c.req.header("x-correlation-id")) ??
+        sanitizeCorrelationId(c.req.header("x-request-id"));
+      const now = deps.now?.() ?? new Date();
+      c.set("requestId", requestId);
+      if (correlationId) {
+        c.set("correlationId", correlationId);
       }
-    }
-
-    // Load and validate server-side runtime configuration cleanly.
-    try {
-      const runtimeConfig =
-        deps.runtimeConfig ?? loadGatewayRuntimeConfig(c.env);
-      c.set("runtimeConfig", runtimeConfig);
-    } catch {
-      return jsonGatewayError(c, {
-        code: "INTERNAL_ERROR",
-        message: "Gateway configuration is invalid.",
-        event: "gateway.config.error",
-        logSink: deps.logSink,
-        now: deps.now,
-      });
-    }
-
-    if (c.req.method === "POST") {
-      const rawContentType = c.req.header("content-type") ?? "";
-      const mediaType = rawContentType.split(";", 1)[0]?.trim().toLowerCase();
-      if (mediaType !== "application/json") {
-        return jsonGatewayError(c, {
-          code: "INVALID_REQUEST",
-          message: "Content-Type must be application/json.",
-          source: "gateway",
-          usage: { upstreamDispatched: false, requests: 0 },
-          event: "gateway.request.rejected",
-          logSink: deps.logSink,
-          now: deps.now,
-        });
+      c.set("startedAtMs", now.getTime());
+      // Always advertise the Gateway-minted request id; echo correlation separately.
+      c.header("X-Request-Id", requestId);
+      if (correlationId) {
+        c.header("X-Correlation-Id", correlationId);
       }
+      c.header("Cache-Control", "no-store");
+      c.header("X-Content-Type-Options", "nosniff");
+      c.header("X-Frame-Options", "DENY");
+      c.header("Referrer-Policy", "no-referrer");
 
-      const contentLengthHeader = c.req.header("content-length");
-      if (contentLengthHeader !== undefined) {
-        const declared = Number(contentLengthHeader);
-        if (
-          !Number.isFinite(declared) ||
-          declared < 0 ||
-          declared > GATEWAY_LIMITS.maxRequestBodyBytes
-        ) {
+      // Never permit tokens or API keys in URL query parameters.
+      const url = new URL(c.req.url);
+      for (const key of url.searchParams.keys()) {
+        if (FORBIDDEN_QUERY_CREDENTIAL_PARAMS.has(key.toLowerCase())) {
           return jsonGatewayError(c, {
             code: "INVALID_REQUEST",
-            message: "Request body exceeds maximum allowed size.",
-            statusOverride: 413,
-            event: "gateway.request.too_large",
+            message: "Credentials must not be passed in URL query parameters.",
+            event: "gateway.request.rejected",
             logSink: deps.logSink,
             now: deps.now,
           });
         }
       }
-    }
 
-    await next();
-  });
+      // Load and validate server-side runtime configuration cleanly.
+      try {
+        const runtimeConfig =
+          deps.runtimeConfig ?? loadGatewayRuntimeConfig(c.env);
+        c.set("runtimeConfig", runtimeConfig);
+      } catch {
+        return jsonGatewayError(c, {
+          code: "INTERNAL_ERROR",
+          message: "Gateway configuration is invalid.",
+          event: "gateway.config.error",
+          logSink: deps.logSink,
+          now: deps.now,
+        });
+      }
+
+      if (c.req.method === "POST") {
+        const rawContentType = c.req.header("content-type") ?? "";
+        const mediaType = rawContentType.split(";", 1)[0]?.trim().toLowerCase();
+        if (mediaType !== "application/json") {
+          return jsonGatewayError(c, {
+            code: "INVALID_REQUEST",
+            message: "Content-Type must be application/json.",
+            source: "gateway",
+            usage: { upstreamDispatched: false, requests: 0 },
+            event: "gateway.request.rejected",
+            logSink: deps.logSink,
+            now: deps.now,
+          });
+        }
+
+        const contentLengthHeader = c.req.header("content-length");
+        if (contentLengthHeader !== undefined) {
+          const declared = Number(contentLengthHeader);
+          if (
+            !Number.isFinite(declared) ||
+            declared < 0 ||
+            declared > GATEWAY_LIMITS.maxRequestBodyBytes
+          ) {
+            return jsonGatewayError(c, {
+              code: "INVALID_REQUEST",
+              message: "Request body exceeds maximum allowed size.",
+              statusOverride: 413,
+              event: "gateway.request.too_large",
+              logSink: deps.logSink,
+              now: deps.now,
+            });
+          }
+        }
+      }
+
+      await next();
+    },
+  );
 }
 
 /**

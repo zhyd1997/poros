@@ -52,6 +52,58 @@ function parsePeriod(raw: string): PorosSalaryPeriod | null {
   return null;
 }
 
+function resolveCurrency(
+  rawSymbol: string,
+  job: JobOpportunity,
+  locationText: string,
+): string | null {
+  const upper = rawSymbol.toUpperCase();
+  if (upper !== "$") return EXPLICIT_CURRENCY_MAP[upper] ?? null;
+  const contextText = [
+    locationText,
+    ...(job.locations ?? []),
+    ...(job.geoRestrictions ?? []),
+  ].join(" ");
+  return NON_USD_DOLLAR_CONTEXT.test(contextText) ? null : "USD";
+}
+
+function tryExtractEnglishSalary(
+  job: JobOpportunity,
+  ctx: ExtractionContext,
+): boolean {
+  const sal = SALARY_PATTERN.exec(ctx.body);
+  if (!sal) return false;
+  const period = parsePeriod(sal[6] ?? sal[7] ?? "");
+  const minNum = Number(sal[2]!.replace(/,/g, "")) * (sal[3] ? 1000 : 1);
+  const maxNum = Number(sal[4]!.replace(/,/g, "")) * (sal[5] ? 1000 : 1);
+  if (
+    !period ||
+    !Number.isFinite(minNum) ||
+    !Number.isFinite(maxNum) ||
+    minNum > maxNum
+  ) {
+    return false;
+  }
+  const currency = resolveCurrency(sal[1]!, job, ctx.locationText);
+  job.salary = { min: minNum, max: maxNum, currency, period };
+  setFieldState(job, "salary", "inferred");
+  addInferredEvidence(job, "salary", sal[0]);
+  return true;
+}
+
+function tryExtractZhSalary(job: JobOpportunity, body: string): void {
+  const zh = ZH_MONTHLY_SALARY.exec(body);
+  if (!zh) return;
+  const minNum = Number(zh[1]) * 1000;
+  const maxNum = Number(zh[2]) * 1000;
+  if (!Number.isFinite(minNum) || !Number.isFinite(maxNum) || minNum > maxNum) {
+    return;
+  }
+  job.salary = { min: minNum, max: maxNum, currency: "CNY", period: "month" };
+  setFieldState(job, "salary", "inferred");
+  addInferredEvidence(job, "salary", zh[0]);
+}
+
 /**
  * Conservatively extract salary ranges while respecting `$` currency ambiguity.
  */
@@ -60,53 +112,7 @@ export function extractSalary(
   ctx: ExtractionContext,
 ): void {
   if (job.salary !== null || !ctx.body) return;
-
-  const sal = SALARY_PATTERN.exec(ctx.body);
-  if (sal) {
-    const rawSymbol = sal[1]!.toUpperCase();
-    let currency: string | null = EXPLICIT_CURRENCY_MAP[rawSymbol] ?? null;
-    if (rawSymbol === "$") {
-      // Bare `$` is only inferred as USD when context does not point to another dollar currency.
-      const contextText = [
-        ctx.locationText,
-        ...(job.locations ?? []),
-        ...(job.geoRestrictions ?? []),
-      ].join(" ");
-      currency = NON_USD_DOLLAR_CONTEXT.test(contextText) ? null : "USD";
-    }
-    const period = parsePeriod(sal[6] ?? sal[7] ?? "");
-    const minNum = Number(sal[2]!.replace(/,/g, "")) * (sal[3] ? 1000 : 1);
-    const maxNum = Number(sal[4]!.replace(/,/g, "")) * (sal[5] ? 1000 : 1);
-    if (
-      period &&
-      Number.isFinite(minNum) &&
-      Number.isFinite(maxNum) &&
-      minNum <= maxNum
-    ) {
-      job.salary = { min: minNum, max: maxNum, currency, period };
-      setFieldState(job, "salary", "inferred");
-      addInferredEvidence(job, "salary", sal[0]);
-      return;
-    }
-  }
-
-  const zh = ZH_MONTHLY_SALARY.exec(ctx.body);
-  if (zh) {
-    const minNum = Number(zh[1]) * 1000;
-    const maxNum = Number(zh[2]) * 1000;
-    if (
-      Number.isFinite(minNum) &&
-      Number.isFinite(maxNum) &&
-      minNum <= maxNum
-    ) {
-      job.salary = {
-        min: minNum,
-        max: maxNum,
-        currency: "CNY",
-        period: "month",
-      };
-      setFieldState(job, "salary", "inferred");
-      addInferredEvidence(job, "salary", zh[0]);
-    }
+  if (!tryExtractEnglishSalary(job, ctx)) {
+    tryExtractZhSalary(job, ctx.body);
   }
 }

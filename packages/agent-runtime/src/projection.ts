@@ -195,102 +195,113 @@ function compactFieldStates(
   };
 }
 
-function projectToCompactItem(
-  item: RankedOpportunity,
-): CompactRankedOpportunity {
-  const { job } = item;
-  const salary: CompactSalary | undefined = job.salary
-    ? {
-        ...(job.salary.min !== null ? { min: job.salary.min } : {}),
-        ...(job.salary.max !== null ? { max: job.salary.max } : {}),
-        ...(job.salary.currency !== null
-          ? { currency: job.salary.currency }
-          : {}),
-        ...(job.salary.period !== null ? { period: job.salary.period } : {}),
-      }
-    : undefined;
-  const hasSalary = salary && Object.keys(salary).length > 0;
+function compactSalary(
+  raw: JobOpportunity["salary"],
+): CompactSalary | undefined {
+  if (!raw) return undefined;
+  const salary: CompactSalary = {
+    ...(raw.min !== null ? { min: raw.min } : {}),
+    ...(raw.max !== null ? { max: raw.max } : {}),
+    ...(raw.currency !== null ? { currency: raw.currency } : {}),
+    ...(raw.period !== null ? { period: raw.period } : {}),
+  };
+  return Object.keys(salary).length > 0 ? salary : undefined;
+}
 
-  const geoEligibility: CompactGeoEligibility | undefined = job.geoEligibility
-    ? {
-        ...(job.geoEligibility.worldwide ? { worldwide: true } : {}),
-        ...(job.geoEligibility.allowedCountries.length > 0
-          ? { allowedCountries: job.geoEligibility.allowedCountries }
-          : {}),
-        ...(job.geoEligibility.excludedCountries.length > 0
-          ? { excludedCountries: job.geoEligibility.excludedCountries }
-          : {}),
-        ...(job.geoEligibility.allowedRegions.length > 0
-          ? { allowedRegions: job.geoEligibility.allowedRegions }
-          : {}),
-        ...(job.geoEligibility.exclusionsConfirmed !== undefined
-          ? { exclusionsConfirmed: job.geoEligibility.exclusionsConfirmed }
-          : {}),
-      }
-    : undefined;
-  const hasGeoEligibility =
-    geoEligibility && Object.keys(geoEligibility).length > 0;
+function compactGeoEligibility(
+  raw: JobOpportunity["geoEligibility"],
+): CompactGeoEligibility | undefined {
+  if (!raw) return undefined;
+  const geo: CompactGeoEligibility = {
+    ...(raw.worldwide ? { worldwide: true } : {}),
+    ...(raw.allowedCountries.length > 0
+      ? { allowedCountries: raw.allowedCountries }
+      : {}),
+    ...(raw.excludedCountries.length > 0
+      ? { excludedCountries: raw.excludedCountries }
+      : {}),
+    ...(raw.allowedRegions.length > 0
+      ? { allowedRegions: raw.allowedRegions }
+      : {}),
+    ...(raw.exclusionsConfirmed !== undefined
+      ? { exclusionsConfirmed: raw.exclusionsConfirmed }
+      : {}),
+  };
+  return Object.keys(geo).length > 0 ? geo : undefined;
+}
 
-  const { kept: relevantFieldStates, conflicts } = compactFieldStates(
-    job.fieldStates,
-  );
-
-  // Deduplicate source provenance entries by (provider, url, postingId)
-  const seenSources = new Set<string>();
-  const compactSources: CompactJobSource[] = [];
-  for (const source of job.sources) {
-    const key = `${source.provider}|${source.url}|${source.postingId ?? ""}`;
-    if (seenSources.has(key)) continue;
-    seenSources.add(key);
-    compactSources.push({
-      provider: source.provider,
-      url: source.url,
-      ...(source.postingId ? { postingId: source.postingId } : {}),
+function dedupeCompactSources(
+  sources: JobOpportunity["sources"],
+): CompactJobSource[] {
+  const seen = new Set<string>();
+  const out: CompactJobSource[] = [];
+  for (const s of sources) {
+    const key = `${s.provider}|${s.url}|${s.postingId ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      provider: s.provider,
+      url: s.url,
+      ...(s.postingId ? { postingId: s.postingId } : {}),
     });
-    if (compactSources.length >= COMPACT_MAX_SOURCES) break;
+    if (out.length >= COMPACT_MAX_SOURCES) break;
   }
+  return out;
+}
 
-  const compactJob: CompactJobOpportunity = {
+function optionalListField<K extends string, T>(
+  key: K,
+  list: T[] | null | undefined,
+): Partial<Record<K, T[]>> {
+  return list && list.length > 0 ? ({ [key]: list } as Record<K, T[]>) : {};
+}
+
+function buildCompactJob(
+  job: JobOpportunity,
+  fieldStates: Record<string, FieldState> | undefined,
+): CompactJobOpportunity {
+  const salary = compactSalary(job.salary);
+  const geoEligibility = compactGeoEligibility(job.geoEligibility);
+  return {
     id: computeOpportunityId(job),
     title: job.title,
     company: job.company,
     locations: job.locations,
     remoteEligible: job.remoteEligible,
     employmentTypes: job.employmentTypes,
+    publishedAt: job.publishedAt,
+    applicationUrl: job.applicationUrl,
+    sources: dedupeCompactSources(job.sources),
     ...(job.seniority ? { seniority: job.seniority } : {}),
     ...(job.language ? { language: job.language } : {}),
-    ...(hasSalary ? { salary } : {}),
-    publishedAt: job.publishedAt,
+    ...(salary ? { salary } : {}),
     ...(job.publishedWindow ? { publishedWindow: job.publishedWindow } : {}),
     ...(job.listingAvailability
       ? { listingAvailability: job.listingAvailability }
       : {}),
-    ...(job.geoRestrictions && job.geoRestrictions.length > 0
-      ? { geoRestrictions: job.geoRestrictions }
-      : {}),
-    ...(hasGeoEligibility ? { geoEligibility } : {}),
+    ...optionalListField("geoRestrictions", job.geoRestrictions),
+    ...(geoEligibility ? { geoEligibility } : {}),
     ...(job.visaSponsorship !== null
       ? { visaSponsorship: job.visaSponsorship }
       : {}),
-    ...(job.timezones && job.timezones.length > 0
-      ? { timezones: job.timezones }
-      : {}),
-    ...(job.workingHourOverlap && job.workingHourOverlap.length > 0
-      ? { workingHourOverlap: job.workingHourOverlap }
-      : {}),
-    applicationUrl: job.applicationUrl,
-    sources: compactSources,
-    ...(relevantFieldStates ? { fieldStates: relevantFieldStates } : {}),
+    ...optionalListField("timezones", job.timezones),
+    ...optionalListField("workingHourOverlap", job.workingHourOverlap),
+    ...(fieldStates ? { fieldStates } : {}),
   };
+}
 
+function projectToCompactItem(
+  item: RankedOpportunity,
+): CompactRankedOpportunity {
+  const { kept: relevantFieldStates, conflicts } = compactFieldStates(
+    item.job.fieldStates,
+  );
   return {
-    job: compactJob,
+    job: buildCompactJob(item.job, relevantFieldStates),
     score: item.score,
     matchStatus: item.matchStatus,
     ...(item.temporalStatus ? { temporalStatus: item.temporalStatus } : {}),
-    ...(item.uncertainFields && item.uncertainFields.length > 0
-      ? { uncertainFields: item.uncertainFields }
-      : {}),
+    ...optionalListField("uncertainFields", item.uncertainFields),
     ...(conflicts ? { conflicts } : {}),
   };
 }

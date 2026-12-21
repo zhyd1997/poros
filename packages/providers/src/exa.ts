@@ -1,15 +1,24 @@
-import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
+import type {
+  ProviderCapabilities,
+  ProviderContext,
+  ProviderSearchResult,
+  SearchProvider,
+  SearchQuery,
+} from "@workspace/core";
 import { z } from "zod";
 import {
   cleanText,
-  containsSecret,
   fail,
   newPage,
   publicUrl,
   requestJson,
-  resolveApiKey,
   type ProviderRuntimeDependencies,
 } from "./http.js";
+import {
+  appendSafeOpportunity,
+  prepareKeyedSearch,
+  type EvidenceItem,
+} from "./http/mapping.js";
 import {
   buildWebOpportunity,
   candidateMatchesPlan,
@@ -17,13 +26,16 @@ import {
   domainPatternSchema,
   isUrlAllowedByPlan,
   planWebDiscoveryExecution,
-  resolveDiscoveryPlan,
-  resolvePerScopeDiscoveryPlans,
-  shapeScopedQuery,
   webSearchScopeSchema,
   webSearchScopeStrategySchema,
+  type DiscoveryPlan,
   type WebSearchScope,
 } from "./web-discovery.js";
+import {
+  initScopePlans,
+  resolveActiveDiscoveryPlan,
+  shapeScopedQuery,
+} from "./web-discovery/plans.js";
 
 export {
   environmentCredentialResolver,
@@ -73,6 +85,7 @@ const exaConfigSchema = z
   );
 
 export type ExaProviderConfig = z.input<typeof exaConfigSchema>;
+type ParsedExaConfig = z.infer<typeof exaConfigSchema>;
 
 const envelopeSchema = z.object({
   results: z.array(z.unknown()),
@@ -94,24 +107,193 @@ export const exaCapabilities: ProviderCapabilities = {
   filters: [],
 };
 
-function buildContentsParam(config: z.infer<typeof exaConfigSchema>) {
+function buildContentsParam(config: ParsedExaConfig) {
   if (config.contentMode === "none") return undefined;
-  const contents: Record<string, unknown> = {};
-  if (config.contentMode === "highlights") {
-    contents.highlights =
-      config.maxContentCharacters !== undefined
-        ? { maxCharacters: config.maxContentCharacters }
-        : true;
-  } else {
-    contents.text =
-      config.maxContentCharacters !== undefined
-        ? { maxCharacters: config.maxContentCharacters }
-        : true;
-  }
+  const maxOpts =
+    config.maxContentCharacters !== undefined
+      ? { maxCharacters: config.maxContentCharacters }
+      : true;
+  const contents: Record<string, unknown> =
+    config.contentMode === "highlights"
+      ? { highlights: maxOpts }
+      : { text: maxOpts };
   if (config.maxAgeHours !== undefined) {
     contents.maxAgeHours = config.maxAgeHours;
   }
   return contents;
+}
+
+function buildExaBody(
+  cfg: ParsedExaConfig,
+  queryText: string,
+  activePlan: DiscoveryPlan,
+  limit: number,
+  contentsParam: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    query: shapeScopedQuery(queryText, activePlan),
+    type: cfg.searchType,
+    numResults: Math.min(limit, cfg.maxResultsPerQuery ?? 100, 100),
+  };
+  if (activePlan.includeDomains?.length) {
+    body.includeDomains = activePlan.includeDomains;
+  }
+  if (activePlan.excludeDomains.length) {
+    body.excludeDomains = activePlan.excludeDomains;
+  }
+  if (cfg.startPublishedDate) body.startPublishedDate = cfg.startPublishedDate;
+  if (cfg.endPublishedDate) body.endPublishedDate = cfg.endPublishedDate;
+  if (cfg.userLocation) body.userLocation = cfg.userLocation;
+  if (contentsParam) body.contents = contentsParam;
+  return body;
+}
+
+function mapSingleExaRow(
+  raw: unknown,
+  activePlan: DiscoveryPlan,
+  requestedScope: WebSearchScope | undefined,
+  retrievedAt: string,
+):
+  | { invalid: true }
+  | { skip: true }
+  | { job: ReturnType<typeof buildWebOpportunity> } {
+  const item = resultSchema.safeParse(raw);
+  if (!item.success) return { invalid: true };
+  const {
+    url: rawUrl,
+    title: rawTitle,
+    highlights,
+    text,
+    publishedDate,
+  } = item.data;
+  const url = publicUrl(rawUrl);
+  if (!url || !isUrlAllowedByPlan(url, activePlan)) return { skip: true };
+  const title = cleanText(rawTitle ?? "");
+  if (!title) return { invalid: true };
+  const excerpt = cleanText(
+    highlights?.length ? highlights.join(" ") : (text ?? ""),
+  );
+  const classification = classifyCandidate({ url, title, text: excerpt });
+  if (!candidateMatchesPlan(classification, activePlan)) return { skip: true };
+  const extraEvidence: EvidenceItem[] =
+    publishedDate && cleanText(publishedDate)
+      ? [
+          {
+            field: "indexed_at",
+            excerpt: cleanText(publishedDate),
+            status: "unknown",
+          },
+        ]
+      : [];
+  return {
+    job: buildWebOpportunity({
+      provider: "exa",
+      url,
+      title,
+      excerpt,
+      retrievedAt,
+      classification,
+      ...(requestedScope ? { discoveryScope: requestedScope } : {}),
+      extraEvidence,
+    }),
+  };
+}
+
+function mapExaResults(params: {
+  results: readonly unknown[];
+  activePlan: DiscoveryPlan;
+  requestedScope?: WebSearchScope;
+  retrievedAt: string;
+  key: string;
+  limit: number;
+  page: ProviderSearchResult;
+}): void {
+  for (const raw of params.results) {
+    const mapped = mapSingleExaRow(
+      raw,
+      params.activePlan,
+      params.requestedScope,
+      params.retrievedAt,
+    );
+    if ("invalid" in mapped) {
+      fail(params.page, "exa", "invalid-response");
+      continue;
+    }
+    if ("skip" in mapped) continue;
+    if (
+      appendSafeOpportunity(
+        params.page,
+        "exa",
+        mapped.job,
+        params.key,
+        params.limit,
+      )
+    ) {
+      break;
+    }
+  }
+}
+
+async function runExaSearch(params: {
+  cfg: ParsedExaConfig;
+  combinedPlan: DiscoveryPlan;
+  perScopePlans: ReadonlyMap<WebSearchScope, DiscoveryPlan>;
+  contentsParam: Record<string, unknown> | undefined;
+  query: SearchQuery;
+  ctx: ProviderContext;
+  deps: ProviderRuntimeDependencies;
+}): Promise<ProviderSearchResult> {
+  const { cfg, ctx, deps } = params;
+  const page = newPage();
+  if (ctx.cursor !== null) return fail(page, "exa", "invalid-request");
+  const key = await prepareKeyedSearch("exa", ["EXA_API_KEY"], ctx, deps, page);
+  if (!key) return page;
+
+  const { requestedScope, activePlan } = resolveActiveDiscoveryPlan(
+    cfg.scopeStrategy,
+    ctx.unit?.group,
+    params.combinedPlan,
+    params.perScopePlans,
+  );
+  const body = buildExaBody(
+    cfg,
+    params.query.text,
+    activePlan,
+    ctx.limit,
+    params.contentsParam,
+  );
+  const payload = await requestJson({
+    provider: "exa",
+    url: "https://api.exa.ai/search",
+    init: {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": key },
+      body: JSON.stringify(body),
+    },
+    ctx,
+    deps,
+    page,
+  });
+  if (page.errors.length) return page;
+  const parsed = envelopeSchema.safeParse(payload);
+  if (!parsed.success) return fail(page, "exa", "invalid-response");
+  if (parsed.data.costDollars?.total !== undefined) {
+    page.usage.estimatedCost = {
+      basis: "Exa costDollars.total",
+      amount: parsed.data.costDollars.total,
+      currency: "USD",
+    };
+  }
+  mapExaResults({
+    results: parsed.data.results,
+    activePlan,
+    requestedScope,
+    retrievedAt: (deps.now?.() ?? new Date()).toISOString(),
+    key,
+    limit: ctx.limit,
+    page,
+  });
+  return page;
 }
 
 export function createExaProvider(
@@ -121,165 +303,29 @@ export function createExaProvider(
   const parsedConfig = exaConfigSchema.safeParse(config);
   if (!parsedConfig.success) throw new TypeError("Invalid Exa configuration");
   const cfg = parsedConfig.data;
-  const planInput = {
-    scopes: cfg.scopes,
-    includeDomains: cfg.includeDomains,
-    excludeDomains: cfg.excludeDomains,
-    includeUncertainCandidates: cfg.includeUncertainCandidates,
-  };
-  const combinedPlan = resolveDiscoveryPlan(planInput);
-  const perScopePlans =
-    cfg.scopeStrategy === "per-scope"
-      ? resolvePerScopeDiscoveryPlans(planInput).scopePlans
-      : new Map<WebSearchScope, typeof combinedPlan>();
+  const { combinedPlan, perScopePlans } = initScopePlans(cfg);
   const contentsParam = buildContentsParam(cfg);
 
   return {
     id: "exa",
     capabilities: structuredClone(exaCapabilities),
-    planExecution({ queries, maxUnits }) {
-      return planWebDiscoveryExecution({
+    planExecution: ({ queries, maxUnits }) =>
+      planWebDiscoveryExecution({
         strategy: cfg.scopeStrategy,
         combinedPlan,
         scopePlans: perScopePlans,
         queries,
         maxUnits,
-      });
-    },
-    async searchPage(query, ctx) {
-      const page = newPage();
-      if (
-        ctx.cursor !== null ||
-        !Number.isSafeInteger(ctx.limit) ||
-        ctx.limit < 1
-      )
-        return fail(page, "exa", "invalid-request");
-      if (ctx.signal.aborted) return fail(page, "exa", "cancelled");
-      const key = await resolveApiKey(deps, ["EXA_API_KEY"]);
-      if (!key) return fail(page, "exa", "unauthorized");
-
-      const requestedScope =
-        cfg.scopeStrategy === "per-scope" &&
-        ctx.unit?.group &&
-        perScopePlans.has(ctx.unit.group as WebSearchScope)
-          ? (ctx.unit.group as WebSearchScope)
-          : undefined;
-      const activePlan = requestedScope
-        ? perScopePlans.get(requestedScope)!
-        : combinedPlan;
-
-      // 1. Discovery request (strictly one bounded upstream request per searchPage).
-      const numResults = Math.min(
-        ctx.limit,
-        cfg.maxResultsPerQuery ?? 100,
-        100,
-      );
-      const body: Record<string, unknown> = {
-        query: shapeScopedQuery(query.text, activePlan),
-        type: cfg.searchType,
-        numResults,
-      };
-      if (activePlan.includeDomains && activePlan.includeDomains.length > 0) {
-        body.includeDomains = activePlan.includeDomains;
-      }
-      if (activePlan.excludeDomains.length > 0) {
-        body.excludeDomains = activePlan.excludeDomains;
-      }
-      if (cfg.startPublishedDate) {
-        body.startPublishedDate = cfg.startPublishedDate;
-      }
-      if (cfg.endPublishedDate) {
-        body.endPublishedDate = cfg.endPublishedDate;
-      }
-      if (cfg.userLocation) {
-        body.userLocation = cfg.userLocation;
-      }
-      if (contentsParam) {
-        body.contents = contentsParam;
-      }
-
-      const payload = await requestJson(
-        "exa",
-        "https://api.exa.ai/search",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-api-key": key },
-          body: JSON.stringify(body),
-        },
+      }),
+    searchPage: (query, ctx) =>
+      runExaSearch({
+        cfg,
+        combinedPlan,
+        perScopePlans,
+        contentsParam,
+        query,
         ctx,
         deps,
-        page,
-      );
-      if (page.errors.length) return page;
-      const parsed = envelopeSchema.safeParse(payload);
-      if (!parsed.success) return fail(page, "exa", "invalid-response");
-      if (parsed.data.costDollars?.total !== undefined)
-        page.usage.estimatedCost = {
-          basis: "Exa costDollars.total",
-          amount: parsed.data.costDollars.total,
-          currency: "USD",
-        };
-
-      const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
-      for (const raw of parsed.data.results) {
-        const item = resultSchema.safeParse(raw);
-        if (!item.success) {
-          fail(page, "exa", "invalid-response");
-          continue;
-        }
-        const {
-          url: rawUrl,
-          title: rawTitle,
-          highlights,
-          text,
-          publishedDate,
-        } = item.data;
-        const url = publicUrl(rawUrl);
-        if (!url || !isUrlAllowedByPlan(url, activePlan)) continue;
-
-        const title = cleanText(rawTitle ?? "");
-        const excerpt = cleanText(
-          highlights?.length ? highlights.join(" ") : (text ?? ""),
-        );
-        if (!title) {
-          fail(page, "exa", "invalid-response");
-          continue;
-        }
-
-        // 2. Deterministic candidate classification (no LLM required).
-        const classification = classifyCandidate({ url, title, text: excerpt });
-        if (!candidateMatchesPlan(classification, activePlan)) continue;
-
-        // 3 & 4. Content normalization and conservative opportunity extraction.
-        // Preserve page published/indexed date only as source evidence, never as confirmed job publishedAt.
-        const extraEvidence =
-          publishedDate && cleanText(publishedDate)
-            ? [
-                {
-                  field: "indexed_at",
-                  excerpt: cleanText(publishedDate),
-                  status: "unknown" as const,
-                },
-              ]
-            : [];
-        const job = buildWebOpportunity({
-          provider: "exa",
-          url,
-          title,
-          excerpt,
-          retrievedAt,
-          classification,
-          ...(requestedScope ? { discoveryScope: requestedScope } : {}),
-          extraEvidence,
-        });
-        if (containsSecret(job, key)) {
-          fail(page, "exa", "invalid-response");
-          continue;
-        }
-        page.opportunities.push(job);
-        if (page.opportunities.length >= ctx.limit) break;
-      }
-      return page;
-    },
+      }),
   };
 }

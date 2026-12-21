@@ -16,7 +16,7 @@ const sha256HexSchema = z
 
 const isoTimestampSchema = z.iso.datetime({ offset: true });
 
-export const principalPolicySchema = z.strictObject({
+const principalPolicySchema = z.strictObject({
   id: z
     .string()
     .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/)
@@ -37,7 +37,7 @@ export const principalPolicySchema = z.strictObject({
 
 export type PrincipalPolicy = z.infer<typeof principalPolicySchema>;
 
-export const principalsConfigSchema = z
+const principalsConfigSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
     principals: z.array(principalPolicySchema).max(500),
@@ -103,7 +103,7 @@ function timingSafeEqual32(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-export async function sha256Bytes(value: string): Promise<Uint8Array> {
+async function sha256Bytes(value: string): Promise<Uint8Array> {
   const encoded = new TextEncoder().encode(value);
   const digest = await crypto.subtle.digest("SHA-256", encoded);
   return new Uint8Array(digest);

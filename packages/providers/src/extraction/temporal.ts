@@ -62,99 +62,75 @@ function pad2(value: number): string {
   return value < 10 ? `0${value}` : String(value);
 }
 
+function validDateSignal(
+  dateOnly: string,
+  excerpt: string,
+): VisiblePublicationSignal | null {
+  return isValidIsoCalendarDate(dateOnly)
+    ? { kind: "date-only", dateOnly, excerpt: excerpt.slice(0, 128) }
+    : null;
+}
+
+const DATE_MATCHERS: readonly ((
+  text: string,
+) => VisiblePublicationSignal | null)[] = [
+  (text) => {
+    const m = ISO_DATE_AFTER_LABEL.exec(text);
+    return m ? validDateSignal(m[1]!, m[0]) : null;
+  },
+  (text) => {
+    const m = ZH_DATE_AFTER_LABEL.exec(text);
+    return m
+      ? validDateSignal(
+          `${Number(m[1])}-${pad2(Number(m[2]))}-${pad2(Number(m[3]))}`,
+          m[0],
+        )
+      : null;
+  },
+  (text) => {
+    const m = EN_MONTH_DATE_AFTER_LABEL.exec(text);
+    const month = m ? MONTHS[m[1]!.toLowerCase()] : undefined;
+    return m && month
+      ? validDateSignal(`${Number(m[3])}-${month}-${pad2(Number(m[2]))}`, m[0])
+      : null;
+  },
+  (text) => {
+    const m = EN_DAY_MONTH_DATE_AFTER_LABEL.exec(text);
+    const month = m ? MONTHS[m[2]!.toLowerCase()] : undefined;
+    return m && month
+      ? validDateSignal(`${Number(m[3])}-${month}-${pad2(Number(m[1]))}`, m[0])
+      : null;
+  },
+];
+
+function matchRelativeSignal(text: string): VisiblePublicationSignal | null {
+  for (const pattern of [RELATIVE_POSTED_EN, RELATIVE_POSTED_ZH]) {
+    const match = pattern.exec(text);
+    if (match) {
+      return {
+        kind: "relative",
+        phrase: match[1]!.trim(),
+        excerpt: match[0].slice(0, 128),
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * Conservatively extract explicit visible publication-date evidence from
- * untrusted job text. Strictly requires a publication label (`Posted on`,
- * `Date posted`, `Published`, `发布时间`, etc.) so updated, modified,
- * retrieved, copyright, or arbitrary body dates are never misinterpreted as
- * original job publication dates.
+ * untrusted job text.
  */
 export function extractVisiblePublicationSignal(
   rawText: string,
 ): VisiblePublicationSignal | null {
   const text = cleanText(rawText);
   if (!text) return null;
-
-  const isoMatch = ISO_DATE_AFTER_LABEL.exec(text);
-  if (isoMatch) {
-    const dateOnly = isoMatch[1]!;
-    if (isValidIsoCalendarDate(dateOnly)) {
-      return {
-        kind: "date-only",
-        dateOnly,
-        excerpt: isoMatch[0].slice(0, 128),
-      };
-    }
+  for (const matcher of DATE_MATCHERS) {
+    const signal = matcher(text);
+    if (signal) return signal;
   }
-
-  const zhMatch = ZH_DATE_AFTER_LABEL.exec(text);
-  if (zhMatch) {
-    const year = Number(zhMatch[1]);
-    const month = Number(zhMatch[2]);
-    const day = Number(zhMatch[3]);
-    const dateOnly = `${year}-${pad2(month)}-${pad2(day)}`;
-    if (isValidIsoCalendarDate(dateOnly)) {
-      return {
-        kind: "date-only",
-        dateOnly,
-        excerpt: zhMatch[0].slice(0, 128),
-      };
-    }
-  }
-
-  const enMonthMatch = EN_MONTH_DATE_AFTER_LABEL.exec(text);
-  if (enMonthMatch) {
-    const month = MONTHS[enMonthMatch[1]!.toLowerCase()];
-    const day = Number(enMonthMatch[2]);
-    const year = Number(enMonthMatch[3]);
-    if (month) {
-      const dateOnly = `${year}-${month}-${pad2(day)}`;
-      if (isValidIsoCalendarDate(dateOnly)) {
-        return {
-          kind: "date-only",
-          dateOnly,
-          excerpt: enMonthMatch[0].slice(0, 128),
-        };
-      }
-    }
-  }
-
-  const enDayMonthMatch = EN_DAY_MONTH_DATE_AFTER_LABEL.exec(text);
-  if (enDayMonthMatch) {
-    const day = Number(enDayMonthMatch[1]);
-    const month = MONTHS[enDayMonthMatch[2]!.toLowerCase()];
-    const year = Number(enDayMonthMatch[3]);
-    if (month) {
-      const dateOnly = `${year}-${month}-${pad2(day)}`;
-      if (isValidIsoCalendarDate(dateOnly)) {
-        return {
-          kind: "date-only",
-          dateOnly,
-          excerpt: enDayMonthMatch[0].slice(0, 128),
-        };
-      }
-    }
-  }
-
-  const relEn = RELATIVE_POSTED_EN.exec(text);
-  if (relEn) {
-    return {
-      kind: "relative",
-      phrase: relEn[1]!.trim(),
-      excerpt: relEn[0].slice(0, 128),
-    };
-  }
-
-  const relZh = RELATIVE_POSTED_ZH.exec(text);
-  if (relZh) {
-    return {
-      kind: "relative",
-      phrase: relZh[1]!.trim(),
-      excerpt: relZh[0].slice(0, 128),
-    };
-  }
-
-  return null;
+  return matchRelativeSignal(text);
 }
 
 /**

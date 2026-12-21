@@ -24,8 +24,6 @@ import {
 } from "./ranking-criteria.js";
 import { normalize, overlap, segmentOverlap } from "./shared.js";
 
-export { weightedAverage };
-
 type ContributionAdder = (
   criterion: RankingCriterion,
   score: number,
@@ -337,14 +335,22 @@ function addDefaultAugmentCriteria(params: {
   }
 }
 
-export function rankOpportunity(
-  job: JobOpportunity,
-  request: SearchRequest,
-  reference: number,
-  matchStatus: "confirmed" | "uncertain",
-  temporalStatus: TemporalStatus,
-  uncertainFields: string[],
-): RankedOpportunity {
+export function rankOpportunity(params: {
+  job: JobOpportunity;
+  request: SearchRequest;
+  reference: number;
+  matchStatus: "confirmed" | "uncertain";
+  temporalStatus: TemporalStatus;
+  uncertainFields: string[];
+}): RankedOpportunity {
+  const {
+    job,
+    request,
+    reference,
+    matchStatus,
+    temporalStatus,
+    uncertainFields,
+  } = params;
   const prefs = request.preferences ?? {};
   const mode: RankingMode = prefs.mode ?? "augment";
   const contributions: RankedOpportunity["contributions"] = [];

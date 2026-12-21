@@ -11,7 +11,7 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
 [![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.2-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.3-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)
@@ -390,7 +390,7 @@ Poros 不声称已完成第三方安全审计、合规认证、匿名性或绝�
 
 ## 路线图
 
-**当前状态（`v0.5.2`）** — 改进 OAuth 长期连接的权限发现、宿主认证元数据和令牌刷新诊断。[发布说明](CHANGELOG.md#052) · [生产验证](docs/oauth.md#verify-an-existing-oauth-deployment)
+**当前状态（`v0.5.3`）** — 可维护性重构、运行时正确性修复、请求级 Gateway 能力缓存、依赖安全修复与更严格的质量/覆盖率门禁。[发布说明](CHANGELOG.md#053) · [质量报告](docs/quality/v0.5.3-quality-report.md)
 
 **已完成里程碑**（见 [`docs/roadmap.md`](docs/roadmap.md)）：
 

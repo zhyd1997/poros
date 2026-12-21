@@ -8,7 +8,7 @@ export const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 const STRICT_CONTENT_LENGTH = /^\d+$/;
 
-export function parseStrictContentLength(
+function parseStrictContentLength(
   header: string | null,
 ):
   | { present: false }
@@ -38,34 +38,137 @@ function mergeChunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
   return merged;
 }
 
+function releaseLockQuietly(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): void {
+  try {
+    reader.releaseLock();
+  } catch {
+    // Lock already released.
+  }
+}
+
 function cancelReaderSafely(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   stalledPossible: boolean,
 ): Promise<void> | void {
-  if (stalledPossible) {
-    // Do not let a stalled cancel() block past lifecycle deadline or abort.
-    void reader
-      .cancel()
-      .catch(() => {})
-      .finally(() => {
-        try {
-          reader.releaseLock();
-        } catch {
-          // Lock already released.
-        }
-      });
-    return;
-  }
-  return reader
+  const cancellation = reader
     .cancel()
     .catch(() => {})
-    .finally(() => {
-      try {
-        reader.releaseLock();
-      } catch {
-        // Lock already released.
+    .finally(() => releaseLockQuietly(reader));
+  if (stalledPossible) {
+    // Do not let a stalled cancel() block past lifecycle deadline or abort.
+    void cancellation;
+    return;
+  }
+  return cancellation;
+}
+
+interface SecretWindowScanner {
+  scanChunk(chunk: Uint8Array): boolean;
+  flush(): boolean;
+}
+
+function createSecretWindowScanner(
+  secrets: readonly string[],
+): SecretWindowScanner | undefined {
+  const normalizedSecrets = normalizeSecrets(secrets);
+  if (normalizedSecrets.length === 0) return undefined;
+  const maxSecretLen = normalizedSecrets.reduce(
+    (max, secret) => Math.max(max, secret.length),
+    0,
+  );
+  const overlapLen = Math.max(0, maxSecretLen - 1);
+  const decoder = new TextDecoder("utf-8");
+  let tail = "";
+
+  return {
+    scanChunk(chunk: Uint8Array): boolean {
+      const decoded = decoder.decode(chunk, { stream: true });
+      if (decoded.length === 0) return false;
+      const window = tail + decoded;
+      if (containsAnySecret(window, normalizedSecrets)) return true;
+      tail = overlapLen > 0 ? window.slice(-overlapLen) : "";
+      return false;
+    },
+    flush(): boolean {
+      const flushed = decoder.decode();
+      return (
+        flushed.length > 0 &&
+        containsAnySecret(tail + flushed, normalizedSecrets)
+      );
+    },
+  };
+}
+
+type StreamReadOutcome =
+  | { readonly ok: true; readonly bytes: Uint8Array; readonly total: number }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "too-large"
+        | "secret-detected"
+        | "aborted"
+        | "stream-error";
+    };
+
+function checkChunkFailure(
+  total: number,
+  maxBytes: number,
+  chunk: Uint8Array,
+  scanner?: SecretWindowScanner,
+): "too-large" | "secret-detected" | null {
+  if (total > maxBytes) return "too-large";
+  if (scanner?.scanChunk(chunk)) return "secret-detected";
+  return null;
+}
+
+async function handleStreamError(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<StreamReadOutcome> {
+  if (signal?.aborted) {
+    cancelReaderSafely(reader, true);
+    return { ok: false, reason: "aborted" };
+  }
+  await cancelReaderSafely(reader, false);
+  return { ok: false, reason: "stream-error" };
+}
+
+async function readStreamChunksBounded(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  signal?: AbortSignal,
+  scanner?: SecretWindowScanner,
+): Promise<StreamReadOutcome> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let deferredRelease = false;
+
+  try {
+    for (;;) {
+      const { done, value } = await raceWithSignal(reader.read(), signal);
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      const failure = checkChunkFailure(total, maxBytes, value, scanner);
+      if (failure) {
+        deferredRelease = true;
+        await cancelReaderSafely(reader, false);
+        return { ok: false, reason: failure };
       }
-    });
+      chunks.push(value);
+    }
+    if (signal?.aborted) return { ok: false, reason: "aborted" };
+    if (scanner?.flush()) return { ok: false, reason: "secret-detected" };
+    return { ok: true, bytes: mergeChunks(chunks, total), total };
+  } catch {
+    deferredRelease = true;
+    return handleStreamError(reader, signal);
+  } finally {
+    if (!deferredRelease) releaseLockQuietly(reader);
+  }
 }
 
 export type BoundedRequestBodyResult =
@@ -85,6 +188,27 @@ export type BoundedRequestBodyResult =
       readonly reason: "aborted";
     };
 
+function cancelBodyQuietly(body: ReadableStream<Uint8Array> | null): void {
+  void body?.cancel().catch(() => {});
+}
+
+function validateRequestContentLength(
+  request: Request,
+  maxBytes: number,
+): Exclude<BoundedRequestBodyResult, { ok: true }> | null {
+  const cl = parseStrictContentLength(request.headers.get("content-length"));
+  if (!cl.present) return null;
+  if (!cl.valid) {
+    cancelBodyQuietly(request.body);
+    return { ok: false, reason: "invalid-content-length", status: 400 };
+  }
+  if (cl.value > maxBytes) {
+    cancelBodyQuietly(request.body);
+    return { ok: false, reason: "too-large", status: 413 };
+  }
+  return null;
+}
+
 /**
  * Incrementally read a Request body enforcing UTF-8/raw byte bounds, strict
  * Content-Length validation (never trusting Content-Length alone), cancellation,
@@ -96,65 +220,26 @@ export async function readBoundedRequestBody(
   signal?: AbortSignal,
 ): Promise<BoundedRequestBodyResult> {
   if (signal?.aborted) {
-    void request.body?.cancel().catch(() => {});
+    cancelBodyQuietly(request.body);
     return { ok: false, reason: "aborted" };
   }
 
-  const cl = parseStrictContentLength(request.headers.get("content-length"));
-  if (cl.present) {
-    if (!cl.valid) {
-      void request.body?.cancel().catch(() => {});
-      return { ok: false, reason: "invalid-content-length", status: 400 };
-    }
-    if (cl.value > maxBytes) {
-      void request.body?.cancel().catch(() => {});
-      return { ok: false, reason: "too-large", status: 413 };
-    }
-  }
+  const headerError = validateRequestContentLength(request, maxBytes);
+  if (headerError) return headerError;
 
   if (!request.body) {
     return { ok: true, bytes: new Uint8Array(0) };
   }
 
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let deferredRelease = false;
-
-  try {
-    for (;;) {
-      const { done, value } = await raceWithSignal(reader.read(), signal);
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        deferredRelease = true;
-        await cancelReaderSafely(reader, false);
-        return { ok: false, reason: "too-large", status: 413 };
-      }
-      chunks.push(value);
-    }
-    if (signal?.aborted) {
-      return { ok: false, reason: "aborted" };
-    }
-    return { ok: true, bytes: mergeChunks(chunks, total) };
-  } catch {
-    deferredRelease = true;
-    if (signal?.aborted) {
-      cancelReaderSafely(reader, true);
-      return { ok: false, reason: "aborted" };
-    }
-    await cancelReaderSafely(reader, false);
-    return { ok: false, reason: "stream-error", status: 400 };
-  } finally {
-    if (!deferredRelease) {
-      try {
-        reader.releaseLock();
-      } catch {
-        // Lock already released.
-      }
-    }
+  const outcome = await readStreamChunksBounded(request.body, maxBytes, signal);
+  if (outcome.ok) return { ok: true, bytes: outcome.bytes };
+  if (outcome.reason === "too-large") {
+    return { ok: false, reason: "too-large", status: 413 };
   }
+  if (outcome.reason === "aborted") {
+    return { ok: false, reason: "aborted" };
+  }
+  return { ok: false, reason: "stream-error", status: 400 };
 }
 
 export type BoundedMcpResponseResult =
@@ -189,101 +274,31 @@ export async function consumeBoundedMcpResponse(
   const { maxBytes, signal } = options;
 
   if (signal?.aborted) {
-    void response.body?.cancel().catch(() => {});
+    cancelBodyQuietly(response.body);
     return { ok: false, reason: "aborted" };
   }
 
   if (NULL_BODY_STATUSES.has(response.status) || response.body === null) {
-    if (response.body !== null) {
-      void response.body.cancel().catch(() => {});
-    }
+    cancelBodyQuietly(response.body);
     return { ok: true, bytes: null };
   }
 
   const cl = parseStrictContentLength(response.headers.get("content-length"));
   if (cl.present && cl.valid && cl.value > maxBytes) {
-    void response.body.cancel().catch(() => {});
+    cancelBodyQuietly(response.body);
     return { ok: false, reason: "too-large" };
   }
 
-  const normalizedSecrets = normalizeSecrets(options.secrets);
-  const maxSecretLen = normalizedSecrets.reduce(
-    (max, secret) => Math.max(max, secret.length),
-    0,
+  const scanner = createSecretWindowScanner(options.secrets);
+  const outcome = await readStreamChunksBounded(
+    response.body,
+    maxBytes,
+    signal,
+    scanner,
   );
-  const overlapLen = Math.max(0, maxSecretLen - 1);
-  const decoder =
-    normalizedSecrets.length > 0 ? new TextDecoder("utf-8") : undefined;
-  let tail = "";
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let deferredRelease = false;
-
-  try {
-    for (;;) {
-      const { done, value } = await raceWithSignal(reader.read(), signal);
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-
-      total += value.byteLength;
-      if (total > maxBytes) {
-        deferredRelease = true;
-        await cancelReaderSafely(reader, false);
-        return { ok: false, reason: "too-large" };
-      }
-
-      if (decoder) {
-        const decoded = decoder.decode(value, { stream: true });
-        if (decoded.length > 0) {
-          const window = tail + decoded;
-          if (containsAnySecret(window, normalizedSecrets)) {
-            deferredRelease = true;
-            await cancelReaderSafely(reader, false);
-            return { ok: false, reason: "secret-detected" };
-          }
-          tail = overlapLen > 0 ? window.slice(-overlapLen) : "";
-        }
-      }
-
-      chunks.push(value);
-    }
-
-    if (signal?.aborted) {
-      return { ok: false, reason: "aborted" };
-    }
-
-    if (decoder) {
-      const flushed = decoder.decode();
-      if (
-        flushed.length > 0 &&
-        containsAnySecret(tail + flushed, normalizedSecrets)
-      ) {
-        return { ok: false, reason: "secret-detected" };
-      }
-    }
-
-    if (total === 0 && response.status === 202) {
-      return { ok: true, bytes: null };
-    }
-
-    return { ok: true, bytes: mergeChunks(chunks, total) };
-  } catch {
-    deferredRelease = true;
-    if (signal?.aborted) {
-      cancelReaderSafely(reader, true);
-      return { ok: false, reason: "aborted" };
-    }
-    await cancelReaderSafely(reader, false);
-    return { ok: false, reason: "stream-error" };
-  } finally {
-    if (!deferredRelease) {
-      try {
-        reader.releaseLock();
-      } catch {
-        // Lock already released.
-      }
-    }
+  if (!outcome.ok) return outcome;
+  if (outcome.total === 0 && response.status === 202) {
+    return { ok: true, bytes: null };
   }
+  return { ok: true, bytes: outcome.bytes };
 }

@@ -29,7 +29,7 @@ import {
   responseProjectionSchema,
 } from "./projection.js";
 
-export const POROS_VERSION = "0.5.2" as const;
+export const POROS_VERSION = "0.5.3" as const;
 export const AGENT_SCHEMA_VERSION = 1 as const;
 
 export const executionModeSchema = z.enum(["gateway", "direct", "fixture"]);
@@ -523,7 +523,7 @@ export const validateRequestInputSchema = z.looseObject({
 });
 export type ValidateRequestInput = z.infer<typeof validateRequestInputSchema>;
 
-export const gatewayCompatibilitySummarySchema = z.strictObject({
+const gatewayCompatibilitySummarySchema = z.strictObject({
   compatible: z.boolean(),
   clientMinContractVersion: z.string().min(1),
   serverContractVersion: z.string().min(1),

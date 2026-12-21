@@ -1,6 +1,6 @@
 {
   "name": "@workspace/mcp-worker",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.4.2",
-    "@modelcontextprotocol/server": "^2.4.0",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@workspace/agent-runtime": "workspace:*",
     "@workspace/gateway-client": "workspace:*",
     "@workspace/gateway-contracts": "workspace:*",
@@ -28,7 +28,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",
     "@hono/cli": "^1.0.0",
-    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@vitest/coverage-istanbul": "^5.1.2",
     "@workspace/core": "workspace:*",
     "@workspace/gateway": "workspace:*",

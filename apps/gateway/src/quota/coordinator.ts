@@ -1,4 +1,17 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  RETENTION_DAYS,
+  buildQuotaTimeWindow,
+  countRemainingRows,
+  cutoffBucketDate,
+  hasValidReservationInput,
+  isPositiveSafeInt,
+  nextUtcMidnightMs,
+  readUsedUnits,
+  runPruneTransaction,
+  runReserveTransaction,
+  utcBucketDate,
+} from "./coordinator-helpers.js";
 
 export interface QuotaReservationInput {
   readonly reservationId: string;
@@ -53,36 +66,6 @@ export interface QuotaUsageSnapshot {
   readonly reservationCount: number;
 }
 
-const RETENTION_DAYS = 7;
-const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-
-function utcBucketDate(nowMs: number): string {
-  return new Date(nowMs).toISOString().slice(0, 10);
-}
-
-function nextUtcMidnightMs(nowMs: number): number {
-  const date = new Date(nowMs);
-  return Date.UTC(
-    date.getUTCFullYear(),
-    date.getUTCMonth(),
-    date.getUTCDate() + 1,
-    0,
-    0,
-    0,
-    0,
-  );
-}
-
-function cutoffBucketDate(nowMs: number, retentionDays: number): string {
-  return new Date(nowMs - retentionDays * ONE_DAY_MS)
-    .toISOString()
-    .slice(0, 10);
-}
-
-function isPositiveSafeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-
 /**
  * Authoritative SQLite-backed Durable Object for global daily quota enforcement
  * across all Cloudflare Worker edge locations.
@@ -128,250 +111,28 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
     });
   }
 
-  #readUsed(bucketDate: string, scopeType: string, scopeKey: string): number {
-    const rows = this.ctx.storage.sql
-      .exec<{ used_units: number }>(
-        "SELECT used_units FROM quota_counters WHERE bucket_date = ? AND scope_type = ? AND scope_key = ?",
-        bucketDate,
-        scopeType,
-        scopeKey,
-      )
-      .toArray();
-    return rows[0]?.used_units ?? 0;
-  }
-
-  #incrementCounter(
-    bucketDate: string,
-    scopeType: string,
-    scopeKey: string,
-    units: number,
-    nowIso: string,
-  ): number {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO quota_counters (bucket_date, scope_type, scope_key, used_units, updated_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (bucket_date, scope_type, scope_key)
-       DO UPDATE SET used_units = used_units + excluded.used_units, updated_at = excluded.updated_at`,
-      bucketDate,
-      scopeType,
-      scopeKey,
-      units,
-      nowIso,
-    );
-    return this.#readUsed(bucketDate, scopeType, scopeKey);
-  }
-
   async reserveQuota(
     input: QuotaReservationInput,
   ): Promise<QuotaReservationResult> {
-    const nowMs =
-      typeof input.nowMs === "number" && Number.isFinite(input.nowMs)
-        ? input.nowMs
-        : Date.now();
-    const bucketDate = utcBucketDate(nowMs);
-
-    if (
-      !input.reservationId?.trim() ||
-      !input.principalId?.trim() ||
-      !input.providerId?.trim() ||
-      !input.operation?.trim() ||
-      !isPositiveSafeInt(input.units) ||
-      !isPositiveSafeInt(input.principalDailyLimit) ||
-      !isPositiveSafeInt(input.providerDailyLimit) ||
-      (input.principalProviderDailyLimit !== undefined &&
-        !isPositiveSafeInt(input.principalProviderDailyLimit))
-    ) {
+    const window = buildQuotaTimeWindow(input.nowMs);
+    if (!hasValidReservationInput(input)) {
       return {
         allowed: false,
         conflict: true,
         reason: "invalid-parameters",
-        bucketDate,
+        bucketDate: window.bucketDate,
       };
     }
 
-    const nowIso = new Date(nowMs).toISOString();
-    const resetMs = nextUtcMidnightMs(nowMs);
-    const resetAt = new Date(resetMs).toISOString();
-    const retryAfterSeconds = Math.max(1, Math.ceil((resetMs - nowMs) / 1000));
-    const pairKey = `${input.principalId}:${input.providerId}`;
-
-    const result = this.ctx.storage.transactionSync(
-      (): QuotaReservationResult => {
-        const existing = this.ctx.storage.sql
-          .exec<{
-            bucket_date: string;
-            principal_id: string;
-            provider_id: string;
-            operation: string;
-            units: number;
-          }>(
-            "SELECT bucket_date, principal_id, provider_id, operation, units FROM quota_reservations WHERE reservation_id = ?",
-            input.reservationId,
-          )
-          .toArray();
-
-        const principalUsed = this.#readUsed(
-          bucketDate,
-          "principal",
-          input.principalId,
-        );
-        const providerUsed = this.#readUsed(
-          bucketDate,
-          "provider",
-          input.providerId,
-        );
-        const pairUsed = this.#readUsed(
-          bucketDate,
-          "principal_provider",
-          pairKey,
-        );
-
-        if (existing.length > 0) {
-          const prior = existing[0]!;
-          const matches =
-            prior.bucket_date === bucketDate &&
-            prior.principal_id === input.principalId &&
-            prior.provider_id === input.providerId &&
-            prior.operation === input.operation &&
-            prior.units === input.units;
-          if (!matches) {
-            return {
-              allowed: false,
-              conflict: true,
-              reason: "reservation-parameter-mismatch",
-              bucketDate: prior.bucket_date,
-            };
-          }
-          return {
-            allowed: true,
-            alreadyReserved: true,
-            bucketDate: prior.bucket_date,
-            resetAt,
-            principalRemaining: Math.max(
-              0,
-              input.principalDailyLimit - principalUsed,
-            ),
-            providerRemaining: Math.max(
-              0,
-              input.providerDailyLimit - providerUsed,
-            ),
-            ...(input.principalProviderDailyLimit !== undefined
-              ? {
-                  principalProviderRemaining: Math.max(
-                    0,
-                    input.principalProviderDailyLimit - pairUsed,
-                  ),
-                }
-              : {}),
-          };
-        }
-
-        if (principalUsed + input.units > input.principalDailyLimit) {
-          return {
-            allowed: false,
-            exceededScope: "principal",
-            bucketDate,
-            resetAt,
-            retryAfterSeconds,
-            limit: input.principalDailyLimit,
-            used: principalUsed,
-          };
-        }
-
-        if (providerUsed + input.units > input.providerDailyLimit) {
-          return {
-            allowed: false,
-            exceededScope: "provider",
-            bucketDate,
-            resetAt,
-            retryAfterSeconds,
-            limit: input.providerDailyLimit,
-            used: providerUsed,
-          };
-        }
-
-        if (
-          input.principalProviderDailyLimit !== undefined &&
-          pairUsed + input.units > input.principalProviderDailyLimit
-        ) {
-          return {
-            allowed: false,
-            exceededScope: "principal_provider",
-            bucketDate,
-            resetAt,
-            retryAfterSeconds,
-            limit: input.principalProviderDailyLimit,
-            used: pairUsed,
-          };
-        }
-
-        const nextPrincipalUsed = this.#incrementCounter(
-          bucketDate,
-          "principal",
-          input.principalId,
-          input.units,
-          nowIso,
-        );
-        const nextProviderUsed = this.#incrementCounter(
-          bucketDate,
-          "provider",
-          input.providerId,
-          input.units,
-          nowIso,
-        );
-        // Always track principal_provider usage so mid-day policy overrides see full daily usage.
-        const nextPairUsed = this.#incrementCounter(
-          bucketDate,
-          "principal_provider",
-          pairKey,
-          input.units,
-          nowIso,
-        );
-
-        this.ctx.storage.sql.exec(
-          `INSERT INTO quota_reservations (
-            reservation_id, bucket_date, principal_id, provider_id, operation, units, status, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'reserved', ?)`,
-          input.reservationId,
-          bucketDate,
-          input.principalId,
-          input.providerId,
-          input.operation,
-          input.units,
-          nowIso,
-        );
-
-        return {
-          allowed: true,
-          alreadyReserved: false,
-          bucketDate,
-          resetAt,
-          principalRemaining: Math.max(
-            0,
-            input.principalDailyLimit - nextPrincipalUsed,
-          ),
-          providerRemaining: Math.max(
-            0,
-            input.providerDailyLimit - nextProviderUsed,
-          ),
-          ...(input.principalProviderDailyLimit !== undefined
-            ? {
-                principalProviderRemaining: Math.max(
-                  0,
-                  input.principalProviderDailyLimit - nextPairUsed,
-                ),
-              }
-            : {}),
-        };
-      },
+    const result = this.ctx.storage.transactionSync(() =>
+      runReserveTransaction(this.ctx.storage.sql, input, window),
     );
 
     // Ensure a bounded retention cleanup alarm is scheduled without delaying reservations.
     const existingAlarm = await this.ctx.storage.getAlarm();
     if (existingAlarm === null) {
-      await this.ctx.storage.setAlarm(nextUtcMidnightMs(nowMs) + 60_000);
+      await this.ctx.storage.setAlarm(nextUtcMidnightMs(window.nowMs) + 60_000);
     }
-
     return result;
   }
 
@@ -406,24 +167,23 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
     providerId: string,
     nowMs = Date.now(),
   ): Promise<QuotaUsageSnapshot> {
+    const sql = this.ctx.storage.sql;
     const bucketDate = utcBucketDate(nowMs);
-    const principalUsed = this.#readUsed(bucketDate, "principal", principalId);
-    const providerUsed = this.#readUsed(bucketDate, "provider", providerId);
-    const principalProviderUsed = this.#readUsed(
-      bucketDate,
-      "principal_provider",
-      `${principalId}:${providerId}`,
-    );
-    const countRows = this.ctx.storage.sql
+    const countRows = sql
       .exec<{ count: number }>(
         "SELECT COUNT(*) as count FROM quota_reservations",
       )
       .toArray();
     return {
       bucketDate,
-      principalUsed,
-      providerUsed,
-      principalProviderUsed,
+      principalUsed: readUsedUnits(sql, bucketDate, "principal", principalId),
+      providerUsed: readUsedUnits(sql, bucketDate, "provider", providerId),
+      principalProviderUsed: readUsedUnits(
+        sql,
+        bucketDate,
+        "principal_provider",
+        `${principalId}:${providerId}`,
+      ),
       reservationCount: countRows[0]?.count ?? 0,
     };
   }
@@ -436,36 +196,9 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
       throw new Error("Invalid retentionDays parameter");
     }
     const cutoff = cutoffBucketDate(nowMs, retentionDays);
-    return this.ctx.storage.transactionSync(() => {
-      const countersCount =
-        this.ctx.storage.sql
-          .exec<{ count: number }>(
-            "SELECT COUNT(*) as count FROM quota_counters WHERE bucket_date < ?",
-            cutoff,
-          )
-          .toArray()[0]?.count ?? 0;
-      const reservationsCount =
-        this.ctx.storage.sql
-          .exec<{ count: number }>(
-            "SELECT COUNT(*) as count FROM quota_reservations WHERE bucket_date < ?",
-            cutoff,
-          )
-          .toArray()[0]?.count ?? 0;
-
-      this.ctx.storage.sql.exec(
-        "DELETE FROM quota_counters WHERE bucket_date < ?",
-        cutoff,
-      );
-      this.ctx.storage.sql.exec(
-        "DELETE FROM quota_reservations WHERE bucket_date < ?",
-        cutoff,
-      );
-
-      return {
-        deletedCounters: countersCount,
-        deletedReservations: reservationsCount,
-      };
-    });
+    return this.ctx.storage.transactionSync(() =>
+      runPruneTransaction(this.ctx.storage.sql, cutoff),
+    );
   }
 
   override async alarm(): Promise<void> {
@@ -473,16 +206,7 @@ export class QuotaCoordinator extends DurableObject<CloudflareBindings> {
     await this.pruneExpiredRecords(nowMs, RETENTION_DAYS);
 
     // Reschedule cleanup only while unexpired rows remain so idle DOs eventually go quiet.
-    const remaining =
-      (this.ctx.storage.sql
-        .exec<{ count: number }>("SELECT COUNT(*) as count FROM quota_counters")
-        .toArray()[0]?.count ?? 0) +
-      (this.ctx.storage.sql
-        .exec<{ count: number }>(
-          "SELECT COUNT(*) as count FROM quota_reservations",
-        )
-        .toArray()[0]?.count ?? 0);
-    if (remaining > 0) {
+    if (countRemainingRows(this.ctx.storage.sql) > 0) {
       await this.ctx.storage.setAlarm(nextUtcMidnightMs(nowMs) + 60_000);
     }
   }

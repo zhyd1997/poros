@@ -125,202 +125,264 @@ export function createPlannerAdapter(
   }
 }
 
-export function assembleSearchRuntime(
-  params: AssembleRuntimeParams,
-): AssembledRuntime {
-  const { executionConfig } = params;
-  const registry = new ProviderRegistry();
-  const env = params.env ?? {};
-  const selectedSet = params.selectedProviderIds
-    ? new Set(params.selectedProviderIds)
-    : undefined;
+function shouldBuildProvider(
+  descriptor: (typeof builtInProviders)[number],
+  settings:
+    | { enabled?: boolean; options?: Record<string, unknown> }
+    | undefined,
+  selectedSet: ReadonlySet<string> | undefined,
+): boolean {
+  if (selectedSet) return selectedSet.has(descriptor.id);
+  return (
+    !descriptor.requiresConfig ||
+    Boolean(settings?.enabled || settings?.options)
+  );
+}
 
-  if (executionConfig.mode === "gateway") {
-    if (!params.gatewayClient && !executionConfig.gateway) {
-      throw new AgentRuntimeError({
-        code: "CONFIGURATION_ERROR",
-        message:
-          executionConfig.configError ??
-          "Gateway mode requires POROS_GATEWAY_URL and POROS_GATEWAY_TOKEN (no fallback to direct mode).",
-      });
-    }
-
-    const client =
-      params.gatewayClient ??
-      new GatewayClient(
-        {
-          baseUrl: executionConfig.gateway!.baseUrl,
-          token: executionConfig.gateway!.token,
-          allowInsecureLocalhost:
-            executionConfig.gateway!.baseUrl.startsWith("http://"),
-          timeoutMs: executionConfig.gateway!.timeoutMs,
-          maxResponseBytes: executionConfig.gateway!.maxResponseBytes,
-        },
-        params.gatewayDeps,
-      );
-
-    const catalog: CatalogEntry[] = builtInProviders.map((descriptor) => {
-      const settings = params.providers?.[descriptor.id];
-      const shouldBuild = selectedSet
-        ? selectedSet.has(descriptor.id)
-        : !descriptor.requiresConfig ||
-          Boolean(settings?.enabled || settings?.options);
-
-      let plannerAdapter: SearchProvider | undefined;
-      if (shouldBuild) {
-        plannerAdapter = createPlannerAdapter(descriptor.id, settings?.options);
-        registry.register(
-          createGatewaySearchProvider({
-            id: descriptor.id,
-            capabilities: plannerAdapter.capabilities,
-            ...(settings?.options !== undefined
-              ? { options: settings.options }
-              : {}),
-            ...(plannerAdapter.planExecution
-              ? { planExecution: plannerAdapter.planExecution }
-              : {}),
-            client,
-          }),
-        );
-      }
-
-      return {
-        id: descriptor.id,
-        category: descriptor.category,
-        enabled: settings?.enabled ?? false,
-        configured: settings !== undefined,
-        ready: Boolean(plannerAdapter),
-        requiresConfig: descriptor.requiresConfig,
-        credentials: "gateway-managed",
-        capabilities: plannerAdapter?.capabilities ?? descriptor.capabilities,
-        fixture: descriptor.fixture ?? false,
-        ...(descriptor.setupHint ? { setupHint: descriptor.setupHint } : {}),
-      };
-    });
-
-    const expanders: QueryExpander[] = [];
-    if (params.llm) {
-      if (params.llm.provider === "mock") {
-        expanders.push(
-          createMockQueryExpander({ [params.llm.model]: params.llm.queries }),
-        );
-      } else {
-        expanders.push(createGatewayQueryExpander(client, "openai-compatible"));
-      }
-    }
-
-    return { registry, catalog, expanders, gatewayClient: client };
-  }
-
-  if (executionConfig.mode === "fixture") {
-    const catalog: CatalogEntry[] = builtInProviders.map((descriptor) => {
-      const settings = params.providers?.[descriptor.id];
-      const isMock = descriptor.id === "mock";
-      let adapter: SearchProvider | undefined;
-      if (isMock && (!selectedSet || selectedSet.has("mock"))) {
-        adapter = createPlannerAdapter("mock", settings?.options);
-        registry.register(adapter);
-      }
-      return {
-        id: descriptor.id,
-        category: descriptor.category,
-        enabled: isMock,
-        configured: isMock || settings !== undefined,
-        ready: isMock && Boolean(adapter),
-        requiresConfig: descriptor.requiresConfig,
-        credentials: "not-required",
-        capabilities: adapter?.capabilities ?? descriptor.capabilities,
-        fixture: descriptor.fixture ?? false,
-        ...(descriptor.setupHint ? { setupHint: descriptor.setupHint } : {}),
-      };
-    });
-
-    const expanders: QueryExpander[] = [];
-    if (params.llm?.provider === "mock") {
-      expanders.push(
-        createMockQueryExpander({ [params.llm.model]: params.llm.queries }),
-      );
-    }
-    return { registry, catalog, expanders, gatewayClient: undefined };
-  }
-
-  // Explicit Direct mode
-  const deps: ProviderRuntimeDependencies = {
-    resolveCredential: environmentCredentialResolver(env),
-    ...params.providerDeps,
+function buildBaseCatalogEntry(
+  descriptor: (typeof builtInProviders)[number],
+  settings:
+    | { enabled?: boolean; options?: Record<string, unknown> }
+    | undefined,
+  overrides: Pick<
+    CatalogEntry,
+    "enabled" | "configured" | "ready" | "credentials" | "capabilities"
+  >,
+): CatalogEntry {
+  return {
+    id: descriptor.id,
+    category: descriptor.category,
+    ...overrides,
+    requiresConfig: descriptor.requiresConfig,
+    fixture: descriptor.fixture ?? false,
+    ...(descriptor.setupHint ? { setupHint: descriptor.setupHint } : {}),
   };
+}
 
-  const catalog: CatalogEntry[] = builtInProviders.map((descriptor) => {
+function buildGatewayClient(
+  params: AssembleRuntimeParams,
+  executionConfig: Extract<
+    AssembleRuntimeParams["executionConfig"],
+    { readonly mode: "gateway" }
+  >,
+): GatewayClient {
+  if (!params.gatewayClient && !executionConfig.gateway) {
+    throw new AgentRuntimeError({
+      code: "CONFIGURATION_ERROR",
+      message:
+        executionConfig.configError ??
+        "Gateway mode requires POROS_GATEWAY_URL and POROS_GATEWAY_TOKEN (no fallback to direct mode).",
+    });
+  }
+  const gw = executionConfig.gateway;
+  return (
+    params.gatewayClient ??
+    new GatewayClient(
+      {
+        baseUrl: gw!.baseUrl,
+        token: gw!.token,
+        allowInsecureLocalhost: gw!.baseUrl.startsWith("http://"),
+        timeoutMs: gw!.timeoutMs,
+        maxResponseBytes: gw!.maxResponseBytes,
+      },
+      params.gatewayDeps,
+    )
+  );
+}
+
+function assembleGatewayRuntime(
+  params: AssembleRuntimeParams,
+  executionConfig: Extract<
+    AssembleRuntimeParams["executionConfig"],
+    { readonly mode: "gateway" }
+  >,
+  registry: ProviderRegistry,
+  selectedSet: ReadonlySet<string> | undefined,
+): AssembledRuntime {
+  const client = buildGatewayClient(params, executionConfig);
+  const catalog = builtInProviders.map((descriptor) => {
     const settings = params.providers?.[descriptor.id];
-    const shouldBuild = selectedSet
-      ? selectedSet.has(descriptor.id)
-      : !descriptor.requiresConfig ||
-        Boolean(settings?.enabled || settings?.options);
-
-    let adapter: SearchProvider | undefined;
-    if (shouldBuild) {
-      try {
-        adapter = descriptor.create(settings?.options, deps);
-      } catch {
-        throw new AgentRuntimeError({
-          code: "INVALID_INPUT",
-          message:
-            descriptor.requiresConfig && descriptor.setupHint
-              ? descriptor.setupHint
-              : `Invalid options for ${descriptor.id}.`,
-        });
-      }
-      registry.register(adapter);
+    let plannerAdapter: SearchProvider | undefined;
+    if (shouldBuildProvider(descriptor, settings, selectedSet)) {
+      plannerAdapter = createPlannerAdapter(descriptor.id, settings?.options);
+      registry.register(
+        createGatewaySearchProvider({
+          id: descriptor.id,
+          capabilities: plannerAdapter.capabilities,
+          ...(settings?.options !== undefined
+            ? { options: settings.options }
+            : {}),
+          ...(plannerAdapter.planExecution
+            ? { planExecution: plannerAdapter.planExecution }
+            : {}),
+          client,
+        }),
+      );
     }
-
-    const sandboxNoKey =
-      descriptor.id === "jobspipe" && settings?.options?.sandbox === true;
-    const needsCredentials =
-      descriptor.credentialEnvVars.length > 0 && !sandboxNoKey;
-    const hasCredentials =
-      !needsCredentials ||
-      descriptor.credentialEnvVars.some((name) => Boolean(env[name]));
-
-    return {
-      id: descriptor.id,
-      category: descriptor.category,
+    return buildBaseCatalogEntry(descriptor, settings, {
       enabled: settings?.enabled ?? false,
       configured: settings !== undefined,
-      ready: Boolean(adapter) && hasCredentials,
-      requiresConfig: descriptor.requiresConfig,
-      credentials: !needsCredentials
-        ? "not-required"
-        : hasCredentials
-          ? "present"
-          : "missing",
-      capabilities: adapter?.capabilities ?? descriptor.capabilities,
-      fixture: descriptor.fixture ?? false,
-      ...(descriptor.setupHint ? { setupHint: descriptor.setupHint } : {}),
-    };
+      ready: Boolean(plannerAdapter),
+      credentials: "gateway-managed",
+      capabilities: plannerAdapter?.capabilities ?? descriptor.capabilities,
+    });
   });
 
   const expanders: QueryExpander[] = [];
   if (params.llm) {
-    if (params.llm.provider === "mock") {
-      expanders.push(
-        createMockQueryExpander({ [params.llm.model]: params.llm.queries }),
-      );
-    } else {
-      try {
-        expanders.push(
-          createOpenAICompatibleQueryExpander(params.llm.options, {
-            resolveCredential: environmentLlmCredentialResolver(env),
-            ...(params.llmFetch ? { fetch: params.llmFetch } : {}),
-          }),
-        );
-      } catch {
-        throw new AgentRuntimeError({
-          code: "INVALID_INPUT",
-          message: "Invalid options in llm.",
-        });
-      }
-    }
+    expanders.push(
+      params.llm.provider === "mock"
+        ? createMockQueryExpander({ [params.llm.model]: params.llm.queries })
+        : createGatewayQueryExpander(client, "openai-compatible"),
+    );
   }
+  return { registry, catalog, expanders, gatewayClient: client };
+}
 
+function assembleFixtureRuntime(
+  params: AssembleRuntimeParams,
+  registry: ProviderRegistry,
+  selectedSet: ReadonlySet<string> | undefined,
+): AssembledRuntime {
+  const catalog = builtInProviders.map((descriptor) => {
+    const settings = params.providers?.[descriptor.id];
+    const isMock = descriptor.id === "mock";
+    let adapter: SearchProvider | undefined;
+    if (isMock && (!selectedSet || selectedSet.has("mock"))) {
+      adapter = createPlannerAdapter("mock", settings?.options);
+      registry.register(adapter);
+    }
+    return buildBaseCatalogEntry(descriptor, settings, {
+      enabled: isMock,
+      configured: isMock || settings !== undefined,
+      ready: isMock && Boolean(adapter),
+      credentials: "not-required",
+      capabilities: adapter?.capabilities ?? descriptor.capabilities,
+    });
+  });
+  const expanders: QueryExpander[] =
+    params.llm?.provider === "mock"
+      ? [createMockQueryExpander({ [params.llm.model]: params.llm.queries })]
+      : [];
   return { registry, catalog, expanders, gatewayClient: undefined };
+}
+
+function createDirectAdapterOrThrow(
+  descriptor: (typeof builtInProviders)[number],
+  options: Record<string, unknown> | undefined,
+  deps: ProviderRuntimeDependencies,
+): SearchProvider {
+  try {
+    return descriptor.create(options, deps);
+  } catch {
+    throw new AgentRuntimeError({
+      code: "INVALID_INPUT",
+      message:
+        descriptor.requiresConfig && descriptor.setupHint
+          ? descriptor.setupHint
+          : `Invalid options for ${descriptor.id}.`,
+    });
+  }
+}
+
+function createDirectExpanders(
+  params: AssembleRuntimeParams,
+  env: Record<string, string | undefined>,
+): QueryExpander[] {
+  if (!params.llm) return [];
+  if (params.llm.provider === "mock") {
+    return [
+      createMockQueryExpander({ [params.llm.model]: params.llm.queries }),
+    ];
+  }
+  try {
+    return [
+      createOpenAICompatibleQueryExpander(params.llm.options, {
+        resolveCredential: environmentLlmCredentialResolver(env),
+        ...(params.llmFetch ? { fetch: params.llmFetch } : {}),
+      }),
+    ];
+  } catch {
+    throw new AgentRuntimeError({
+      code: "INVALID_INPUT",
+      message: "Invalid options in llm.",
+    });
+  }
+}
+
+function resolveDirectCredentialStatus(
+  descriptor: (typeof builtInProviders)[number],
+  options: Record<string, unknown> | undefined,
+  env: Record<string, string | undefined>,
+): { status: CatalogEntry["credentials"]; hasCredentials: boolean } {
+  const sandboxNoKey =
+    descriptor.id === "jobspipe" && options?.sandbox === true;
+  const needsCredentials =
+    descriptor.credentialEnvVars.length > 0 && !sandboxNoKey;
+  if (!needsCredentials) {
+    return { status: "not-required", hasCredentials: true };
+  }
+  const hasCredentials = descriptor.credentialEnvVars.some((name) =>
+    Boolean(env[name]),
+  );
+  return { status: hasCredentials ? "present" : "missing", hasCredentials };
+}
+
+function assembleDirectRuntime(
+  params: AssembleRuntimeParams,
+  registry: ProviderRegistry,
+  selectedSet: ReadonlySet<string> | undefined,
+): AssembledRuntime {
+  const env = params.env ?? {};
+  const deps: ProviderRuntimeDependencies = {
+    resolveCredential: environmentCredentialResolver(env),
+    ...params.providerDeps,
+  };
+  const catalog = builtInProviders.map((descriptor) => {
+    const settings = params.providers?.[descriptor.id];
+    let adapter: SearchProvider | undefined;
+    if (shouldBuildProvider(descriptor, settings, selectedSet)) {
+      adapter = createDirectAdapterOrThrow(descriptor, settings?.options, deps);
+      registry.register(adapter);
+    }
+    const creds = resolveDirectCredentialStatus(
+      descriptor,
+      settings?.options,
+      env,
+    );
+    return buildBaseCatalogEntry(descriptor, settings, {
+      enabled: settings?.enabled ?? false,
+      configured: settings !== undefined,
+      ready: Boolean(adapter) && creds.hasCredentials,
+      credentials: creds.status,
+      capabilities: adapter?.capabilities ?? descriptor.capabilities,
+    });
+  });
+  return {
+    registry,
+    catalog,
+    expanders: createDirectExpanders(params, env),
+    gatewayClient: undefined,
+  };
+}
+
+export function assembleSearchRuntime(
+  params: AssembleRuntimeParams,
+): AssembledRuntime {
+  const registry = new ProviderRegistry();
+  const selectedSet = params.selectedProviderIds
+    ? new Set(params.selectedProviderIds)
+    : undefined;
+  if (params.executionConfig.mode === "gateway") {
+    return assembleGatewayRuntime(
+      params,
+      params.executionConfig,
+      registry,
+      selectedSet,
+    );
+  }
+  if (params.executionConfig.mode === "fixture") {
+    return assembleFixtureRuntime(params, registry, selectedSet);
+  }
+  return assembleDirectRuntime(params, registry, selectedSet);
 }

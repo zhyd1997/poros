@@ -40,14 +40,14 @@ export function processJobs(
     const evaluation = evaluateFilters(job, request.filters ?? {}, reference);
     if (!evaluation.pass) continue;
     ranked.push(
-      rankOpportunity(
+      rankOpportunity({
         job,
         request,
         reference,
-        evaluation.matchStatus,
-        evaluation.temporalStatus,
-        evaluation.uncertainFields,
-      ),
+        matchStatus: evaluation.matchStatus,
+        temporalStatus: evaluation.temporalStatus,
+        uncertainFields: evaluation.uncertainFields,
+      }),
     );
   }
   ranked.sort(compareRankedOpportunities);

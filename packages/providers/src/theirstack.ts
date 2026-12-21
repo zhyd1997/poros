@@ -1,15 +1,20 @@
-import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
+import type {
+  JobOpportunity,
+  ProviderCapabilities,
+  ProviderContext,
+  ProviderSearchResult,
+  SearchProvider,
+  SearchQuery,
+} from "@workspace/core";
 import { z } from "zod";
 import { enrichOpportunityFromText } from "./extract.js";
 import {
   applyDescriptionContent,
   applyNormalizedPublishedAt,
   cleanText,
-  containsSecret,
   fail,
   newPage,
   normalizeEmploymentType,
-  normalizeSalaryPeriod,
   opportunity,
   plainText,
   publicUrl,
@@ -19,6 +24,14 @@ import {
   type PorosEmploymentType,
   type ProviderRuntimeDependencies,
 } from "./http.js";
+import {
+  appendSafeOpportunity,
+  applySalaryRange,
+  pushCleanEvidence,
+  setCleanTextField,
+  setUniqueCleanList,
+  type EvidenceItem,
+} from "./http/mapping.js";
 
 const configSchema = z.strictObject({
   defaultMaxAgeDays: z.int().min(1).max(365).default(30),
@@ -47,11 +60,7 @@ const rowSchema = z.object({
   id: z.union([z.int().positive(), z.string().min(1)]),
   job_title: z.string(),
   company: z.string().nullish(),
-  company_object: z
-    .object({
-      name: z.string().nullish(),
-    })
-    .nullish(),
+  company_object: z.object({ name: z.string().nullish() }).nullish(),
   description: z.string().nullish(),
   location: z.string().nullish(),
   country: z.string().nullish(),
@@ -97,217 +106,210 @@ export const theirstackCapabilities: ProviderCapabilities = {
   filters: ["remote", "employmentTypes", "publishedFrom", "publishedUntil"],
 };
 
+type TheirStackConfig = z.infer<typeof configSchema>;
+type TheirStackRow = z.infer<typeof rowSchema>;
+
+function parsePageNum(ctx: ProviderContext): number | null {
+  const pageNum = ctx.cursor === null ? 0 : Number(ctx.cursor);
+  if (
+    !Number.isSafeInteger(ctx.limit) ||
+    ctx.limit < 1 ||
+    !Number.isSafeInteger(pageNum) ||
+    pageNum < 0 ||
+    (ctx.cursor !== null && String(pageNum) !== ctx.cursor)
+  ) {
+    return null;
+  }
+  return pageNum;
+}
+
+function buildTheirStackBody(
+  cfg: TheirStackConfig,
+  query: SearchQuery,
+  cleanQuery: string,
+  pageNum: number,
+  pageLimit: number,
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    job_title_or: [cleanQuery],
+    page: pageNum,
+    limit: pageLimit,
+  };
+  if (cfg.countryCodes) body.job_country_code_or = cfg.countryCodes;
+  if (cfg.companyDomains) body.company_domain_or = cfg.companyDomains;
+  if (query.filters.remote === true) body.workplace_types_or = ["remote"];
+  else if (query.filters.remote === false) {
+    body.workplace_types_or = ["on_site", "hybrid"];
+  }
+  if (query.filters.employmentTypes?.length) {
+    const mapped = query.filters.employmentTypes.map(
+      (t) => UPSTREAM_EMPLOYMENT[t],
+    );
+    if (mapped.every((v): v is string => v !== undefined)) {
+      body.employment_statuses_or = mapped;
+    }
+  }
+  if (query.filters.publishedFrom) {
+    body.posted_at_gte = query.filters.publishedFrom.slice(0, 10);
+  }
+  if (query.filters.publishedUntil) {
+    body.posted_at_lte = query.filters.publishedUntil.slice(0, 10);
+  }
+  if (
+    !query.filters.publishedFrom &&
+    !query.filters.publishedUntil &&
+    !cfg.companyDomains
+  ) {
+    body.posted_at_max_age_days = cfg.defaultMaxAgeDays;
+  }
+  return body;
+}
+
+function applyTheirStackSalary(job: JobOpportunity, data: TheirStackRow): void {
+  if (data.salary_currency) {
+    const applied = applySalaryRange(job, {
+      min: data.min_salary ?? null,
+      max: data.max_salary ?? null,
+      currency: data.salary_currency,
+      periodRaw: data.salary_period,
+    });
+    if (applied) return;
+  }
+  applySalaryRange(job, {
+    min: data.min_annual_salary_usd ?? null,
+    max: data.max_annual_salary_usd ?? null,
+    currency: "USD",
+    periodFixed: "year",
+  });
+}
+
+function applyTheirStackMetadata(
+  job: JobOpportunity,
+  data: TheirStackRow,
+): void {
+  const applyUrl = data.final_url ? publicUrl(data.final_url) : null;
+  if (applyUrl) job.applicationUrl = applyUrl.href;
+  setCleanTextField(job, "company", data.company ?? data.company_object?.name);
+  setUniqueCleanList(job, "locations", [
+    ...(data.locations ?? []).map((l) => l.display_name ?? l.name),
+    data.location,
+    data.country,
+  ]);
+  if (typeof data.remote === "boolean") {
+    job.remoteEligible = data.remote;
+    setFieldState(job, "remoteEligible", "confirmed");
+  }
+  const emps = (data.employment_statuses ?? [])
+    .map(normalizeEmploymentType)
+    .filter((v): v is PorosEmploymentType => v !== null);
+  if (emps.length) {
+    job.employmentTypes = [...new Set(emps)];
+    setFieldState(job, "employmentTypes", "confirmed");
+  }
+  setCleanTextField(job, "seniority", data.seniority);
+  setUniqueCleanList(job, "requiredSkills", data.technology_slugs ?? []);
+  applyTheirStackSalary(job, data);
+  applyNormalizedPublishedAt(job, data.date_posted, "confirmed");
+}
+
+function mapTheirStackRow(
+  raw: unknown,
+  retrievedAt: string,
+): JobOpportunity | null {
+  const item = rowSchema.safeParse(raw);
+  if (!item.success) return null;
+  const data = item.data;
+  const primaryRawUrl = data.final_url ?? data.url ?? data.source_url;
+  const url = primaryRawUrl ? publicUrl(primaryRawUrl) : null;
+  const title = cleanText(data.job_title);
+  if (!url || !title) return null;
+
+  const evidence: EvidenceItem[] = [];
+  pushCleanEvidence(evidence, "discovered_at", data.discovered_at);
+  const job = opportunity(title, {
+    provider: "theirstack",
+    postingId: String(data.id),
+    url: url.href,
+    retrievedAt,
+    evidence,
+  });
+  applyTheirStackMetadata(job, data);
+  const desc = data.description ? plainText(data.description) : "";
+  applyDescriptionContent(job, desc);
+  enrichOpportunityFromText(job, {
+    title,
+    text: desc,
+    locationText: data.location,
+  });
+  return job;
+}
+
+async function runTheirStackSearch(
+  cfg: TheirStackConfig,
+  query: SearchQuery,
+  ctx: ProviderContext,
+  deps: ProviderRuntimeDependencies,
+): Promise<ProviderSearchResult> {
+  const page = newPage();
+  const pageNum = parsePageNum(ctx);
+  if (pageNum === null) return fail(page, "theirstack", "invalid-request");
+  if (ctx.signal.aborted) return fail(page, "theirstack", "cancelled");
+  const key = await resolveApiKey(deps, ["THEIRSTACK_API_KEY"]);
+  if (!key) return fail(page, "theirstack", "unauthorized");
+
+  const cleanQuery = cleanText(query.text.replace(/,/g, " "));
+  if (!cleanQuery) return fail(page, "theirstack", "invalid-request");
+  const pageLimit = Math.min(ctx.limit, 500);
+  const payload = await requestJson({
+    provider: "theirstack",
+    url: "https://api.theirstack.com/v1/jobs/search",
+    init: {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key,
+      },
+      body: JSON.stringify(
+        buildTheirStackBody(cfg, query, cleanQuery, pageNum, pageLimit),
+      ),
+    },
+    ctx,
+    deps,
+    page,
+  });
+  if (page.errors.length) return page;
+  const parsed = envelopeSchema.safeParse(payload);
+  if (!parsed.success) return fail(page, "theirstack", "invalid-response");
+
+  const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
+  for (const raw of parsed.data.data) {
+    const job = mapTheirStackRow(raw, retrievedAt);
+    if (!job) {
+      fail(page, "theirstack", "invalid-response");
+      continue;
+    }
+    if (appendSafeOpportunity(page, "theirstack", job, key, ctx.limit)) break;
+  }
+  const total = parsed.data.metadata?.total_results;
+  const hasMore =
+    parsed.data.data.length >= pageLimit &&
+    (total === undefined || (pageNum + 1) * pageLimit < total);
+  page.nextCursor = hasMore ? String(pageNum + 1) : null;
+  return page;
+}
+
 export function createTheirStackProvider(
   config: unknown = {},
   deps: ProviderRuntimeDependencies = {},
 ): SearchProvider {
   const parsedConfig = configSchema.safeParse(config);
-  if (!parsedConfig.success)
+  if (!parsedConfig.success) {
     throw new TypeError("Invalid TheirStack configuration");
-  const { defaultMaxAgeDays, countryCodes, companyDomains } = parsedConfig.data;
-
+  }
   return {
     id: "theirstack",
     capabilities: structuredClone(theirstackCapabilities),
-    async searchPage(query, ctx) {
-      const page = newPage();
-      const pageNum = ctx.cursor === null ? 0 : Number(ctx.cursor);
-      if (
-        !Number.isSafeInteger(ctx.limit) ||
-        ctx.limit < 1 ||
-        !Number.isSafeInteger(pageNum) ||
-        pageNum < 0 ||
-        (ctx.cursor !== null && String(pageNum) !== ctx.cursor)
-      )
-        return fail(page, "theirstack", "invalid-request");
-      if (ctx.signal.aborted) return fail(page, "theirstack", "cancelled");
-
-      const key = await resolveApiKey(deps, ["THEIRSTACK_API_KEY"]);
-      if (!key) return fail(page, "theirstack", "unauthorized");
-
-      const pageLimit = Math.min(ctx.limit, 500);
-      // TheirStack rejects commas inside job_title_or entries (HTTP 422).
-      const cleanQuery = cleanText(query.text.replace(/,/g, " "));
-      if (!cleanQuery) return fail(page, "theirstack", "invalid-request");
-
-      const body: Record<string, unknown> = {
-        job_title_or: [cleanQuery],
-        page: pageNum,
-        limit: pageLimit,
-      };
-      if (countryCodes) body.job_country_code_or = countryCodes;
-      if (companyDomains) body.company_domain_or = companyDomains;
-
-      if (query.filters.remote === true) body.workplace_types_or = ["remote"];
-      else if (query.filters.remote === false)
-        body.workplace_types_or = ["on_site", "hybrid"];
-
-      if (query.filters.employmentTypes?.length) {
-        const mapped = query.filters.employmentTypes.map(
-          (t) => UPSTREAM_EMPLOYMENT[t],
-        );
-        if (mapped.every((v): v is string => v !== undefined))
-          body.employment_statuses_or = mapped;
-      }
-
-      // TheirStack mandates at least one posted_at_* or company filter on every search.
-      if (query.filters.publishedFrom)
-        body.posted_at_gte = query.filters.publishedFrom.slice(0, 10);
-      if (query.filters.publishedUntil)
-        body.posted_at_lte = query.filters.publishedUntil.slice(0, 10);
-      if (
-        !query.filters.publishedFrom &&
-        !query.filters.publishedUntil &&
-        !companyDomains
-      )
-        body.posted_at_max_age_days = defaultMaxAgeDays;
-
-      const payload = await requestJson(
-        "theirstack",
-        "https://api.theirstack.com/v1/jobs/search",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: "Bearer " + key,
-          },
-          body: JSON.stringify(body),
-        },
-        ctx,
-        deps,
-        page,
-      );
-      if (page.errors.length) return page;
-      const parsed = envelopeSchema.safeParse(payload);
-      if (!parsed.success) return fail(page, "theirstack", "invalid-response");
-
-      const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
-      for (const raw of parsed.data.data) {
-        const item = rowSchema.safeParse(raw);
-        if (!item.success) {
-          fail(page, "theirstack", "invalid-response");
-          continue;
-        }
-        const data = item.data;
-        const primaryRawUrl = data.final_url ?? data.url ?? data.source_url;
-        const url = primaryRawUrl ? publicUrl(primaryRawUrl) : null;
-        const title = cleanText(data.job_title);
-        if (!url || !title) {
-          fail(page, "theirstack", "invalid-response");
-          continue;
-        }
-        const evidence: {
-          field: string;
-          excerpt: string;
-          status?: "confirmed" | "inferred" | "unknown" | "conflicting";
-        }[] = [];
-        if (data.discovered_at && cleanText(data.discovered_at)) {
-          evidence.push({
-            field: "discovered_at",
-            excerpt: cleanText(data.discovered_at),
-            status: "confirmed",
-          });
-        }
-        const job = opportunity(title, {
-          provider: "theirstack",
-          postingId: String(data.id),
-          url: url.href,
-          retrievedAt,
-          evidence,
-        });
-        if (data.final_url) {
-          const apply = publicUrl(data.final_url);
-          if (apply) job.applicationUrl = apply.href;
-        }
-        const companyName = data.company ?? data.company_object?.name;
-        if (companyName && cleanText(companyName)) {
-          job.company = cleanText(companyName);
-          setFieldState(job, "company", "confirmed");
-        }
-        const locs = [
-          ...(data.locations ?? []).map((l) =>
-            cleanText(l.display_name ?? l.name ?? ""),
-          ),
-          cleanText(data.location ?? ""),
-          cleanText(data.country ?? ""),
-        ].filter(Boolean);
-        if (locs.length) {
-          job.locations = [...new Set(locs)];
-          setFieldState(job, "locations", "confirmed");
-        }
-        if (typeof data.remote === "boolean") {
-          job.remoteEligible = data.remote;
-          setFieldState(job, "remoteEligible", "confirmed");
-        }
-        const emps = (data.employment_statuses ?? [])
-          .map(normalizeEmploymentType)
-          .filter((v): v is PorosEmploymentType => v !== null);
-        if (emps.length) {
-          job.employmentTypes = [...new Set(emps)];
-          setFieldState(job, "employmentTypes", "confirmed");
-        }
-        if (data.seniority && cleanText(data.seniority)) {
-          job.seniority = cleanText(data.seniority);
-          setFieldState(job, "seniority", "confirmed");
-        }
-        const skills = (data.technology_slugs ?? [])
-          .map(cleanText)
-          .filter(Boolean);
-        if (skills.length) {
-          job.requiredSkills = [...new Set(skills)];
-          setFieldState(job, "requiredSkills", "confirmed");
-        }
-        const nativeMin = data.min_salary ?? null;
-        const nativeMax = data.max_salary ?? null;
-        const usdMin = data.min_annual_salary_usd ?? null;
-        const usdMax = data.max_annual_salary_usd ?? null;
-        if (
-          (nativeMin !== null || nativeMax !== null) &&
-          data.salary_currency &&
-          (nativeMin === null || nativeMax === null || nativeMin <= nativeMax)
-        ) {
-          job.salary = {
-            min: nativeMin,
-            max: nativeMax,
-            currency: data.salary_currency,
-            period: normalizeSalaryPeriod(data.salary_period),
-          };
-          setFieldState(job, "salary", "confirmed");
-        } else if (
-          (usdMin !== null || usdMax !== null) &&
-          (usdMin === null || usdMax === null || usdMin <= usdMax)
-        ) {
-          job.salary = {
-            min: usdMin,
-            max: usdMax,
-            currency: "USD",
-            period: "year",
-          };
-          setFieldState(job, "salary", "confirmed");
-        }
-        applyNormalizedPublishedAt(job, data.date_posted, "confirmed");
-        const desc = data.description ? plainText(data.description) : "";
-        applyDescriptionContent(job, desc);
-        enrichOpportunityFromText(job, {
-          title,
-          text: desc,
-          locationText: data.location,
-        });
-        if (containsSecret(job, key)) {
-          fail(page, "theirstack", "invalid-response");
-          continue;
-        }
-        page.opportunities.push(job);
-        if (page.opportunities.length >= ctx.limit) break;
-      }
-
-      const returned = parsed.data.data.length;
-      const total = parsed.data.metadata?.total_results;
-      const hasMore =
-        returned >= pageLimit &&
-        (total === undefined || (pageNum + 1) * pageLimit < total);
-      page.nextCursor = hasMore ? String(pageNum + 1) : null;
-      return page;
-    },
+    searchPage: (query, ctx) =>
+      runTheirStackSearch(parsedConfig.data, query, ctx, deps),
   };
 }
