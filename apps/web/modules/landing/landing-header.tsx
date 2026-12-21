@@ -1,65 +1,70 @@
-import type { FC } from "react";
+"use client";
 
 import Image from "next/image";
-import Link from "next/link";
+import { ArrowUpRight, Menu, X } from "lucide-react";
+import { useRef, useState } from "react";
+import { links } from "@/config/app";
+import { Wordmark } from "./brand";
 
-import { Button } from "@workspace/ui/components/button";
+export function LandingHeader() {
+  const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
 
-import { ModeToggle } from "@/components/mode-toggle";
-
-export type LandingHeaderProps = {
-  isAuth: boolean;
-};
-
-export const LandingHeader: FC<LandingHeaderProps> = (props) => {
-  const { isAuth } = props;
+  const close = () => setOpen(false);
 
   return (
-    <header className="border-b">
-      <div className="container mx-auto px-4 py-4 flex items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <Image
-            src="/icon0.svg"
-            alt="logo"
-            width={24}
-            height={24}
-            className="h-6 w-6"
-          />
-          <span className="font-bold text-xl">VeloKit</span>
-        </div>
-        <div className="flex items-center space-x-2">
-          <ModeToggle />
-          <nav className="hidden md:flex items-center space-x-6 ml-4">
-            <Link
-              href="#features"
-              className="text-sm hover:text-primary transition-colors"
-            >
-              Features
-            </Link>
-            <Link
-              href="#tech-stack"
-              className="text-sm hover:text-primary transition-colors"
-            >
-              Tech Stack
-            </Link>
-            <Link
-              href="#docs"
-              className="text-sm hover:text-primary transition-colors"
-            >
-              Docs
-            </Link>
-            {isAuth ? (
-              <Button variant="outline" size="sm">
-                <Link href="/private">Dashboard</Link>
-              </Button>
-            ) : (
-              <Button size="sm">
-                <Link href="/login">Get Started</Link>
-              </Button>
-            )}
-          </nav>
-        </div>
+    <header
+      className="mast"
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          setOpen(false);
+          toggle.current?.focus();
+        }
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+    >
+      <div className="wrap flex items-center justify-between">
+        <Wordmark onClick={close} />
+        <a
+          onClick={close}
+          className="mobile-github"
+          href={links.repo}
+          aria-label="GitHub"
+        >
+          <Image src="/images/github.svg" alt="" width={22} height={22} />
+        </a>
+        <button
+          className="menu-toggle"
+          ref={toggle}
+          type="button"
+          aria-controls="navigation"
+          aria-label={open ? "Close menu" : "Open menu"}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
+        </button>
+        <nav id="navigation" aria-label="Main" data-open={open}>
+          <a onClick={close} href="#clients">
+            Clients
+          </a>
+          <a onClick={close} href="#providers">
+            Providers
+          </a>
+          <a onClick={close} href="#self-host">
+            Self-host
+          </a>
+          <a onClick={close} href={links.docs}>
+            Docs <ArrowUpRight aria-hidden="true" />
+          </a>
+          <a onClick={close} href={links.repo} className="github-link">
+            <Image src="/images/github.svg" alt="" width={22} height={22} />
+            GitHub <ArrowUpRight aria-hidden="true" />
+          </a>
+        </nav>
       </div>
     </header>
   );
-};
+}
