@@ -19,7 +19,7 @@ asset license identified, the original owner retains all rights.
 | ChatGPT                 | openai.svg          | [Lobe Icons, OpenAI Blossom](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/openai.svg)                                        | [MIT](public/logos/lobe-license.txt), [brand guidelines](https://openai.com/brand/) |
 | Claude                  | claude-color.svg    | [Lobe Icons, Claude](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/claude-color.svg)                                          | [MIT](public/logos/lobe-license.txt)                                                |
 | Grok Bot and Grok Build | grok.svg            | [Lobe Icons, shared Grok symbol](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/grok.svg)                                      | [MIT](public/logos/lobe-license.txt)                                                |
-| Muse                    | Text only           | No confirmed product identity in Poros documentation                                                                                                                  | Unverified                                                                          |
+| Muse                    | muse-color.svg      | [Lobe Icons, Muse (Meta)](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/muse-color.svg)                                      | [MIT](public/logos/lobe-license.txt)                                                |
 | Gemini                  | gemini-color.svg    | [Lobe Icons, Gemini](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/gemini-color.svg)                                          | [MIT](public/logos/lobe-license.txt)                                                |
 | Firecrawl               | firecrawl-color.svg | [Lobe Icons, Firecrawl](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/firecrawl-color.svg)                                    | [MIT](public/logos/lobe-license.txt)                                                |
 | Exa                     | exa-color.svg       | [Lobe Icons, Exa](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/exa-color.svg)                                                | [MIT](public/logos/lobe-license.txt)                                                |
@@ -39,7 +39,8 @@ references and theme overrides before adding them.
 ## Compatibility sources
 
 The [client matrix](../../docs/agents/README.md), [ChatGPT report](../../docs/agents/chatgpt.md),
-[Claude setup](../../docs/agents/claude-code.md), [Grok setup](../../docs/agents/grok-bot.md)
+[Claude setup](../../docs/agents/claude-code.md), [Grok setup](../../docs/agents/grok-bot.md),
+[Muse setup](../../docs/agents/muse.md)
 and [OAuth observations](../../docs/oauth.md#verify-an-existing-oauth-deployment)
 describe the scope of each check. Keep the directory manually curated.
 All example positions and employers are fictional.

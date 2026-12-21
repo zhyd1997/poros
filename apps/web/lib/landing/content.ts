@@ -4,7 +4,7 @@ type Client = {
   transport: string;
   auth: string;
   evidence: string;
-  guide: "chatgpt" | "claude" | "grok" | "oauth" | null;
+  guide: "chatgpt" | "claude" | "grok" | "muse" | "oauth" | null;
   examples: readonly [string, string][];
 };
 
@@ -63,12 +63,12 @@ export const clients = [
   },
   {
     name: "Muse",
-    icon: null,
-    transport: "Unverified",
-    auth: "Unknown",
-    guide: null,
+    icon: "muse-color.svg",
+    transport: "Repo URL",
+    auth: "Custom connector",
+    guide: "muse",
     evidence:
-      "Unverified. The product, connection method and authentication requirements are unconfirmed.",
+      "The operator reported that sending Muse the Poros repository URL is enough for Muse to set up the connection. A live Muse search is not recorded here.",
     examples: [
       ["Forma", "Frontend · APAC"],
       ["Orbit", "Product · Remote"],

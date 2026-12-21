@@ -27,7 +27,11 @@ test("the landing directory stays curated and every mark is local", () => {
       existsSync(new URL("../public/logos/" + icon, import.meta.url)),
       icon,
     );
-  assert.equal(clients.find((c) => c.name === "Muse").guide, null);
+  const muse = clients.find((c) => c.name === "Muse");
+  assert.equal(muse.guide, "muse");
+  assert.equal(muse.transport, "Repo URL");
+  assert.equal(muse.auth, "Custom connector");
+  assert.equal(muse.icon, "muse-color.svg");
 });
 
 test("the passage is deterministic, fits its frame, and leaves the arch open", () => {
