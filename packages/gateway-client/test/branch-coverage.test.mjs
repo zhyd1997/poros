@@ -116,7 +116,8 @@ test("GatewayClient handles Retry-After, malformed error body, abort, and expand
   );
   await assert.rejects(
     () => structured429.capabilities(),
-    (err) => err instanceof GatewayClientError && err.code === "RATE_LIMIT_EXCEEDED",
+    (err) =>
+      err instanceof GatewayClientError && err.code === "RATE_LIMIT_EXCEEDED",
   );
 
   const abortController = new AbortController();
@@ -130,14 +131,17 @@ test("GatewayClient handles Retry-After, malformed error body, abort, and expand
   );
 
   // Transport throws AbortError on timeout
-  const timedOut = makeClient(async (_url, init) => {
-    await new Promise((_res, rej) => {
-      init?.signal?.addEventListener("abort", () =>
-        rej(new DOMException("timeout", "AbortError")),
-      );
-    });
-    return new Response("{}");
-  }, { timeoutMs: 100 });
+  const timedOut = makeClient(
+    async (_url, init) => {
+      await new Promise((_res, rej) => {
+        init?.signal?.addEventListener("abort", () =>
+          rej(new DOMException("timeout", "AbortError")),
+        );
+      });
+      return new Response("{}");
+    },
+    { timeoutMs: 100 },
+  );
   await assert.rejects(
     () => timedOut.health(),
     (err) => err instanceof GatewayClientError,
@@ -146,10 +150,20 @@ test("GatewayClient handles Retry-After, malformed error body, abort, and expand
   // Provider and expander handle error responses cleanly
   const errClient = makeClient(
     async () =>
-      new Response(JSON.stringify({ error: { code: "PROVIDER_UNAVAILABLE", message: "down", retryable: true, source: "upstream" } }), {
-        status: 503,
-        headers: { "Content-Type": "application/json" },
-      }),
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "PROVIDER_UNAVAILABLE",
+            message: "down",
+            retryable: true,
+            source: "upstream",
+          },
+        }),
+        {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
   );
   const expander = createGatewayQueryExpander(errClient, "openai-compatible");
   await assert.rejects(() =>
@@ -170,5 +184,134 @@ test("GatewayClient handles Retry-After, malformed error body, abort, and expand
       pageSize: 5,
       signal: new AbortController().signal,
     }),
+  );
+});
+
+test("GatewayClient rejects invalid execute inputs, mismatched operation payloads, bad health schema, and invalid config", async () => {
+  const { validateGatewayClientConfig } = await import("../dist/index.js");
+  const token = "pgw_test_token_0123456789abcdef";
+  const client = makeClient(
+    async (url, init) => {
+      if (String(url).includes("/execute")) {
+        const payload = JSON.parse(String(init?.body));
+        if (payload.operation === "search") {
+          return new Response(
+            JSON.stringify({
+              requestId: "req-expand-1",
+              provider: "exa",
+              operation: "expand",
+              data: { queries: ["UI Engineer"] },
+              metadata: { durationMs: 12, quotaUnits: 1 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            requestId: "req-search-1",
+            provider: "exa",
+            operation: "search",
+            data: {
+              opportunities: [],
+              nextCursor: null,
+              errors: [],
+              usage: {
+                requests: 1,
+                retries: 0,
+                modelInvocations: 0,
+                inputTokens: null,
+                outputTokens: null,
+                reportedCost: null,
+                estimatedCost: null,
+              },
+            },
+            metadata: { durationMs: 12, quotaUnits: 1 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ status: "nope" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    { token },
+  );
+
+  await assert.rejects(
+    () =>
+      client.execute("NOT A PROVIDER", {
+        operation: "search",
+        input: {
+          query: { text: "Frontend", filters: {} },
+          cursor: null,
+          limit: 5,
+        },
+      }),
+    (err) =>
+      err instanceof GatewayClientError && err.code === "INVALID_REQUEST",
+  );
+  await assert.rejects(
+    () => client.execute("exa", { operation: "search" }),
+    (err) =>
+      err instanceof GatewayClientError && err.code === "INVALID_REQUEST",
+  );
+  await assert.rejects(
+    () =>
+      client.executeSearch("exa", {
+        operation: "search",
+        input: {
+          query: { text: "Frontend", filters: {} },
+          cursor: null,
+          limit: 5,
+        },
+      }),
+    (err) =>
+      err instanceof GatewayClientError &&
+      err.code === "UPSTREAM_INVALID_RESPONSE",
+  );
+  await assert.rejects(
+    () =>
+      client.executeExpand("exa", {
+        operation: "expand",
+        input: { query: "Frontend", model: "gpt-4o-mini" },
+      }),
+    (err) =>
+      err instanceof GatewayClientError &&
+      err.code === "UPSTREAM_INVALID_RESPONSE",
+  );
+  await assert.rejects(
+    () => client.health(),
+    (err) =>
+      err instanceof GatewayClientError &&
+      err.failureKind === "schema_validation_failed",
+  );
+
+  assert.throws(() => validateGatewayClientConfig(null), /required/);
+  assert.throws(
+    () =>
+      validateGatewayClientConfig({
+        baseUrl: "https://gateway.example.com",
+        token,
+        timeoutMs: 50,
+      }),
+    /timeoutMs/,
+  );
+  assert.throws(
+    () =>
+      validateGatewayClientConfig({
+        baseUrl: "https://gateway.example.com",
+        token,
+        maxResponseBytes: 100,
+      }),
+    /maxResponseBytes/,
+  );
+  assert.throws(
+    () =>
+      validateGatewayClientConfig({
+        baseUrl: "ftp://gateway.example.com",
+        token,
+      }),
+    /HTTPS/,
   );
 });
