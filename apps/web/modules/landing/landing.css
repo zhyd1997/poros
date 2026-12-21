@@ -1,0 +1,967 @@
+.poros {
+  --paper: #faf9f6;
+  --ink: #111;
+  --orange: #ff4b0a;
+  --rust: #b33200;
+  --line: #c6c4bf;
+  --muted-ink: #505054;
+  --mono: var(--font-geist-mono), monospace;
+  --unit: min(1vw, 13.6px);
+  --inset: calc(0.8 * var(--unit));
+  background: var(--paper);
+  color: var(--ink);
+  color-scheme: light;
+  font-family: var(--font-geist-sans), Arial, sans-serif;
+  letter-spacing: -0.025em;
+  line-height: 1.22;
+  min-height: 100vh;
+}
+.poros .wrap {
+  width: min(94.4%, 1284px);
+  margin-inline: auto;
+}
+.poros :focus-visible {
+  outline: 3px solid #2453b6;
+  outline-offset: 3px;
+}
+.poros :where(button, summary) {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.poros :where(a, button, summary) {
+  transition:
+    color 0.18s,
+    background-color 0.18s;
+}
+.poros a:hover,
+.poros summary:hover {
+  color: var(--rust);
+}
+.poros .skip {
+  position: fixed;
+  left: 1rem;
+  top: -6rem;
+  padding: 1rem;
+  background: white;
+  z-index: 10;
+}
+.poros .skip:focus {
+  top: 1rem;
+}
+.poros svg.lucide {
+  width: 1.12em;
+  height: 1.12em;
+  stroke-width: 1.9;
+  flex-shrink: 0;
+}
+/* Header and navigation */
+.poros .mast {
+  position: relative;
+  z-index: 3;
+  background: var(--paper);
+}
+.poros .mast .wrap {
+  min-height: max(54px, calc(5.3 * var(--unit)));
+  border-bottom: 1px solid #a9a7a2;
+  padding-inline: calc(1.45 * var(--unit));
+  font-weight: 520;
+  font-size: clamp(14px, 1.4vw, 17px);
+}
+.poros .wordmark {
+  gap: 0.35em;
+  font-size: clamp(28px, 2.95vw, 38px);
+  font-weight: 820;
+  letter-spacing: -0.06em;
+  line-height: 1;
+}
+.poros .wordmark svg {
+  width: 1.3em;
+  height: auto;
+}
+.poros .wordmark:hover {
+  color: var(--ink);
+}
+.poros .mast nav,
+.poros .mast nav a,
+.poros footer a:not(.wordmark) {
+  display: flex;
+  align-items: center;
+}
+.poros .mast nav {
+  gap: calc(3.1 * var(--unit));
+  margin-left: auto;
+}
+.poros .mast nav a,
+.poros footer a:not(.wordmark) {
+  gap: 0.35em;
+  min-height: 44px;
+}
+.poros .mobile-github {
+  display: none;
+}
+.poros .github-link {
+  margin-left: calc(0.4 * var(--unit));
+  gap: 0.42em;
+  min-height: 44px;
+}
+.poros .github-link::before {
+  content: "";
+  height: 1.6em;
+  border-left: 1px solid #999;
+  margin-right: calc(2.8 * var(--unit));
+}
+.poros .github-link img {
+  width: 1.45em;
+}
+.poros .menu-toggle {
+  display: none;
+}
+/* Hero and shared typography */
+.poros .hero {
+  display: flex;
+  align-items: center;
+  position: relative;
+  min-height: calc(47 * var(--unit));
+  padding: calc(4 * var(--unit)) calc(1.4 * var(--unit));
+  isolation: isolate;
+}
+.poros .hero-copy {
+  width: 52%;
+  pointer-events: none;
+  position: relative;
+  z-index: 1;
+  padding-bottom: 0.8%;
+}
+.poros .hero-copy > * {
+  pointer-events: auto;
+  width: fit-content;
+}
+.poros .label,
+.poros .caption,
+.poros .note,
+.poros .comparison summary,
+.poros dl,
+.poros .guide,
+.poros .example li span,
+.poros .provider-group h3,
+.poros footer {
+  font-family: var(--mono);
+  font-size: clamp(13px, 1.4vw, 17px);
+  letter-spacing: -0.035em;
+}
+.poros .label {
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 1.35em;
+  font-weight: 510;
+  color: var(--rust);
+}
+.poros .hero .label {
+  color: var(--ink);
+}
+.poros .hero .label::before {
+  content: "";
+  width: 0.82em;
+  height: 0.82em;
+  background: var(--orange);
+  margin-right: -0.55em;
+}
+.poros h1,
+.poros h2,
+.poros .prompt,
+.poros .connection h3 {
+  font-weight: 820;
+  letter-spacing: -0.055em;
+  line-height: 1.02;
+}
+.poros h1 {
+  font-size: calc(5.67 * var(--unit));
+  margin: calc(1.6 * var(--unit)) 0 calc(1.95 * var(--unit));
+  line-height: 1.005;
+  letter-spacing: -0.055em;
+}
+.poros h1 > span {
+  display: block;
+}
+.poros .period {
+  display: inline-block;
+  width: 0.21em;
+  height: 0.21em;
+  overflow: hidden;
+  line-height: 0;
+  vertical-align: baseline;
+  background: var(--orange);
+  color: var(--orange);
+  border-radius: 50%;
+  margin-left: 0.045em;
+}
+.poros .hero-copy > p:not(.label),
+.poros .hosting .intro {
+  font-size: calc(2.12 * var(--unit));
+  line-height: 1.2;
+  letter-spacing: -0.033em;
+}
+.poros .hero-copy > p:not(.label) {
+  letter-spacing: -0.02em;
+  max-width: calc(41.8 * var(--unit));
+  text-wrap: pretty;
+}
+.poros .actions {
+  margin-top: calc(2.7 * var(--unit));
+  gap: calc(1.8 * var(--unit));
+}
+.poros .action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.48em;
+  padding: 0 1.43em;
+  min-height: max(46px, 2.68em);
+  border: 1px solid;
+  border-radius: 6px;
+  font-size: clamp(16px, 1.76vw, 22px);
+  font-weight: 530;
+  letter-spacing: -0.02em;
+}
+.poros .action.primary {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.poros .action svg {
+  transition: transform 0.18s;
+}
+.poros .action:hover svg {
+  transform: translateX(3px);
+}
+.poros .action.primary:hover {
+  background: #333;
+}
+.poros .art {
+  position: absolute;
+  right: 0;
+  top: 1.6%;
+  height: 96.8%;
+  width: 62%;
+  color: var(--muted-ink);
+}
+.poros .art :where(canvas, .still) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.poros .art:has(canvas[data-ready]:not([hidden])) .still {
+  visibility: hidden;
+}
+.poros .art i {
+  position: absolute;
+  width: 3%;
+  aspect-ratio: 1;
+}
+.poros .art i::before,
+.poros .art i::after {
+  content: "";
+  position: absolute;
+  background: #666;
+  inset: 50% 0 auto;
+  height: 1px;
+}
+.poros .art i::after {
+  transform: rotate(90deg);
+}
+.poros .art i:nth-of-type(1) {
+  left: 28.5%;
+  top: 8%;
+}
+.poros .art i:nth-of-type(2) {
+  right: 3%;
+  top: 53%;
+}
+.poros .art i:nth-of-type(3) {
+  right: 29%;
+  bottom: 16%;
+}
+.poros .caption {
+  position: absolute;
+  right: 2%;
+  bottom: 5%;
+}
+.poros .directory {
+  padding: calc(2.3 * var(--unit)) var(--inset) calc(2.55 * var(--unit));
+  border-top: 1px solid #a9a7a2;
+}
+.poros h2 {
+  letter-spacing: -0.045em;
+  font-size: calc(4.18 * var(--unit));
+  margin-top: calc(0.95 * var(--unit));
+  text-wrap: balance;
+}
+.poros .intro {
+  margin-top: 0.28em;
+  font-size: clamp(17px, 1.83vw, 23px);
+}
+/* Client selection and compatibility */
+.poros .client-tabs {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  margin: calc(1.65 * var(--unit)) calc(-1 * var(--inset))
+    calc(2.45 * var(--unit));
+  border-bottom: 1px solid #aaa;
+}
+.poros .client-tabs button,
+.poros .connection h3,
+.poros .provider-group a {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+  font-size: clamp(15px, 1.63vw, 21px);
+  font-weight: 720;
+  letter-spacing: -0.035em;
+}
+.poros .client-tabs button {
+  justify-content: center;
+  position: relative;
+  min-height: calc(5.4 * var(--unit));
+}
+.poros .client-tabs button::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 4px;
+  background: var(--orange);
+  transform: scaleX(0);
+  transition: transform 0.25s;
+}
+.poros .client-tabs [aria-selected="true"]::after {
+  transform: scaleX(1);
+}
+.poros .client-tabs button:hover {
+  background: #fff0e7;
+}
+.poros .brand-mark {
+  width: 1.76em;
+  height: 1.76em;
+  object-fit: contain;
+  flex: none;
+}
+.poros .client-panel {
+  display: grid;
+  grid-template-columns: 32.8% 1fr;
+  border: 1px solid #bdbbb7;
+  border-radius: 10px;
+  margin-inline: calc(-1 * var(--inset));
+}
+.poros .connection {
+  padding: calc(2.1 * var(--unit)) calc(2.55 * var(--unit));
+}
+.poros .connection h3 {
+  min-height: 1.45em;
+  font-size: calc(2.2 * var(--unit));
+  gap: 0.45em;
+  font-weight: 800;
+}
+.poros .connection img {
+  width: 1.45em;
+  height: 1.45em;
+}
+.poros dl {
+  margin: 0.95em 0 0.65em;
+}
+.poros dl div {
+  display: grid;
+  grid-template-columns: 45% auto;
+  border-bottom: 1px solid #d6d3ce;
+  padding: 0.55em 0;
+}
+.poros dt,
+.poros .note,
+.poros .comparison summary,
+.poros .provider-group h3 {
+  color: var(--muted-ink);
+}
+.poros dd {
+  font-weight: 530;
+}
+.poros .guide,
+.poros summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 2.2em;
+}
+.poros .guide {
+  color: var(--rust);
+  font-size: clamp(14px, 1.55vw, 19px);
+}
+.poros a.guide {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.poros .example {
+  background: #f0efec;
+  border-left: 1px solid var(--line);
+  padding: calc(2.1 * var(--unit)) calc(3 * var(--unit)) calc(1.8 * var(--unit))
+    calc(4.45 * var(--unit));
+  border-radius: 0 10px 10px 0;
+}
+.poros .example .label {
+  color: #474747;
+  font-weight: 420;
+}
+.poros .prompt {
+  font-size: calc(2.45 * var(--unit));
+  margin: 0.5em 0 0.75em;
+  letter-spacing: -0.045em;
+  font-weight: 760;
+}
+.poros .example ul {
+  border-top: 1px solid var(--line);
+}
+.poros .example li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.48em 0.1em;
+  border-bottom: 1px solid var(--line);
+  font-size: calc(1.8 * var(--unit));
+  gap: 0.3em;
+}
+.poros .example li strong {
+  font-weight: 710;
+}
+.poros .comparison {
+  margin-top: 0.4em;
+}
+.poros summary {
+  list-style: none;
+  padding-block: 0.5em;
+}
+.poros summary::-webkit-details-marker {
+  display: none;
+}
+.poros summary svg {
+  transition: transform 0.2s;
+}
+.poros details[open] summary svg {
+  transform: rotate(90deg);
+}
+.poros table {
+  width: 100%;
+  margin-block: 1em;
+  font-size: clamp(14px, 1.5vw, 18px);
+  line-height: 1.45;
+  text-align: left;
+}
+.poros th,
+.poros td {
+  padding: 0.65em 0.65em 0.65em 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.poros tbody th {
+  width: 16%;
+}
+.poros tbody td:first-of-type {
+  width: 22%;
+}
+.poros .note {
+  font-family: var(--font-geist-sans), sans-serif;
+  letter-spacing: -0.01em;
+  margin-top: 0.4em;
+  line-height: 1.45;
+}
+/* Providers */
+.poros #providers h2 {
+  font-size: calc(3.77 * var(--unit));
+}
+.poros .providers {
+  margin: calc(1 * var(--unit)) 0;
+}
+.poros .provider-group {
+  display: grid;
+  grid-template-columns: 15.5% 1fr;
+  align-items: center;
+  min-height: calc(4.5 * var(--unit));
+}
+.poros .provider-group + .provider-group {
+  border-top: 1px solid var(--line);
+}
+.poros .provider-group h3 {
+  font-size: clamp(14px, 1.55vw, 19px);
+  font-weight: 400;
+}
+.poros .provider-group ul {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.poros .provider-group:first-child ul {
+  justify-content: flex-start;
+  gap: calc(5 * var(--unit));
+}
+.poros .provider-group a {
+  min-height: 44px;
+  font-size: clamp(14px, 1.6vw, 20px);
+  transition:
+    transform 0.18s,
+    color 0.18s;
+}
+.poros .provider-group .brand-mark {
+  width: 1.4em;
+  height: 1.4em;
+}
+/* Self-hosting and footer */
+.poros .hosting {
+  background: #111;
+  color: var(--paper);
+}
+.poros .hosting .wrap {
+  position: relative;
+  padding: calc(3.3 * var(--unit)) var(--inset);
+}
+.poros .hosting .label,
+.poros .servers {
+  color: #ff650f;
+}
+.poros .hosting h2 {
+  font-size: calc(4.88 * var(--unit));
+}
+.poros .hosting .action {
+  margin-top: 0.8em;
+  color: var(--ink);
+  background: var(--paper);
+  font-size: clamp(16px, 1.66vw, 21px);
+}
+.poros .hosting .action:hover {
+  background: #ffe6d7;
+}
+.poros .hosting :focus-visible {
+  outline-color: #fff;
+}
+.poros .servers {
+  position: absolute;
+  right: 1%;
+  bottom: 1%;
+  width: 39%;
+  max-height: 96%;
+}
+.poros footer {
+  gap: calc(4 * var(--unit));
+  padding: 0 var(--inset);
+  min-height: calc(5.3 * var(--unit));
+  font-weight: 500;
+  font-size: clamp(12px, 1.28vw, 16px);
+}
+.poros footer .wordmark {
+  font-family: var(--font-geist-sans), sans-serif;
+  font-size: clamp(22px, 2.3vw, 30px);
+  margin-right: auto;
+}
+@media (hover: hover) and (pointer: fine) {
+  .poros .provider-group a:hover {
+    transform: translateY(-2px);
+  }
+}
+@media (max-width: 899px) {
+  .poros {
+    --inset: 0px;
+    --unit: min(1vw, 6px);
+  }
+  .poros .wrap {
+    width: min(90%, 620px);
+  }
+  .poros .mast {
+    position: sticky;
+    top: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .poros .mast .wrap {
+    border: 0;
+    padding: 0;
+    min-height: 56px;
+  }
+  .poros :is(section, main) {
+    scroll-margin-top: 60px;
+  }
+  .poros .wordmark {
+    font-size: clamp(24px, 6.4vw, 30px);
+  }
+  .poros .mobile-github {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    margin-left: auto;
+    width: 44px;
+    justify-content: center;
+  }
+  .poros .mobile-github img {
+    width: 24px;
+  }
+  .poros .mast nav .github-link {
+    display: none;
+  }
+  .poros .menu-toggle {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    font-size: 24px;
+    margin-right: -8px;
+  }
+  .poros .mast nav {
+    display: none;
+    position: absolute;
+    inset: 100% 0 auto;
+    gap: 0;
+    background: var(--paper);
+    border-block: 1px solid var(--line);
+    padding-block: 0.5rem;
+  }
+  .poros .mast nav[data-open="true"] {
+    display: grid;
+  }
+  .poros .mast nav a {
+    width: min(90vw, 620px);
+    margin: auto;
+    font-size: 17px;
+    min-height: 48px;
+  }
+  .poros .hero {
+    display: block;
+    padding: calc(7 * var(--unit)) 0 calc(4 * var(--unit));
+  }
+  .poros .hero-copy {
+    width: 100%;
+    padding: 0;
+  }
+  .poros .label {
+    font-size: clamp(13px, 3.65vw, 17px);
+  }
+  .poros h1 {
+    font-size: calc(11.05 * var(--unit));
+    margin: calc(4.5 * var(--unit)) 0;
+    line-height: 1.04;
+  }
+  .poros .hero-copy > p:not(.label) {
+    max-width: 92%;
+    font-size: clamp(17px, 5.05vw, 25px);
+  }
+  .poros .actions {
+    margin-top: calc(6 * var(--unit));
+    width: 100%;
+    gap: 4%;
+  }
+  .poros .action {
+    padding-inline: 0.4em;
+    font-size: clamp(15px, 4.4vw, 21px);
+    min-height: max(46px, 2.65em);
+    gap: 0.35em;
+  }
+  .poros .actions a {
+    flex: 1;
+  }
+  .poros .actions .primary {
+    flex: 1.1;
+  }
+  .poros .art {
+    position: relative;
+    margin: calc(4 * var(--unit)) -5% 0;
+    width: 110%;
+    height: auto;
+    aspect-ratio: 1.03;
+  }
+  .poros .art i {
+    width: 4%;
+  }
+  .poros .art i:nth-of-type(1) {
+    left: 20%;
+  }
+  .poros .art i:nth-of-type(2) {
+    right: 6%;
+    top: 58%;
+  }
+  .poros .art i:nth-of-type(3) {
+    right: 31%;
+  }
+  .poros .caption {
+    right: 5%;
+    font-size: clamp(11px, 3.2vw, 15px);
+  }
+  .poros .directory {
+    padding: calc(6 * var(--unit)) 0;
+  }
+  .poros h2,
+  .poros #providers h2 {
+    font-size: calc(9.65 * var(--unit));
+    line-height: 1.07;
+    margin-top: 0.32em;
+    text-wrap: pretty;
+  }
+  .poros #providers h2 {
+    font-size: calc(8.85 * var(--unit));
+  }
+  .poros .intro {
+    font-size: clamp(16px, 4.65vw, 23px);
+    margin-top: 0.45em;
+  }
+  .poros .client-tabs {
+    grid-template-columns: repeat(3, 1fr);
+    border-bottom: 0;
+    margin: calc(5 * var(--unit)) 0 calc(4 * var(--unit));
+  }
+  .poros .client-tabs button {
+    flex-direction: column;
+    min-height: calc(23 * var(--unit));
+    font-size: clamp(14px, 4.1vw, 20px);
+    gap: 0.55em;
+  }
+  .poros .client-tabs button:not(:nth-child(3n + 1)) {
+    border-left: 1px solid #dad8d4;
+  }
+  .poros .client-tabs button:nth-child(n + 4) {
+    border-top: 1px solid #dad8d4;
+  }
+  .poros .client-tabs button::after {
+    z-index: 1;
+  }
+  .poros .client-tabs [aria-selected="true"] {
+    background: #fff0e5;
+  }
+  .poros .client-tabs .brand-mark {
+    width: 2em;
+    height: 2em;
+  }
+  .poros .client-panel {
+    display: block;
+    padding-inline: 4%;
+  }
+  .poros .connection {
+    padding: calc(3 * var(--unit)) 1%;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 0.65em;
+  }
+  .poros .connection h3 {
+    font-size: clamp(18px, 5.4vw, 27px);
+  }
+  .poros .guide {
+    grid-area: 1/2;
+    font-size: clamp(12px, 3.5vw, 17px);
+    gap: 0.2em;
+    min-height: 40px;
+  }
+  .poros dl {
+    display: flex;
+    grid-column: span 2;
+    margin: 0 0 0.4em;
+    font-size: clamp(12px, 3.45vw, 17px);
+  }
+  .poros dl div {
+    display: flex;
+    border: 0;
+    padding: 0;
+  }
+  .poros dl div + div::before {
+    content: "·";
+    margin-inline: 0.8em;
+  }
+  .poros dt {
+    position: absolute;
+    clip-path: inset(50%);
+    height: 1px;
+    width: 1px;
+    overflow: hidden;
+  }
+  .poros .example {
+    background: none;
+    border: 0;
+    border-top: 1px solid #aaa;
+    border-radius: 0;
+    padding: calc(3.5 * var(--unit)) 1% calc(2 * var(--unit));
+  }
+  .poros .example .label {
+    font-size: clamp(12px, 3.4vw, 16px);
+  }
+  .poros .prompt {
+    font-size: calc(4.95 * var(--unit));
+    line-height: 1.15;
+  }
+  .poros .example li {
+    align-items: start;
+    flex-direction: column;
+    font-size: clamp(16px, 4.45vw, 21px);
+    padding: 0.6em 0;
+  }
+  .poros .example li:last-child {
+    border: 0;
+  }
+  .poros .example li span,
+  .poros .comparison summary {
+    font-size: clamp(13px, 3.6vw, 17px);
+  }
+  .poros .comparison {
+    margin-top: 0.65em;
+  }
+  .poros .comparison summary {
+    min-height: 44px;
+  }
+  .poros .comparison tr {
+    display: grid;
+    grid-template-columns: 40% 60%;
+    border-bottom: 1px solid var(--line);
+  }
+  .poros .comparison tr :is(th, td) {
+    width: auto;
+    border: 0;
+    padding: 0.5em 0;
+  }
+  .poros .comparison td:last-child {
+    grid-column: span 2;
+    padding-top: 0;
+  }
+  .poros .comparison thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .poros .providers {
+    margin-top: calc(3 * var(--unit));
+  }
+  .poros .provider-group {
+    display: block;
+    padding: 0.6em 0 0.4em;
+  }
+  .poros .provider-group h3 {
+    font-size: clamp(14px, 3.7vw, 18px);
+    margin-bottom: 0.3em;
+  }
+  .poros .provider-group ul {
+    display: grid;
+    grid-template-columns: 55% 45%;
+  }
+  .poros .provider-group:first-child ul {
+    display: flex;
+    justify-content: space-between;
+    gap: 0;
+    flex-wrap: wrap;
+  }
+  .poros .provider-group a {
+    font-size: clamp(14px, 4.1vw, 20px);
+    gap: 0.45em;
+  }
+  .poros .hosting .wrap {
+    padding: calc(6 * var(--unit)) 0 calc(22 * var(--unit));
+  }
+  .poros .hosting h2 {
+    font-size: calc(9.15 * var(--unit));
+    margin-top: 0.35em;
+  }
+  .poros .hosting .intro {
+    font-size: clamp(16px, 4.45vw, 22px);
+    max-width: 65%;
+    margin-block: 0.55em 0.85em;
+  }
+  .poros .hosting .action {
+    font-size: clamp(13px, 3.75vw, 18px);
+    padding-inline: 1em;
+    margin: 0;
+  }
+  .poros .servers {
+    right: -5%;
+    width: 55%;
+    bottom: 7%;
+  }
+  .poros footer {
+    min-height: 66px;
+    gap: 3%;
+    font-size: clamp(11px, 2.8vw, 14px);
+  }
+  .poros footer .wordmark {
+    font-size: clamp(18px, 4.8vw, 25px);
+  }
+}
+@media (max-width: 365px) {
+  .poros .provider-group:first-child a {
+    font-size: 13px;
+  }
+  .poros .hosting .intro {
+    max-width: 74%;
+  }
+  .poros .servers {
+    width: 46%;
+  }
+  .poros footer {
+    gap: 2%;
+    font-size: 10px;
+  }
+}
+/* Motion and playback */
+.poros .motion-control {
+  display: none;
+  position: absolute;
+  right: 2%;
+  bottom: 10%;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  color: #555;
+  font-size: 15px;
+  border-radius: 50%;
+}
+.poros .motion-control:hover {
+  background: #eae8e2;
+}
+.poros .art :is(i, .caption) {
+  pointer-events: none;
+}
+@keyframes poros-rise {
+  from {
+    opacity: 0.6;
+    transform: translateY(6px);
+  }
+}
+@keyframes poros-reveal {
+  from {
+    opacity: 0.55;
+    transform: translateY(4px);
+  }
+}
+@keyframes poros-stroke {
+  from {
+    stroke-dashoffset: 80;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .poros canvas[data-ready]:not([hidden]) + .motion-control {
+    display: flex;
+  }
+  .poros .mast .wordmark path {
+    stroke-dasharray: 130;
+    animation: poros-stroke 0.6s ease-out;
+  }
+  .poros h1 {
+    animation: poros-rise 0.5s ease-out;
+  }
+  .poros .example {
+    animation: poros-reveal 0.2s ease-out;
+  }
+  .poros .arrived .layer {
+    animation: poros-rise 0.6s ease-out backwards;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .poros *,
+  .poros *::after {
+    transition: none !important;
+  }
+  .poros .action:hover svg,
+  .poros .provider-group a:hover {
+    transform: none;
+  }
+}

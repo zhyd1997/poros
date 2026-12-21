@@ -1,43 +1,13 @@
 import type { Metadata } from "next";
 
-const siteConfig = {
-  name: "Next.js 16 Starter Kit with Turborepo",
-  description:
-    "A modern monorepo starter kit featuring Next.js 16, Turborepo, shadcn/ui, Tailwind CSS v4, Supabase, and Prisma - perfect for building scalable full-stack applications with efficient monorepo architecture",
-  keywords: [
-    "nextjs",
-    "next.js 16",
-    "turborepo",
-    "monorepo",
-    "shadcn",
-    "tailwindcss",
-    "supabase",
-    "prisma",
-    "starter kit",
-    "fullstack",
-    "typescript",
-    "react",
-    "pnpm",
-    "workspace",
-  ],
-  author: "zhyd1997",
-};
+const title = "Poros — Open-source Job Search Engine for AI Agents";
+const description =
+  "Search multiple sources, merge duplicates, and rank jobs through one open-source MCP server. Run Poros locally or deploy it to Cloudflare Workers.";
 
 export const metadata: Metadata = {
-  title: siteConfig.name,
-  description: siteConfig.description,
-  keywords: siteConfig.keywords,
-  authors: [{ name: siteConfig.author }],
-  robots: "index, follow",
-  openGraph: {
-    type: "website",
-    title: siteConfig.name,
-    description: siteConfig.description,
-    siteName: siteConfig.name,
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: siteConfig.name,
-    description: siteConfig.description,
-  },
+  title,
+  description,
+  appleWebApp: { title: "Poros" },
+  openGraph: { type: "website", title, description, siteName: "Poros" },
+  twitter: { card: "summary", title, description },
 };
