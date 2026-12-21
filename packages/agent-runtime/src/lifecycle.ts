@@ -3,6 +3,7 @@ export interface RequestLifecycleOptions {
   readonly deadlineMs?: number;
   readonly deadlineAtMs?: number;
   readonly now?: () => number;
+  readonly schedule?: (callback: () => void, ms: number) => () => void;
 }
 
 export interface RequestLifecycle {
@@ -70,88 +71,112 @@ export function raceWithSignal<T>(
   });
 }
 
+function resolveDeadlineAtMs(
+  options: RequestLifecycleOptions,
+  startMs: number,
+): number | undefined {
+  if (options.deadlineAtMs !== undefined && options.deadlineMs !== undefined) {
+    return Math.min(options.deadlineAtMs, startMs + options.deadlineMs);
+  }
+  if (options.deadlineAtMs !== undefined) return options.deadlineAtMs;
+  if (options.deadlineMs !== undefined) return startMs + options.deadlineMs;
+  return undefined;
+}
+
+function composeLifecycleSignal(
+  callerSignal: AbortSignal | undefined,
+  deadlineSignal: AbortSignal,
+  hasDeadline: boolean,
+): AbortSignal {
+  if (callerSignal && hasDeadline) {
+    return AbortSignal.any([callerSignal, deadlineSignal]);
+  }
+  return callerSignal ?? deadlineSignal;
+}
+
+function defaultSchedule(callback: () => void, ms: number): () => void {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+}
+
 /**
  * Create a single, non-resetting request lifecycle controller composing caller
  * cancellation (`signal`) with an overall host deadline (`deadlineMs` and/or
- * `deadlineAtMs`). Distinguishes caller cancellation from host timeout and
- * guarantees timer cleanup via idempotent `dispose()`.
+ * `deadlineAtMs`). Evaluates clock-based deadline expiration synchronously so
+ * delayed timer callbacks or injected clocks never grant extra execution budget.
  */
 export function createRequestLifecycle(
   options: RequestLifecycleOptions = {},
 ): RequestLifecycle {
   const now = options.now ?? (() => Date.now());
+  const schedule = options.schedule ?? defaultSchedule;
   const startMs = now();
-
-  let deadlineAtMs: number | undefined;
-  if (options.deadlineAtMs !== undefined && options.deadlineMs !== undefined) {
-    deadlineAtMs = Math.min(options.deadlineAtMs, startMs + options.deadlineMs);
-  } else if (options.deadlineAtMs !== undefined) {
-    deadlineAtMs = options.deadlineAtMs;
-  } else if (options.deadlineMs !== undefined) {
-    deadlineAtMs = startMs + options.deadlineMs;
-  }
-
+  const deadlineAtMs = resolveDeadlineAtMs(options, startMs);
   const callerSignal = options.signal;
   const deadlineController = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let clearTimer: (() => void) | undefined;
   let disposed = false;
 
+  const stopTimer = () => {
+    if (clearTimer) {
+      const clear = clearTimer;
+      clearTimer = undefined;
+      clear();
+    }
+  };
   const abortDeadline = () => {
+    stopTimer();
     if (!deadlineController.signal.aborted) {
       deadlineController.abort(
         new DOMException("Request exceeded lifecycle deadline", "TimeoutError"),
       );
     }
   };
-
+  const syncDeadlineExpiration = (): boolean => {
+    if (callerSignal?.aborted) return false;
+    if (deadlineController.signal.aborted) return true;
+    if (deadlineAtMs !== undefined && Math.floor(deadlineAtMs - now()) <= 0) {
+      abortDeadline();
+      return true;
+    }
+    return false;
+  };
   if (deadlineAtMs !== undefined) {
     const initialRemaining = deadlineAtMs - startMs;
-    if (initialRemaining <= 0) {
+    if (Math.floor(initialRemaining) <= 0) {
       abortDeadline();
     } else if (!callerSignal?.aborted) {
-      timer = setTimeout(abortDeadline, initialRemaining);
+      clearTimer = schedule(abortDeadline, initialRemaining);
     }
   }
-
-  let signal: AbortSignal;
-  if (callerSignal && deadlineAtMs !== undefined) {
-    signal = AbortSignal.any([callerSignal, deadlineController.signal]);
-  } else if (callerSignal) {
-    signal = callerSignal;
-  } else if (deadlineAtMs !== undefined) {
-    signal = deadlineController.signal;
-  } else {
-    signal = deadlineController.signal;
-  }
-
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    stopTimer();
+    callerSignal?.removeEventListener("abort", dispose);
   };
-
-  // Stop timer promptly if caller cancels first.
-  if (callerSignal && timer !== undefined) {
-    if (callerSignal.aborted) {
-      dispose();
-    } else {
-      callerSignal.addEventListener("abort", dispose, { once: true });
-    }
+  if (callerSignal && clearTimer) {
+    if (callerSignal.aborted) dispose();
+    else callerSignal.addEventListener("abort", dispose, { once: true });
   }
-
   return {
-    signal,
+    signal: composeLifecycleSignal(
+      callerSignal,
+      deadlineController.signal,
+      deadlineAtMs !== undefined,
+    ),
     deadlineAtMs,
-    remainingMs: () =>
-      deadlineAtMs === undefined
-        ? undefined
-        : Math.max(0, deadlineAtMs - now()),
+    remainingMs: () => {
+      if (deadlineAtMs === undefined) return undefined;
+      const rem = deadlineAtMs - now();
+      if (Math.floor(rem) <= 0) {
+        syncDeadlineExpiration();
+        return 0;
+      }
+      return rem;
+    },
     isCallerCancelled: () => Boolean(callerSignal?.aborted),
-    isTimedOut: () =>
-      deadlineController.signal.aborted && !callerSignal?.aborted,
+    isTimedOut: syncDeadlineExpiration,
     dispose,
   };
 }

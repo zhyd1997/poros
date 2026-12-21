@@ -131,6 +131,9 @@ export class AgentRuntime {
       secrets: this.getRedactSecrets(context),
       deadlineMs,
       now: () => this.#nowMs(),
+      schedule: this.#options.clock
+        ? (cb, ms) => this.#options.clock!.schedule(cb, ms)
+        : undefined,
       stageMessages,
     });
   }
@@ -158,6 +161,7 @@ export class AgentRuntime {
       unavailable: "Unable to query Poros Gateway capabilities.",
     });
     try {
+      op.assertActive();
       const parsed = listProvidersInputSchema.safeParse(rawInput ?? {});
       if (!parsed.success) {
         throw new AgentRuntimeError({
@@ -212,6 +216,7 @@ export class AgentRuntime {
       unavailable: "Poros Gateway is unavailable during request validation.",
     });
     try {
+      op.assertActive();
       const plan = await createSearchPlan({
         parsedInput: envelope.parsed,
         executionMode: this.executionMode,
@@ -279,6 +284,13 @@ export class AgentRuntime {
       unavailable: "Poros Gateway is unavailable.",
     });
     try {
+      if (op.lifecycle.isTimedOut()) {
+        throw new AgentRuntimeError({
+          code: "REQUEST_TIMEOUT",
+          message: "Search exceeded configured lifecycle deadline.",
+          status: 504,
+        });
+      }
       const plan = await createSearchPlan({
         parsedInput: envelope.parsed,
         executionMode: this.executionMode,
@@ -292,6 +304,13 @@ export class AgentRuntime {
         op,
       });
       throwIfFatalSearchIssue(plan.issues, envelope.rawHasProfile);
+      if (op.lifecycle.isTimedOut()) {
+        throw new AgentRuntimeError({
+          code: "REQUEST_TIMEOUT",
+          message: "Search exceeded configured lifecycle deadline.",
+          status: 504,
+        });
+      }
       return await executeSearchPlan({
         plan,
         op,

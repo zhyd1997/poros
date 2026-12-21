@@ -32,13 +32,34 @@ import type { InternalSearchPlan } from "./search-plan.js";
 function clampPolicyToRemainingBudget(
   policy: ExecutionPolicy,
   remainingMs: number | undefined,
-  hasHostDeadline: boolean,
+  hostDeadlineAtMs: number | undefined,
+  nowMs: () => number,
+  isCallerCancelled: boolean,
 ): ExecutionPolicy {
   if (remainingMs === undefined) return policy;
+  const floored = Math.floor(remainingMs);
+  if (floored <= 0) {
+    if (isCallerCancelled) {
+      return {
+        ...policy,
+        deadlineMs: 1,
+        timeoutMs: 1,
+      };
+    }
+    throw new AgentRuntimeError({
+      code: "REQUEST_TIMEOUT",
+      message: "Search exceeded configured lifecycle deadline.",
+      status: 504,
+    });
+  }
+  const hostRem =
+    hostDeadlineAtMs !== undefined
+      ? Math.floor(hostDeadlineAtMs - nowMs())
+      : undefined;
   const coreBudgetMs =
-    hasHostDeadline && remainingMs > 25
-      ? Math.floor(remainingMs - 15)
-      : Math.max(1, Math.floor(remainingMs));
+    hostRem !== undefined && hostRem > 25
+      ? Math.min(floored, hostRem - 15)
+      : floored;
   const providerTimeouts = policy.providerTimeouts
     ? Object.fromEntries(
         Object.entries(policy.providerTimeouts).map(([id, ms]) => [
@@ -53,6 +74,33 @@ function clampPolicyToRemainingBudget(
     timeoutMs: Math.max(1, Math.min(policy.timeoutMs, coreBudgetMs)),
     ...(providerTimeouts ? { providerTimeouts } : {}),
   };
+}
+
+function resolveVerificationSetup(params: ExecutePlanParams) {
+  const input = params.plan.normalizedInput;
+  if (!input.verification?.enabled) {
+    return { verificationPolicy: undefined, publicationVerifier: undefined };
+  }
+  const verificationPolicy = {
+    enabled: true as const,
+    maxRequests: Math.min(
+      input.verification.maxRequests ??
+        params.hostBounds.maxVerificationRequests,
+      params.hostBounds.maxVerificationRequests,
+    ),
+    ...(input.verification.timeoutMs !== undefined
+      ? { timeoutMs: input.verification.timeoutMs }
+      : {}),
+  };
+  const publicationVerifier =
+    params.publicationVerifier ??
+    createPublicPagePublicationVerifier({
+      ...(params.providerDeps?.fetch
+        ? { fetch: params.providerDeps.fetch }
+        : {}),
+      now: () => new Date(params.nowMs()),
+    });
+  return { verificationPolicy, publicationVerifier };
 }
 
 export interface ExecutePlanParams {
@@ -84,7 +132,9 @@ export async function executeSearchPlan(
   const effectivePolicy = clampPolicyToRemainingBudget(
     plan.policy,
     op.lifecycle.remainingMs(),
-    op.callContext?.deadlineAtMs !== undefined,
+    op.callContext?.deadlineAtMs,
+    params.nowMs,
+    op.lifecycle.isCallerCancelled(),
   );
   const maxSelectedProviderTimeoutMs = Math.max(
     effectivePolicy.timeoutMs,
@@ -98,27 +148,8 @@ export async function executeSearchPlan(
       ? op.createGatewayClient(maxSelectedProviderTimeoutMs)
       : undefined;
   const input = plan.normalizedInput;
-  const verificationPolicy = input.verification?.enabled
-    ? {
-        enabled: true as const,
-        maxRequests: Math.min(
-          input.verification.maxRequests ?? hostBounds.maxVerificationRequests,
-          hostBounds.maxVerificationRequests,
-        ),
-        ...(input.verification.timeoutMs !== undefined
-          ? { timeoutMs: input.verification.timeoutMs }
-          : {}),
-      }
-    : undefined;
-  const publicationVerifier = verificationPolicy
-    ? (params.publicationVerifier ??
-      createPublicPagePublicationVerifier({
-        ...(params.providerDeps?.fetch
-          ? { fetch: params.providerDeps.fetch }
-          : {}),
-        now: () => new Date(params.nowMs()),
-      }))
-    : undefined;
+  const { verificationPolicy, publicationVerifier } =
+    resolveVerificationSetup(params);
 
   const result = await runAssembledSearch(params, {
     effectivePolicy,

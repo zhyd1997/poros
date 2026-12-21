@@ -188,6 +188,7 @@ export interface OperationContext {
   readonly lifecycle: RequestLifecycle;
   readonly callContext: AgentCallContext | undefined;
   readonly secrets: readonly string[];
+  readonly assertActive: () => void;
   readonly peekCapabilities: () => CapabilitiesResponse | undefined;
   readonly getCapabilities: () => Promise<CapabilitiesResponse>;
   readonly createGatewayClient: (
@@ -202,11 +203,32 @@ export interface CreateOperationContextParams {
   readonly secrets: readonly string[];
   readonly deadlineMs: number;
   readonly now: () => number;
+  readonly schedule?: (callback: () => void, ms: number) => () => void;
   readonly stageMessages: {
     readonly cancelled: string;
     readonly timeout: string;
     readonly unavailable: string;
   };
+}
+
+function assertLifecycleActive(
+  lifecycle: RequestLifecycle,
+  stageMessages: CreateOperationContextParams["stageMessages"],
+): void {
+  if (lifecycle.isCallerCancelled()) {
+    throw new AgentRuntimeError({
+      code: "REQUEST_CANCELLED",
+      message: stageMessages.cancelled,
+      status: 408,
+    });
+  }
+  if (lifecycle.isTimedOut()) {
+    throw new AgentRuntimeError({
+      code: "REQUEST_TIMEOUT",
+      message: stageMessages.timeout,
+      status: 504,
+    });
+  }
 }
 
 /**
@@ -221,29 +243,16 @@ export function createOperationContext(
     deadlineAtMs: params.callContext?.deadlineAtMs,
     deadlineMs: params.deadlineMs,
     now: params.now,
+    schedule: params.schedule,
   });
   let cachedCaps = params.callContext?.gatewayCapabilities;
   let inFlightCaps: Promise<CapabilitiesResponse> | undefined;
   let disposed = false;
-
-  const assertActive = () => {
-    if (lifecycle.isCallerCancelled()) {
-      throw new AgentRuntimeError({
-        code: "REQUEST_CANCELLED",
-        message: params.stageMessages.cancelled,
-        status: 408,
-      });
-    }
-    if (lifecycle.isTimedOut()) {
-      throw new AgentRuntimeError({
-        code: "REQUEST_TIMEOUT",
-        message: params.stageMessages.timeout,
-        status: 504,
-      });
-    }
-  };
+  const assertActive = () =>
+    assertLifecycleActive(lifecycle, params.stageMessages);
 
   const fetchCapabilities = async (): Promise<CapabilitiesResponse> => {
+    assertActive();
     const client = resolveOperationGatewayClient(params.factory, {
       context: params.callContext,
       remainingDeadlineMs: lifecycle.remainingMs(),
@@ -253,6 +262,7 @@ export function createOperationContext(
         client.capabilities(lifecycle.signal),
         lifecycle.signal,
       );
+      assertActive();
       if (!disposed) cachedCaps = result;
       return result;
     } catch (error) {
@@ -263,6 +273,7 @@ export function createOperationContext(
         params.stageMessages,
       );
       if (interrupted) throw interrupted;
+      if (error instanceof AgentRuntimeError) throw error;
       if (error instanceof GatewayClientError) {
         throw mapGatewayClientError(error, params.secrets);
       }
@@ -275,9 +286,9 @@ export function createOperationContext(
   };
 
   const getCapabilities = async (): Promise<CapabilitiesResponse> => {
+    assertActive();
     if (cachedCaps) return cachedCaps;
     if (inFlightCaps) return inFlightCaps;
-    assertActive();
     inFlightCaps = fetchCapabilities();
     return inFlightCaps;
   };
@@ -286,6 +297,7 @@ export function createOperationContext(
     lifecycle,
     callContext: params.callContext,
     secrets: params.secrets,
+    assertActive,
     peekCapabilities: () => cachedCaps,
     getCapabilities,
     createGatewayClient: (minProviderTimeoutMs?: number) =>
