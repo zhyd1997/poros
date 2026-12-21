@@ -2,7 +2,26 @@
 
 Poros records release notes in this file and keeps detailed engineering reports in `docs/quality/v0.5.3-quality-report.md`, `docs/release-0.5.0.md`, and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 10 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.3`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 11 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.4`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.4
+
+Patch release for work merged after `0.5.3`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`.
+
+### Fixed
+
+- **Provider timeout ceilings**: `@workspace/agent-runtime` now clamps implicit and explicit provider timeouts to a lower effective ceiling during execution-policy planning, including Gateway searches. Mixed-provider searches keep independent timeouts.
+
+### Changed
+
+- **Shared MCP server**: Extracted transport-independent MCP server construction, tool registration, and formatters into `@workspace/mcp-server`. Renamed `apps/mcp` to `apps/mcp-local` while keeping the `poros-mcp` package and executable names. The MCP Worker no longer depends on `poros-mcp`.
+- **Homepage and web branding**: Added the responsive Poros homepage, Muse repository URL setup, and distinct Grok Bot / Grok Build marks. Starter-kit web packages remain `0.7.1`.
+- **CI validation**: Optimized GitHub Actions workspace setup, added web coverage, and skipped workflows for skills markdown-only changes.
+
+### Compatibility & Deployment
+
+- `pnpm poros-mcp`, the `poros-mcp` executable, MCP tool contracts, Gateway contract `1.2.0`, and `schemaVersion: 1` remain compatible. Clients that launched `apps/mcp/bin/poros-mcp` should use `apps/mcp-local/bin/poros-mcp`.
+- No new secrets, bindings, contract change, or schema change is required. Production deployment remains a separate manual operator step.
 
 ## 0.5.3
 

@@ -32,7 +32,7 @@ function makeGatewayRuntime({
               apiVersion: "v1",
               contractVersion: "1.2.0",
               service: "poros-gateway",
-              appVersion: "0.5.3",
+              appVersion: "0.5.4",
               principalId: "alpha",
               limits: {
                 maxRequestBodyBytes: 65_536,
@@ -197,7 +197,7 @@ async function withMcpClient(runtime, fn, opts = {}) {
       },
     },
   );
-  const client = new Client({ name: "branch-test", version: "0.5.3" });
+  const client = new Client({ name: "branch-test", version: "0.5.4" });
   await client.connect(transport);
   try {
     await fn(client);
@@ -357,7 +357,7 @@ test("MCP server covers large compact/full previews, byte-limit abridgment, emoj
             apiVersion: "v1",
             contractVersion: "1.2.0",
             service: "poros-gateway",
-            appVersion: "0.5.3",
+            appVersion: "0.5.4",
             principalId: "alpha",
             allowedProfiles: ["quick", "standard", "deep"],
             limits: {
@@ -563,7 +563,7 @@ test("MCP server covers large compact/full previews, byte-limit abridgment, emoj
         ),
     },
   );
-  const client = new Client({ name: "err-test", version: "0.5.3" });
+  const client = new Client({ name: "err-test", version: "0.5.4" });
   await client.connect(transport);
   try {
     const res = await client.callTool({
@@ -787,7 +787,7 @@ test("MCP formatters directly exercise rare partial/scope/error/surrogate/zero-b
   const capsMinimal = formatCapabilitiesText(
     {
       schemaVersion: 1,
-      porosVersion: "0.5.3",
+      porosVersion: "0.5.4",
       executionMode: "direct",
       availableExecutionModes: ["direct"],
       authentication: {
