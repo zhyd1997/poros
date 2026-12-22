@@ -1,11 +1,11 @@
 ---
 name: jobspipe-job-search
-description: Search live, normalized job postings from 30+ ATS feeds and job boards (Workday, Greenhouse, Lever, Ashby, LinkedIn) via the JobsPipe API. Use when an agent needs open roles, hiring signals, sourcing data, salary ranges, or location-filtered job listings.
+description: Search live, normalized job postings from 60+ ATS feeds and job boards (Workday, Greenhouse, Lever, Ashby, LinkedIn) via the JobsPipe API. Use when an agent needs open roles, hiring signals, sourcing data, salary ranges, or location-filtered job listings.
 ---
 
 # JobsPipe job search
 
-Search live job postings, deduplicated across 30+ sources into one JSON schema.
+Search live job postings, deduplicated across 60+ sources into one JSON schema.
 
 Base URL: `https://api.jobspipe.dev`. Every request needs a Bearer API key
 (prefix `jp_live_`) — free at https://jobspipe.dev/signup (100 credits/month,

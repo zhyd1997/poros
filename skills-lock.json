@@ -8,8 +8,8 @@
       "sourceType": "github"
     },
     "build-with-exa": {
-      "commit": "0b6a56fc341be13f2f90949f27517eceae661319",
-      "computedHash": "f00429a3e9174bf228a33f2f92f1801ee095ec6e68fdcd5d01b3c2987988a4ed",
+      "commit": "c0af00b2bae3543dc92f10583caf8060e54a043d",
+      "computedHash": "6632f8eb6f199ad453bc7bf4d941e34f96d16e1618d391061e18e0da05918457",
       "skillPath": "skills/build-with-exa/SKILL.md",
       "source": "exa-labs/agent-skills",
       "sourceType": "github"
@@ -92,8 +92,8 @@
       "sourceType": "github"
     },
     "jobspipe-job-search": {
-      "commit": "a46c86c36110ab78810461ac5be9252e279ae8a3",
-      "computedHash": "3c24cc4bc5c08e2942b14ef2cea4dc62a49fb195cf148ac439ccceeeace0ce7c",
+      "commit": "71db58d0fb90931bc056b3a3fac26e6f061a146c",
+      "computedHash": "046640c2f3dad48be6dd5f071685a85548f29727272ae7ae0ce61b04e60a7cd8",
       "skillPath": "skills/jobspipe-job-search/SKILL.md",
       "source": "jobspipe/skills",
       "sourceType": "github"
