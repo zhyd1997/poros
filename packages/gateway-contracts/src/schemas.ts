@@ -319,6 +319,7 @@ export const gatewaySearchErrorSchema = z.strictObject({
 
 export const gatewaySearchDataSchema = z.strictObject({
   opportunities: z.array(jobOpportunitySchema).max(GATEWAY_LIMITS.maxPageSize),
+  seeds: followUpSchema.shape.urls.optional(),
   observations: observationsSchema.optional(),
   upstreamTotal: z.int().nonnegative().optional(),
   nextCursor: z.string().trim().min(1).max(1024).nullable(),

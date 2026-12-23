@@ -32,6 +32,7 @@ export interface PageAttemptRequest {
 
 export interface PageAttemptOutcome {
   issues: SearchError[];
+  seeds?: string[];
   observations?: import("../follow-up.js").Observation[];
   upstreamTotal?: number;
   nextCursor: string | null;
@@ -143,6 +144,7 @@ function applyParsedPage(
   }
 
   usage.push(page.data.usage);
+  outcome.seeds = page.data.seeds;
   outcome.observations = page.data.observations;
   outcome.retrieved = page.data.opportunities.length;
   outcome.upstreamTotal = page.data.upstreamTotal;

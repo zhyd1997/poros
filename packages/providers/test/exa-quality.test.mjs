@@ -153,3 +153,83 @@ test("enrichment timeout and cancellation retain dispatched usage", async () => 
     assert.equal(r.opportunities.length, 1);
   }
 });
+test("career and ATS seeds stay out of results, bounded one hop shares deduplication and enrichment", async () => {
+  const seed = {
+    url: "https://boards.greenhouse.io/example",
+    title: "Open positions",
+  };
+  const employer = { url: "https://example.com/careers", title: "Careers" };
+  const discovery = { enabled: true, maxSeeds: 2, subpages: 5 };
+  const rows = [seed, seed, employer, row];
+  const contents = (body) =>
+    body.summary
+      ? {
+          statuses: body.urls.map((id) => ({ id, status: "success" })),
+          results: body.urls.map((url) => ({
+            url,
+            summary: '{"company":"Example"}',
+          })),
+        }
+      : {
+          statuses: body.urls.map((id) => ({ id, status: "success" })),
+          results: [
+            {
+              url: seed.url,
+              subpages: [
+                row,
+                second,
+                second,
+                {
+                  ...row,
+                  url: url + "2",
+                  text: "This position has been filled.",
+                },
+                seed,
+              ],
+            },
+            {
+              url: employer.url,
+              subpages: [
+                employer,
+                { url: "https://example.com/login", title },
+                { url: "https://elsewhere.com/jobs/123", title },
+                { url: "https://jobs.lever.co/acme/aaaa", title },
+              ],
+            },
+          ],
+        };
+  const r = await run({
+    rows,
+    options: { discovery, enrichment, excludeDomains: ["jobs.lever.co"] },
+    contents,
+  });
+  assert.equal(r.calls.length, 3);
+  assert.equal(r.calls[0].body.contents.subpages, undefined);
+  const batch = r.calls[1].body;
+  assert.deepEqual(batch.urls, [seed.url, employer.url]);
+  assert.equal(batch.subpages, 5);
+  assert.ok(batch.subpageTarget.includes("jobs"));
+  assert.deepEqual(r.calls[2].body.urls.sort(), [url, second.url]);
+  assert.equal(r.opportunities.length, 2);
+  assert.equal(r.metadata.usage.requests, 3);
+  assert.ok(r.opportunities.every((o) => o.job.company === "Example"));
+  assert.ok(
+    r.opportunities.some((o) =>
+      o.job.sources.some((s) =>
+        s.evidence.some((e) => e.field === "discovery_parent"),
+      ),
+    ),
+  );
+  assert.equal((await run({ rows, options: {}, contents })).calls.length, 1);
+  assert.equal(
+    (
+      await run({
+        rows,
+        options: { discovery, enrichment },
+        policy: { totalRequestBudget: 2 },
+        contents,
+      })
+    ).calls.length,
+    2,
+  );
+});

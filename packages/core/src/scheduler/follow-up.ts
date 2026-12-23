@@ -72,3 +72,53 @@ export async function dispatchFollowUp(
     execution.usage = totalUsage([execution.usage, ...usage]);
   }
 }
+
+// Only the original search units supply seeds. Child pages never schedule more seeds.
+export async function discoverJobs(ctx: FollowUpContext) {
+  const { run, provider, runtime } = ctx;
+  const policy = provider.discovery;
+  if (!policy || !run.seeds) return;
+  const groups = groupSeeds(run.seeds, policy);
+  let remaining = policy.maxCandidates;
+  let requests = policy.maxRequests;
+  for (const [scope, group] of groups) {
+    const size = Math.min(runtime.providerPageSize, 5);
+    while (remaining > 0 && requests > 0 && group.length) {
+      const urls = group.splice(
+        0,
+        Math.min(
+          size,
+          remaining,
+          runtime.maxCandidates - runtime.totalCandidates,
+          runtime.maxCandidatesPerProvider - run.rows.length,
+        ),
+      );
+      if (!urls.length) return;
+      const outcome = await dispatchFollowUp(
+        ctx,
+        policy,
+        { kind: "discovery", urls },
+        scope,
+      );
+      if (!outcome) return;
+      remaining -= urls.length;
+      requests--;
+      run.execution.retrieved += outcome.retrieved;
+      run.execution.valid += outcome.accepted;
+    }
+  }
+}
+
+function groupSeeds(
+  seeds: Map<string, string | undefined>,
+  policy: FollowUpPolicy,
+) {
+  const groups = new Map<string | undefined, string[]>();
+  for (const [url, scope] of seeds) {
+    if (!policy.accepts(url)) continue;
+    const group = groups.get(scope) ?? [];
+    group.push(url);
+    groups.set(scope, group);
+  }
+  return groups;
+}

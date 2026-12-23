@@ -240,6 +240,7 @@ async function stepPlannedCollection(st: PlannedLoopState): Promise<boolean> {
       if (state.pageRetries) st.retries++;
     },
   });
+  outcome.seeds?.forEach((url) => st.seeds.set(url, state.unit.group));
   st.retrieved += outcome.retrieved;
   state.retrieved += outcome.retrieved;
   state.valid += outcome.accepted;
@@ -331,6 +332,7 @@ export async function collectPlannedProvider(
   const metrics = totalUsage(st.usage);
   metrics.retries += st.retries;
   return {
+    seeds: st.seeds,
     execution: buildPlannedExecution({
       providerId: provider.id,
       executionPlan,

@@ -26,6 +26,7 @@ import {
 import { executePageAttempt, type PageAttemptOutcome } from "./page-attempt.js";
 
 export interface ProviderCollectionResult {
+  seeds?: Map<string, string | undefined>;
   execution: ProviderExecution;
   rows: JobOpportunity[];
   errors: SearchError[];

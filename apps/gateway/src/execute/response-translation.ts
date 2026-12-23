@@ -153,6 +153,7 @@ function buildSearchEnvelope(params: {
     operation: "search",
     data: {
       opportunities: sanitized.opportunities,
+      ...(page.seeds ? { seeds: page.seeds } : {}),
       ...(page.observations ? { observations: page.observations } : {}),
       ...(page.upstreamTotal !== undefined
         ? { upstreamTotal: page.upstreamTotal }

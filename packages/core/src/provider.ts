@@ -79,6 +79,7 @@ export interface ProviderContext {
   unit?: ProviderUnitContext;
 }
 export interface ProviderSearchResult {
+  seeds?: string[];
   observations?: Observation[];
   upstreamTotal?: number;
   opportunities: JobOpportunity[];
@@ -87,6 +88,7 @@ export interface ProviderSearchResult {
   usage: UsageMetrics;
 }
 export interface SearchProvider {
+  readonly discovery?: FollowUpPolicy;
   readonly enrichment?: FollowUpPolicy;
   readonly id: string;
   readonly capabilities: ProviderCapabilities;

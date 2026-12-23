@@ -48,7 +48,9 @@ async function run({ name, request, rows, duplicate, labels }) {
   registry.register(
     createExaProvider(
       {
-        ...(values.enhanced ? { enrichment: { enabled: true } } : {}),
+        ...(values.enhanced
+          ? { discovery: { enabled: true }, enrichment: { enabled: true } }
+          : {}),
         scopes: ["web", "ats", "open-source"],
       },
       deps,

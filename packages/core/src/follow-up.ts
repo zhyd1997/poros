@@ -4,7 +4,7 @@ import { employmentType, timestamp } from "./request.js";
 
 const url = z.url({ protocol: /^https$/ }).max(1024);
 export const followUpSchema = z.strictObject({
-  kind: z.literal("enrichment"),
+  kind: z.enum(["enrichment", "discovery"]),
   urls: z.array(url).min(1).max(5),
 });
 export type FollowUp = z.infer<typeof followUpSchema>;

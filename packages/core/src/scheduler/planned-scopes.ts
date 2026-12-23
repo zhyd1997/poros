@@ -33,6 +33,7 @@ export interface UnitState {
 }
 
 export interface PlannedLoopState {
+  seeds: Map<string, string | undefined>;
   provider: SearchProvider;
   executionPlan: ProviderExecutionPlan;
   runtime: SearchRuntimeContext;
@@ -74,6 +75,7 @@ export function createPlannedLoopState(params: {
     provider,
     executionPlan,
     runtime,
+    seeds: new Map(),
     rows: [],
     errors: [],
     usage: [],

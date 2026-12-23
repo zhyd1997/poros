@@ -101,6 +101,7 @@ export interface ExecutorBackedProviderConfig {
   id: string;
   capabilities: ProviderCapabilities;
   options?: Record<string, unknown>;
+  discovery?: SearchProvider["discovery"];
   enrichment?: SearchProvider["enrichment"];
   planExecution?: (context: ProviderPlanningContext) => ProviderExecutionPlan;
 }
@@ -115,6 +116,7 @@ export function createExecutorBackedProvider(
 ): SearchProvider {
   const provider: SearchProvider = {
     id: config.id,
+    discovery: config.discovery,
     enrichment: config.enrichment,
     capabilities: structuredClone(config.capabilities),
     ...(config.planExecution ? { planExecution: config.planExecution } : {}),
