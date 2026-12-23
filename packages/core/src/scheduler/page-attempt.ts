@@ -16,6 +16,7 @@ import {
 } from "../engine/search-context.js";
 
 export interface PageAttemptRequest {
+  followUp?: import("../follow-up.js").FollowUp;
   provider: SearchProvider;
   query: SearchQuery;
   cursor: string | null;
@@ -31,6 +32,7 @@ export interface PageAttemptRequest {
 
 export interface PageAttemptOutcome {
   issues: SearchError[];
+  observations?: import("../follow-up.js").Observation[];
   upstreamTotal?: number;
   nextCursor: string | null;
   retrieved: number;
@@ -141,12 +143,14 @@ function applyParsedPage(
   }
 
   usage.push(page.data.usage);
+  outcome.observations = page.data.observations;
   outcome.retrieved = page.data.opportunities.length;
   outcome.upstreamTotal = page.data.upstreamTotal;
   outcome.nextCursor = page.data.nextCursor;
 
   const oppResult = processPageOpportunities({
-    opportunities: page.data.opportunities,
+    opportunities:
+      req.followUp?.kind === "enrichment" ? [] : page.data.opportunities,
     providerId: provider.id,
     scope,
     scopeCap,
@@ -174,7 +178,10 @@ async function runAttemptInSlot(
   if (remainingDeadlineMs <= 0) runtime.deadlineController.abort();
   runtime.signal.throwIfAborted();
 
-  if (!hasCandidateRoom(runtime, rows.length)) {
+  if (
+    req.followUp?.kind !== "enrichment" &&
+    !hasCandidateRoom(runtime, rows.length)
+  ) {
     outcome.candidateLimitBlocked = true;
     return;
   }
@@ -214,7 +221,11 @@ async function runAttemptInSlot(
       dispatched = true;
       return provider.searchPage(req.query, {
         cursor: req.cursor,
-        limit: pageLimit,
+        ...(req.followUp ? { followUp: req.followUp } : {}),
+        limit:
+          req.followUp?.kind === "enrichment"
+            ? req.followUp.urls.length
+            : pageLimit,
         signal: attemptSignal,
         timeoutMs: attemptTimeoutMs,
         ...(unitContext ? { unit: unitContext } : {}),

@@ -8,7 +8,11 @@ import {
 import { cases, instant, children, summaries } from "./fixtures.mjs";
 import { evaluate } from "./metrics.mjs";
 const { values } = parseArgs({
-  options: { json: { type: "boolean" }, baseline: { type: "string" } },
+  options: {
+    enhanced: { type: "boolean" },
+    json: { type: "boolean" },
+    baseline: { type: "string" },
+  },
 });
 const clock = {
   now: () => Date.parse(instant),
@@ -42,7 +46,13 @@ async function run({ name, request, rows, duplicate, labels }) {
     },
   };
   registry.register(
-    createExaProvider({ scopes: ["web", "ats", "open-source"] }, deps),
+    createExaProvider(
+      {
+        ...(values.enhanced ? { enrichment: { enabled: true } } : {}),
+        scopes: ["web", "ats", "open-source"],
+      },
+      deps,
+    ),
   );
   if (duplicate) registry.register(createJobsPipeProvider({}, deps));
   const result = await new SearchEngine(registry, clock).search(request, {

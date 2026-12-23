@@ -1,3 +1,4 @@
+import type { FollowUp, FollowUpPolicy, Observation } from "./follow-up.js";
 import { z } from "zod";
 import {
   EXECUTION_LIMITS,
@@ -69,6 +70,7 @@ export interface ProviderUnitContext {
 }
 
 export interface ProviderContext {
+  followUp?: FollowUp;
   cursor: string | null;
   limit: number;
   signal: AbortSignal;
@@ -77,6 +79,7 @@ export interface ProviderContext {
   unit?: ProviderUnitContext;
 }
 export interface ProviderSearchResult {
+  observations?: Observation[];
   upstreamTotal?: number;
   opportunities: JobOpportunity[];
   nextCursor: string | null;
@@ -84,6 +87,7 @@ export interface ProviderSearchResult {
   usage: UsageMetrics;
 }
 export interface SearchProvider {
+  readonly enrichment?: FollowUpPolicy;
   readonly id: string;
   readonly capabilities: ProviderCapabilities;
   planExecution?(context: ProviderPlanningContext): ProviderExecutionPlan;

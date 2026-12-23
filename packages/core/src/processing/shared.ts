@@ -70,6 +70,12 @@ export function fieldStateOf(job: JobOpportunity, key: string): FieldState {
   const value = job[key as keyof JobOpportunity];
   const explicit = job.fieldStates?.[key];
   if (explicit === "unknown" || explicit === "conflicting") return explicit;
+  if (
+    key === "publishedAt" &&
+    explicit === "inferred" &&
+    job.publishedWindow?.precision === "date-only"
+  )
+    return explicit;
   if (!hasKnownValue(value)) return "unknown";
   return explicit ?? "confirmed";
 }

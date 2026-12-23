@@ -1,5 +1,5 @@
 import type { ProviderCapabilities, SearchProvider } from "@workspace/core";
-import { createExaProvider, exaCapabilities } from "./exa.js";
+import { createExaProvider, exaCapabilities, exaOptions } from "./exa.js";
 import { createFirecrawlProvider, firecrawlCapabilities } from "./firecrawl.js";
 import {
   createGreenhouseProvider,
@@ -46,6 +46,7 @@ export const builtInProviders: readonly ProviderDescriptor[] = [
     id: "exa",
     category: "web-search",
     capabilities: exaCapabilities,
+    optionNames: exaOptions,
     credentialEnvVars: ["EXA_API_KEY"],
     requiresConfig: false,
     setupHint: "Set EXA_API_KEY in the runtime environment.",

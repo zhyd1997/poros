@@ -116,14 +116,7 @@ export const jobspipeCapabilities: ProviderCapabilities = {
 
 type JobsPipeConfig = z.infer<typeof configSchema>;
 
-function buildJobsPipeBody(
-  cfg: JobsPipeConfig,
-  query: SearchQuery,
-  ctx: ProviderContext,
-): Record<string, unknown> {
-  const body: Record<string, unknown> = { limit: Math.min(ctx.limit, 500) };
-  if (cfg.searchField === "description") body.description_or = [query.text];
-  else body.job_title_or = [query.text];
+function addOptions(cfg: JobsPipeConfig, body: Record<string, unknown>) {
   if (cfg.countryCodes) body.job_country_code_or = cfg.countryCodes;
   if (cfg.seniorities) body.job_seniority_or = cfg.seniorities;
   if (cfg.excludeTitles) body.job_title_not = cfg.excludeTitles;
@@ -134,6 +127,16 @@ function buildJobsPipeBody(
   if (cfg.includeTotalResults !== undefined)
     body.include_total_results = cfg.includeTotalResults;
   if (cfg.sources) body.source_or = cfg.sources;
+}
+function buildJobsPipeBody(
+  cfg: JobsPipeConfig,
+  query: SearchQuery,
+  ctx: ProviderContext,
+): Record<string, unknown> {
+  const body: Record<string, unknown> = { limit: Math.min(ctx.limit, 500) };
+  if (cfg.searchField === "description") body.description_or = [query.text];
+  else body.job_title_or = [query.text];
+  addOptions(cfg, body);
   if (query.filters.remote !== undefined) body.remote = query.filters.remote;
   if (query.filters.employmentTypes?.length) {
     const mapped = query.filters.employmentTypes.map(
@@ -153,6 +156,11 @@ function buildJobsPipeBody(
   return body;
 }
 
+function jobsPipeEmployment(value: string | null | undefined) {
+  return value === "temporary" || value === "internship"
+    ? value
+    : normalizeEmploymentType(value);
+}
 function mapJobsPipeRow(
   raw: unknown,
   retrievedAt: string,
@@ -183,11 +191,7 @@ function mapJobsPipeRow(
     setFieldState(job, "remoteEligible", "confirmed");
   }
   setCleanTextField(job, "seniority", data.seniority);
-  const emp =
-    data.employment_type === "temporary" ||
-    data.employment_type === "internship"
-      ? data.employment_type
-      : normalizeEmploymentType(data.employment_type);
+  const emp = jobsPipeEmployment(data.employment_type);
   if (emp) {
     job.employmentTypes = [emp];
     setFieldState(job, "employmentTypes", "confirmed");

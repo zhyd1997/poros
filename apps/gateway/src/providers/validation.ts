@@ -173,6 +173,7 @@ export function instantiateGatewaySearchProvider(params: {
 export function validateGatewaySearchInput(params: {
   providerId: string;
   input: {
+    readonly followUp?: import("@workspace/core").FollowUp;
     readonly cursor: string | null;
     readonly limit: number;
     readonly unit?: { readonly id: string; readonly group?: string };
@@ -188,7 +189,18 @@ export function validateGatewaySearchInput(params: {
     fetchImpl: params.fetchImpl,
     now: params.now,
   });
-  const cursor = params.input.cursor;
+  const { cursor, followUp } = params.input;
+  if (followUp) {
+    const policy = adapter[followUp.kind];
+    if (
+      !policy ||
+      followUp.urls.length >
+        Math.min(params.input.limit, policy.maxCandidates) ||
+      !followUp.urls.every(policy.accepts)
+    ) {
+      throw new TypeError("Invalid follow-up request");
+    }
+  }
   if (cursor !== null) {
     if (CONTROL_CHAR_PATTERN.test(cursor)) {
       throw new TypeError("Pagination cursor contains invalid characters.");

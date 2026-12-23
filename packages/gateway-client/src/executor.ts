@@ -64,6 +64,7 @@ function buildSearchExecutePayload(
     input: {
       query: request.input.query,
       cursor: request.input.cursor,
+      ...(request.input.followUp ? { followUp: request.input.followUp } : {}),
       limit: boundedLimit,
       ...(boundedTimeoutMs !== undefined
         ? { timeoutMs: boundedTimeoutMs }
@@ -168,6 +169,7 @@ async function executeGatewaySearchAttempt(
       operation: "search",
       data: {
         opportunities: response.data.opportunities,
+        observations: response.data.observations,
         ...(response.data.upstreamTotal !== undefined
           ? { upstreamTotal: response.data.upstreamTotal }
           : {}),
@@ -204,6 +206,7 @@ export interface GatewaySearchProviderConfig {
   id: string;
   capabilities: ProviderCapabilities;
   options?: Record<string, unknown>;
+  enrichment?: SearchProvider["enrichment"];
   planExecution?: (context: ProviderPlanningContext) => ProviderExecutionPlan;
   client: GatewayClient;
 }
@@ -215,6 +218,7 @@ export function createGatewaySearchProvider(
   return createExecutorBackedProvider(
     {
       id: config.id,
+      enrichment: config.enrichment,
       capabilities: config.capabilities,
       ...(config.options !== undefined ? { options: config.options } : {}),
       ...(config.planExecution ? { planExecution: config.planExecution } : {}),

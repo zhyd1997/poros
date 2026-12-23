@@ -194,6 +194,23 @@ async function stepPlainCollection(st: PlainLoopState): Promise<boolean> {
   return resolvePostAttemptPagination(st, outcome);
 }
 
+async function runPlainLoop(st: PlainLoopState) {
+  const { runtime, provider } = st;
+  try {
+    while (st.attempts < st.budget && hasGlobalBudget(runtime)) {
+      const keepGoing = await stepPlainCollection(st);
+      if (!keepGoing) break;
+    }
+  } catch (error) {
+    if (!runtime.signal.aborted) throw error;
+    st.stop = runtime.deadlineController.signal.aborted
+      ? "deadline"
+      : "cancelled";
+    st.errors.push(
+      diagnostic(provider.id, st.stop === "deadline" ? "timeout" : "cancelled"),
+    );
+  }
+}
 export async function collectProvider(
   provider: SearchProvider,
   queries: SearchQuery[],
@@ -230,21 +247,7 @@ export async function collectProvider(
     stop: "budget",
   };
 
-  try {
-    while (st.attempts < st.budget && hasGlobalBudget(runtime)) {
-      const keepGoing = await stepPlainCollection(st);
-      if (!keepGoing) break;
-    }
-  } catch (error) {
-    if (!runtime.signal.aborted) throw error;
-    st.stop = runtime.deadlineController.signal.aborted
-      ? "deadline"
-      : "cancelled";
-    st.errors.push(
-      diagnostic(provider.id, st.stop === "deadline" ? "timeout" : "cancelled"),
-    );
-  }
-
+  await runPlainLoop(st);
   const metrics = totalUsage(st.usage);
   metrics.retries += st.retries;
   const status = resolveProviderStatus(

@@ -5,6 +5,7 @@ import type {
   SearchProvider,
   SearchQuery,
 } from "@workspace/core";
+import { runContents, enrichmentSchema, acceptsUrl } from "./exa-contents.js";
 import { z } from "zod";
 import {
   cleanText,
@@ -46,6 +47,7 @@ const isoTimestamp = z.iso.datetime({ offset: true });
 
 const exaConfigSchema = z
   .strictObject({
+    enrichment: enrichmentSchema.optional(),
     scopeStrategy: webSearchScopeStrategySchema.default("combined"),
     scopes: z.array(webSearchScopeSchema).min(1).optional(),
     includeDomains: z.array(domainPatternSchema).min(1).max(100).optional(),
@@ -84,6 +86,7 @@ const exaConfigSchema = z
     "Exa content options require highlights or text contentMode",
   );
 
+export const exaOptions = Object.keys(exaConfigSchema.shape);
 export type ExaProviderConfig = z.input<typeof exaConfigSchema>;
 type ParsedExaConfig = z.infer<typeof exaConfigSchema>;
 
@@ -309,6 +312,14 @@ export function createExaProvider(
   return {
     id: "exa",
     capabilities: structuredClone(exaCapabilities),
+    ...(cfg.enrichment?.enabled
+      ? {
+          enrichment: {
+            ...cfg.enrichment,
+            accepts: (url: string) => acceptsUrl(url, combinedPlan),
+          },
+        }
+      : {}),
     planExecution: ({ queries, maxUnits }) =>
       planWebDiscoveryExecution({
         strategy: cfg.scopeStrategy,
@@ -318,14 +329,16 @@ export function createExaProvider(
         maxUnits,
       }),
     searchPage: (query, ctx) =>
-      runExaSearch({
-        cfg,
-        combinedPlan,
-        perScopePlans,
-        contentsParam,
-        query,
-        ctx,
-        deps,
-      }),
+      ctx.followUp
+        ? runContents(ctx, deps, combinedPlan, cfg.enrichment)
+        : runExaSearch({
+            cfg,
+            combinedPlan,
+            perScopePlans,
+            contentsParam,
+            query,
+            ctx,
+            deps,
+          }),
   };
 }

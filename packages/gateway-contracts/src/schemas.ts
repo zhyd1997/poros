@@ -1,4 +1,8 @@
-import { executionProfileSchema } from "@workspace/core";
+import {
+  executionProfileSchema,
+  followUpSchema,
+  observationsSchema,
+} from "@workspace/core";
 import {
   HOSTED_EXECUTION_BOUNDS,
   filterSchema,
@@ -246,6 +250,7 @@ export const searchExecuteInputSchema = z.strictObject({
     .min(100)
     .max(GATEWAY_LIMITS.maxProviderTimeoutMs)
     .optional(),
+  followUp: followUpSchema.optional(),
   unit: executionUnitPayloadSchema.optional(),
   options: safeClientOptionsSchema.optional(),
 });
@@ -314,6 +319,7 @@ export const gatewaySearchErrorSchema = z.strictObject({
 
 export const gatewaySearchDataSchema = z.strictObject({
   opportunities: z.array(jobOpportunitySchema).max(GATEWAY_LIMITS.maxPageSize),
+  observations: observationsSchema.optional(),
   upstreamTotal: z.int().nonnegative().optional(),
   nextCursor: z.string().trim().min(1).max(1024).nullable(),
   errors: z.array(gatewaySearchErrorSchema),

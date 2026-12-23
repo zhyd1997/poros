@@ -15,6 +15,7 @@ export interface ProviderSearchExecutionInput {
   query: SearchQuery;
   cursor: string | null;
   limit: number;
+  followUp?: import("./follow-up.js").FollowUp;
   unit?: ProviderUnitContext;
   options?: Record<string, unknown>;
 }
@@ -71,6 +72,7 @@ export function createDirectProviderExecutor(
       const provider = registry.get(request.provider);
       const data = await provider.searchPage(request.input.query, {
         cursor: request.input.cursor,
+        followUp: request.input.followUp,
         limit: request.input.limit,
         signal: context.signal,
         ...(context.timeoutMs !== undefined
@@ -99,6 +101,7 @@ export interface ExecutorBackedProviderConfig {
   id: string;
   capabilities: ProviderCapabilities;
   options?: Record<string, unknown>;
+  enrichment?: SearchProvider["enrichment"];
   planExecution?: (context: ProviderPlanningContext) => ProviderExecutionPlan;
 }
 
@@ -112,6 +115,7 @@ export function createExecutorBackedProvider(
 ): SearchProvider {
   const provider: SearchProvider = {
     id: config.id,
+    enrichment: config.enrichment,
     capabilities: structuredClone(config.capabilities),
     ...(config.planExecution ? { planExecution: config.planExecution } : {}),
     async searchPage(query, context): Promise<ProviderSearchResult> {
@@ -122,6 +126,7 @@ export function createExecutorBackedProvider(
           input: {
             query,
             cursor: context.cursor,
+            ...(context.followUp ? { followUp: context.followUp } : {}),
             limit: context.limit,
             ...(context.unit !== undefined ? { unit: context.unit } : {}),
             ...(config.options !== undefined

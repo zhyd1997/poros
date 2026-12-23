@@ -153,6 +153,7 @@ function buildSearchEnvelope(params: {
     operation: "search",
     data: {
       opportunities: sanitized.opportunities,
+      ...(page.observations ? { observations: page.observations } : {}),
       ...(page.upstreamTotal !== undefined
         ? { upstreamTotal: page.upstreamTotal }
         : {}),
@@ -201,6 +202,7 @@ export async function translateSearchResponse(params: {
     sanitized.redactedCount,
   );
   if (
+    !page.observations?.length &&
     sanitized.opportunities.length === 0 &&
     safeErrors.length > 0 &&
     safeNextCursor === null

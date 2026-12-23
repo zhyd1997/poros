@@ -1,3 +1,4 @@
+import { enrichCandidates } from "../processing/enrichment.js";
 import { z } from "zod";
 import {
   ProviderRegistry,
@@ -270,6 +271,16 @@ export class SearchEngine {
       const rows = runs.flatMap((run) => run.rows);
       const referenceMs = Date.parse(plan.referenceTime);
       const uniqueJobs = deduplicateJobs(rows, referenceMs);
+      for (const run of runs) {
+        const provider = this.registry.get(run.execution.provider);
+        if (provider.enrichment)
+          await enrichCandidates(
+            { provider, runtime, run },
+            uniqueJobs,
+            input,
+            referenceMs,
+          );
+      }
       const verification =
         options.verification?.enabled === true && options.publicationVerifier
           ? await verifyUncertainCandidates({
