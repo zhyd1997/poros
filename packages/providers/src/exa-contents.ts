@@ -1,8 +1,5 @@
-import {
-  inferredFieldsSchema,
-  type ProviderContext,
-  type Observation,
-} from "@workspace/core";
+import { type ProviderContext, type Observation } from "@workspace/core";
+import { inferredFieldsSchema } from "@workspace/core/follow-up";
 import { z } from "zod";
 import {
   fail,

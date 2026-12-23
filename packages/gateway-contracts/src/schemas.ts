@@ -1,9 +1,6 @@
+import { followUpSchema, observationsSchema } from "@workspace/core/follow-up";
 import {
   executionProfileSchema,
-  followUpSchema,
-  observationsSchema,
-} from "@workspace/core";
-import {
   HOSTED_EXECUTION_BOUNDS,
   filterSchema,
   jobOpportunitySchema,

@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./follow-up": {
+      "types": "./dist/follow-up.d.ts",
+      "import": "./dist/follow-up.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
