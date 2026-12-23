@@ -8,6 +8,7 @@ const cost = z.object({
 });
 export const pageSchema = z.object({
   opportunities: z.array(z.unknown()),
+  upstreamTotal: z.int().nonnegative().optional(),
   nextCursor: z.string().min(1).nullable(),
   errors: z.array(
     z.object({

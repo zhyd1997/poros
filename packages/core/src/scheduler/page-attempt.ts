@@ -31,6 +31,7 @@ export interface PageAttemptRequest {
 
 export interface PageAttemptOutcome {
   issues: SearchError[];
+  upstreamTotal?: number;
   nextCursor: string | null;
   retrieved: number;
   accepted: number;
@@ -141,6 +142,7 @@ function applyParsedPage(
 
   usage.push(page.data.usage);
   outcome.retrieved = page.data.opportunities.length;
+  outcome.upstreamTotal = page.data.upstreamTotal;
   outcome.nextCursor = page.data.nextCursor;
 
   const oppResult = processPageOpportunities({

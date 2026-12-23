@@ -34,7 +34,35 @@ import {
   type EvidenceItem,
 } from "./http/mapping.js";
 
+const terms = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .regex(/^[^\p{Cc}]+$/u),
+  )
+  .min(1)
+  .max(25);
+// ISO 3166-1 alpha-2. Reject region aliases, including EU, even in explicit options.
+const countries = new Set(
+  "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW".split(
+    " ",
+  ),
+);
 const configSchema = z.strictObject({
+  countryCodes: z
+    .array(z.string().refine((code) => countries.has(code)))
+    .min(1)
+    .max(25)
+    .optional(),
+  seniorities: terms.optional(),
+  excludeTitles: terms.optional(),
+  excludeDescriptions: terms.optional(),
+  companyNames: terms.optional(),
+  partialCompanyNames: terms.optional(),
+  includeTotalResults: z.boolean().optional(),
   sources: z
     .array(z.string().regex(/^[a-z0-9_-]{1,64}$/i))
     .min(1)
@@ -44,7 +72,12 @@ const configSchema = z.strictObject({
 });
 
 const envelopeSchema = z.object({
-  metadata: z.object({ next_cursor: z.string().min(1).nullish() }).optional(),
+  metadata: z
+    .object({
+      total_results: z.int().nonnegative().nullish(),
+      next_cursor: z.string().min(1).nullish(),
+    })
+    .optional(),
   data: z.array(z.unknown()),
 });
 
@@ -71,8 +104,11 @@ const UPSTREAM_EMPLOYMENT: Partial<Record<PorosEmploymentType, string>> = {
   "full-time": "full-time",
   "part-time": "part-time",
   contract: "contract",
+  temporary: "temporary",
+  internship: "internship",
 };
 
+export const jobsPipeOptions = Object.keys(configSchema.shape);
 export const jobspipeCapabilities: ProviderCapabilities = {
   pagination: true,
   filters: ["remote", "employmentTypes", "publishedFrom", "publishedUntil"],
@@ -88,6 +124,15 @@ function buildJobsPipeBody(
   const body: Record<string, unknown> = { limit: Math.min(ctx.limit, 500) };
   if (cfg.searchField === "description") body.description_or = [query.text];
   else body.job_title_or = [query.text];
+  if (cfg.countryCodes) body.job_country_code_or = cfg.countryCodes;
+  if (cfg.seniorities) body.job_seniority_or = cfg.seniorities;
+  if (cfg.excludeTitles) body.job_title_not = cfg.excludeTitles;
+  if (cfg.excludeDescriptions) body.description_not = cfg.excludeDescriptions;
+  if (cfg.companyNames) body.company_name_or = cfg.companyNames;
+  if (cfg.partialCompanyNames)
+    body.company_name_partial_match_or = cfg.partialCompanyNames;
+  if (cfg.includeTotalResults !== undefined)
+    body.include_total_results = cfg.includeTotalResults;
   if (cfg.sources) body.source_or = cfg.sources;
   if (query.filters.remote !== undefined) body.remote = query.filters.remote;
   if (query.filters.employmentTypes?.length) {
@@ -138,7 +183,11 @@ function mapJobsPipeRow(
     setFieldState(job, "remoteEligible", "confirmed");
   }
   setCleanTextField(job, "seniority", data.seniority);
-  const emp = normalizeEmploymentType(data.employment_type);
+  const emp =
+    data.employment_type === "temporary" ||
+    data.employment_type === "internship"
+      ? data.employment_type
+      : normalizeEmploymentType(data.employment_type);
   if (emp) {
     job.employmentTypes = [emp];
     setFieldState(job, "employmentTypes", "confirmed");
@@ -207,6 +256,8 @@ async function runJobsPipeSearch(
     limit: ctx.limit,
     page,
   });
+  if (cfg.includeTotalResults && parsed.data.metadata?.total_results != null)
+    page.upstreamTotal = parsed.data.metadata.total_results;
   const next = parsed.data.metadata?.next_cursor ?? null;
   page.nextCursor = next?.trim() ? next : null;
   return page;
@@ -226,7 +277,12 @@ export function createJobsPipeProvider(
     : "https://api.jobspipe.dev/v1/jobs/search";
   return {
     id: "jobspipe",
-    capabilities: structuredClone(jobspipeCapabilities),
+    capabilities: {
+      ...structuredClone(jobspipeCapabilities),
+      supportedEmploymentTypes: Object.keys(
+        UPSTREAM_EMPLOYMENT,
+      ) as PorosEmploymentType[],
+    },
     searchPage: (query, ctx) =>
       runJobsPipeSearch(cfg, endpoint, query, ctx, deps),
   };

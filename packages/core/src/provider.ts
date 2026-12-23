@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   EXECUTION_LIMITS,
+  employmentType,
   providerId,
   queryText,
   text,
@@ -14,6 +15,7 @@ import type { JobOpportunity, SearchError, UsageMetrics } from "./result.js";
 const capabilitiesSchema = z
   .strictObject({
     pagination: z.boolean(),
+    supportedEmploymentTypes: z.array(employmentType).optional(),
     filters: z.array(upstreamFilterKeySchema),
     /**
      * Subset of `filters` whose upstream implementation preserves candidates with
@@ -75,6 +77,7 @@ export interface ProviderContext {
   unit?: ProviderUnitContext;
 }
 export interface ProviderSearchResult {
+  upstreamTotal?: number;
   opportunities: JobOpportunity[];
   nextCursor: string | null;
   errors: SearchError[];
@@ -215,6 +218,14 @@ export function planFilterPushdown(
   const inclusive = filters.unknownPolicy === "include";
   const supported = new Set(capabilities.filters);
   const inclusiveSafe = new Set(capabilities.inclusiveSafeFilters ?? []);
+  if (
+    capabilities.supportedEmploymentTypes &&
+    filters.employmentTypes?.some(
+      (t) => !capabilities.supportedEmploymentTypes!.includes(t),
+    )
+  ) {
+    supported.delete("employmentTypes");
+  }
   const upstreamEntries: [string, unknown][] = [];
   const localOnly: UpstreamFilterKey[] = [];
   const unsupportedLocalOnly: UpstreamFilterKey[] = [];

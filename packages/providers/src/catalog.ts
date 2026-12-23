@@ -15,7 +15,11 @@ import {
   createJobPostingsProvider,
   jobpostingsCapabilities,
 } from "./jobpostings.js";
-import { createJobsPipeProvider, jobspipeCapabilities } from "./jobspipe.js";
+import {
+  createJobsPipeProvider,
+  jobspipeCapabilities,
+  jobsPipeOptions,
+} from "./jobspipe.js";
 import { createMockProvider } from "./mock.js";
 import { createSerpApiProvider, serpapiCapabilities } from "./serpapi.js";
 import {
@@ -25,6 +29,7 @@ import {
 
 export interface ProviderDescriptor {
   readonly id: string;
+  readonly optionNames?: string[];
   readonly category: "job-search" | "web-search" | "ats" | "fixture";
   readonly capabilities: ProviderCapabilities;
   readonly credentialEnvVars: readonly string[];
@@ -95,6 +100,7 @@ export const builtInProviders: readonly ProviderDescriptor[] = [
     id: "jobspipe",
     category: "job-search",
     capabilities: jobspipeCapabilities,
+    optionNames: jobsPipeOptions,
     credentialEnvVars: ["JOBSPIPE_API_KEY"],
     requiresConfig: false,
     setupHint:

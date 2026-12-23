@@ -153,6 +153,9 @@ function buildSearchEnvelope(params: {
     operation: "search",
     data: {
       opportunities: sanitized.opportunities,
+      ...(page.upstreamTotal !== undefined
+        ? { upstreamTotal: page.upstreamTotal }
+        : {}),
       nextCursor: params.safeNextCursor,
       errors: params.safeErrors,
       usage: page.usage,

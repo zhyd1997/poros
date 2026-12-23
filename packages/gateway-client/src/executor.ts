@@ -168,6 +168,9 @@ async function executeGatewaySearchAttempt(
       operation: "search",
       data: {
         opportunities: response.data.opportunities,
+        ...(response.data.upstreamTotal !== undefined
+          ? { upstreamTotal: response.data.upstreamTotal }
+          : {}),
         nextCursor: response.data.nextCursor,
         errors: response.data.errors,
         usage: response.data.usage,

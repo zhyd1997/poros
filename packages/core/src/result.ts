@@ -193,6 +193,7 @@ export interface ScopeExecution {
   errorCodes?: SearchError["code"][];
 }
 export interface ProviderExecution {
+  upstreamTotal?: number;
   provider: string;
   status: "complete" | "partial" | "skipped" | "failed";
   latencyMs: number;

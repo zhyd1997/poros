@@ -42,6 +42,7 @@ interface PlainLoopState {
   budget: number;
   providerTimeoutMs: number;
   minRetryWindowMs: number;
+  upstreamTotal?: number;
   queryIndex: number;
   cursor: string | null;
   attempts: number;
@@ -163,6 +164,7 @@ async function stepPlainCollection(st: PlainLoopState): Promise<boolean> {
       if (st.pageRetries) st.retries++;
     },
   });
+  if (st.queryIndex === 0) st.upstreamTotal ??= outcome.upstreamTotal;
   st.retrieved += outcome.retrieved;
   st.timedOutAttempts += outcome.timedOutAttempts;
 
@@ -257,6 +259,9 @@ export async function collectProvider(
       status,
       attempts: st.attempts,
       latencyMs: Math.max(0, runtime.time.monotonic() - start),
+      ...(st.upstreamTotal !== undefined
+        ? { upstreamTotal: st.upstreamTotal }
+        : {}),
       retrieved: st.retrieved,
       valid: st.rows.length,
       stopReason: st.stop,

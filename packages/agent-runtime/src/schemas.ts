@@ -281,6 +281,7 @@ export const providerExecutionSchema = z.strictObject({
   latencyMs: z.number().nonnegative(),
   timeoutMs: z.int().positive().optional(),
   attempts: z.int().nonnegative(),
+  upstreamTotal: z.int().nonnegative().optional(),
   timedOutAttempts: z.int().nonnegative().optional(),
   retrieved: z.int().nonnegative(),
   valid: z.int().nonnegative(),
@@ -422,6 +423,7 @@ export const providerStatusEntrySchema = z.strictObject({
   requiresConfig: z.boolean(),
   fixture: z.boolean(),
   operations: z.array(gatewayOperationSchema),
+  optionNames: z.array(z.string()).optional(),
   capabilities: providerCapabilitiesSummarySchema.optional(),
   filterModes: z
     .partialRecord(upstreamFilterKeySchema, filterCapabilityModeSchema)
