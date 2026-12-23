@@ -230,6 +230,7 @@ test("Skills leave application selection and dependency checks unchanged", () =>
       "apps/web/skills-lock.json",
       file,
       ".devin/skills/tool",
+      ".agents/skills/fixture/package.json",
     ]);
     assert.equal(result.full, false, file);
     assert.deepEqual(result.jobs, expected, file);
@@ -313,8 +314,11 @@ test("push checks the entire range even when the last commit only changes docs",
   assertLight(push(base, skills));
   assertLight(push(skills, docs));
   assertLight(push(base, docs));
-  commit("apps/web/app/page.tsx");
+  const app = commit("apps/web/app/page.tsx");
+  commit(".agents/skills/fixture/package.json");
   const head = commit("README.md", "updated");
+  assertLight(push(app, head));
+  assertFull(push(docs, app), false);
   assertFull(push(docs, head), false);
   const lock = commit("pnpm-lock.yaml");
   assertFull(push(head, lock), false);
