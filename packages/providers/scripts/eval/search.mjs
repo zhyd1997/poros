@@ -1,0 +1,76 @@
+import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { ProviderRegistry, SearchEngine } from "@workspace/core";
+import {
+  createExaProvider,
+  createJobsPipeProvider,
+} from "@workspace/providers";
+import { cases, instant, children, summaries } from "./fixtures.mjs";
+import { evaluate } from "./metrics.mjs";
+const { values } = parseArgs({
+  options: { json: { type: "boolean" }, baseline: { type: "string" } },
+});
+const clock = {
+  now: () => Date.parse(instant),
+  monotonic: () => 0,
+  schedule: () => () => {},
+};
+async function run({ name, request, rows, duplicate, labels }) {
+  const registry = new ProviderRegistry();
+  const deps = {
+    now: () => new Date(instant),
+    resolveCredential: () => "fixture-key",
+    fetch: async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (url === "https://api.exa.ai/search")
+        return Response.json({ results: rows });
+      if (url === "https://api.exa.ai/contents")
+        return Response.json({
+          statuses: body.urls.map((id) => ({ id, status: "success" })),
+          results: body.urls.map((url) => ({
+            url,
+            ...(body.summary
+              ? { summary: JSON.stringify(summaries.get(url) ?? {}) }
+              : { subpages: children.get(url) ?? [] }),
+          })),
+        });
+      if (url === "https://api.jobspipe.dev/v1/jobs/search" && duplicate)
+        return Response.json({
+          data: [{ id: 101, job_title: rows[0].title, final_url: rows[0].url }],
+        });
+      throw new Error("Unexpected fixture request");
+    },
+  };
+  registry.register(
+    createExaProvider({ scopes: ["web", "ats", "open-source"] }, deps),
+  );
+  if (duplicate) registry.register(createJobsPipeProvider({}, deps));
+  const result = await new SearchEngine(registry, clock).search(request, {
+    providers: registry.list().map((p) => p.id),
+  });
+  return { name, result, labels };
+}
+const report = evaluate(await Promise.all(cases.map(run)));
+if (values.baseline) {
+  const before = JSON.parse(readFileSync(values.baseline, "utf8"));
+  if (before.version !== report.version || before.k !== report.k)
+    throw new Error("Incompatible baseline");
+  report.delta = Object.fromEntries(
+    Object.entries(report.metrics).map(([key, v]) => [
+      key,
+      v == null || before.metrics[key] == null
+        ? null
+        : Number((v - before.metrics[key]).toFixed(4)),
+    ]),
+  );
+}
+if (values.json) console.log(JSON.stringify(report, null, 2));
+else {
+  console.log("Synthetic search @" + report.k + " (null = unavailable)");
+  console.table({
+    candidate: report.metrics,
+    ...(report.delta ? { delta: report.delta } : {}),
+  });
+  console.table(report.coverage);
+  console.table(report.scenarios);
+}
