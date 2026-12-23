@@ -32,6 +32,7 @@
     "poros-mcp": "node apps/mcp-local/bin/poros-mcp",
     "smoke:mcp-production": "pnpm --filter @workspace/mcp-worker smoke:production",
     "eval:search": "node packages/providers/scripts/eval/search.mjs",
+    "eval:search:live": "node packages/providers/scripts/eval/live.mjs",
     "bench:offline": "pnpm --filter @workspace/agent-runtime bench:offline"
   },
   "devDependencies": {

@@ -37,32 +37,7 @@ export function evaluate(samples, k = 2) {
     );
     scenarios.push({ name, grades, requests: usage.requests });
   }
-  const fields = [
-    "publishedAt",
-    "remoteEligible",
-    "geoRestrictions",
-    "visaSponsorship",
-    "salary",
-    "applicationUrl",
-  ];
-  const coverage = {};
-  for (const field of fields) {
-    const states = returned.map(
-      (job) =>
-        job.fieldStates?.[field] ??
-        (job[field] != null ? "confirmed" : "unknown"),
-    );
-    coverage[field] = Object.fromEntries(
-      ["confirmed", "inferred", "unknown", "conflicting"].map((state) => [
-        state,
-        ratio(states.filter((s) => s === state).length, returned.length),
-      ]),
-    );
-    coverage[field].known = ratio(
-      states.filter((s) => ["confirmed", "inferred"].includes(s)).length,
-      returned.length,
-    );
-  }
+  const coverage = measureCoverage(returned);
   const usd = costs.includes(null) ? null : sum(costs);
   return {
     version: 1,
@@ -93,4 +68,34 @@ export function evaluate(samples, k = 2) {
       p95Ms: null,
     },
   };
+}
+
+export function measureCoverage(returned) {
+  const fields = [
+    "publishedAt",
+    "remoteEligible",
+    "geoRestrictions",
+    "visaSponsorship",
+    "salary",
+    "applicationUrl",
+  ];
+  const coverage = {};
+  for (const field of fields) {
+    const states = returned.map(
+      (job) =>
+        job.fieldStates?.[field] ??
+        (job[field] != null ? "confirmed" : "unknown"),
+    );
+    coverage[field] = Object.fromEntries(
+      ["confirmed", "inferred", "unknown", "conflicting"].map((state) => [
+        state,
+        ratio(states.filter((s) => s === state).length, returned.length),
+      ]),
+    );
+    coverage[field].known = ratio(
+      states.filter((s) => ["confirmed", "inferred"].includes(s)).length,
+      returned.length,
+    );
+  }
+  return coverage;
 }

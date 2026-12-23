@@ -10,10 +10,20 @@ import { evaluate } from "./metrics.mjs";
 const { values } = parseArgs({
   options: {
     enhanced: { type: "boolean" },
+    replay: { type: "string" },
     json: { type: "boolean" },
     baseline: { type: "string" },
   },
 });
+if (values.replay) {
+  const { replay } = await import("./capture.mjs");
+  console.log(
+    JSON.stringify(
+      await replay(JSON.parse(readFileSync(values.replay, "utf8"))),
+    ),
+  );
+  process.exit(0);
+}
 const clock = {
   now: () => Date.parse(instant),
   monotonic: () => 0,
