@@ -2,71 +2,103 @@
 
 Poros CI is defined in [`.github/workflows/`](../.github/workflows/). Default jobs stay offline: synthetic fixtures, local Workers, and placeholder credentials only.
 
+Each workflow starts, runs, and reports independently. Path-filtered workflows use GitHub Actions native `paths` filters. There is no custom change detector, result aggregator, or third-party path-filter action.
+
 ## Workflows
 
-| Workflow | Trigger | Purpose |
-| --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Push to `main`, every pull request | Affected or full validation, including Web/UI |
-| [`codeql.yml`](../.github/workflows/codeql.yml) | Push to `main`, pull requests targeting `main`, weekly schedule | CodeQL `security-extended` analysis |
-| [`load-test.yml`](../.github/workflows/load-test.yml) | Manual `workflow_dispatch` | Offline concurrent load profiles |
+| Workflow | File | Trigger | Purpose |
+| --- | --- | --- | --- |
+| Search Engine | [`search.yml`](../.github/workflows/search.yml) | Push to `main`, pull requests, matching paths | Standalone CLI, core, providers, and related libraries |
+| Gateway | [`gateway.yml`](../.github/workflows/gateway.yml) | Push to `main`, pull requests, matching paths | Trusted Provider Gateway, CLI-to-Worker E2E |
+| MCP | [`mcp.yml`](../.github/workflows/mcp.yml) | Push to `main`, pull requests, matching paths | Agent runtime, local MCP, remote MCP Worker |
+| Web | [`web.yml`](../.github/workflows/web.yml) | Push to `main`, pull requests, matching paths | Next.js app, shared UI, and database package |
+| Quality & Security | [`quality.yml`](../.github/workflows/quality.yml) | Every push to `main` and every pull request | Static quality, security scan, CI script tests, dependency review |
+| Lockfile | [`lockfile.yml`](../.github/workflows/lockfile.yml) | Push to `main`, pull requests, matching paths | Frozen lockfile and strict peer dependency install |
+| CodeQL | [`codeql.yml`](../.github/workflows/codeql.yml) | Push to `main`, pull requests targeting `main`, weekly schedule | CodeQL `security-extended` analysis |
+| Load Test | [`load-test.yml`](../.github/workflows/load-test.yml) | Manual `workflow_dispatch` | Offline concurrent load profiles |
 
-Pull requests always start CI and CodeQL. There is no pull-request `paths-ignore` filter, so required checks such as `CI Result` and `CodeQL (javascript-typescript)` are produced even for Skills Markdown-only changes. Job-level selection still skips unrelated application builds, tests, and browser work.
+Pull request runs cancel earlier in-progress runs of the same workflow for the same pull request. Different workflows use different concurrency groups, so Search Engine cannot cancel Web. Different pull requests stay independent. `main` pushes and scheduled CodeQL runs use the unique run id, so a newer pending run cannot replace an older pending run. Manual load tests are not cancelled by this policy.
 
-Pull request runs cancel earlier in-progress runs of the same workflow for the same pull request. Different pull requests stay independent. `main` pushes and scheduled CodeQL runs use the unique run id, so a newer pending run cannot replace an older pending run. Manual load tests are not cancelled by this policy.
-
-## CI architecture
-
-```text
-detect
-  ├─ search-engine          (if search)
-  ├─ gateway                (if gateway)
-  ├─ agent-runtime-and-mcp  (if mcp)
-  ├─ web                    (if web)
-  ├─ quality-and-security   (if quality)
-  └─ verify-lockfile        (if lockfile)
-ci-result  (always; fails if detection failed, detection outputs
-            are incomplete, a required job failed, a required job
-            was skipped, or a job was cancelled)
-```
-
-`main` pushes always run full validation. Pull requests classify the diff against the pull request base SHA. Missing comparison data, unknown paths, workflow edits, lockfile or root manifest changes, Turborepo config, shared scripts, and TypeScript config all fall back to full validation.
-
-The existing job display names are unchanged so current required checks keep matching:
+Job display names:
 
 - `Standalone Search Engine`
 - `Trusted Provider Gateway (Offline)`
 - `Agent Runtime & MCP Surfaces (Offline)`
+- `Web & Shared UI`
 - `Static Quality Analysis & Security Gates`
+- `verify-lockfile`
+- `CodeQL (javascript-typescript)`
 
-New checks are `Detect Affected Workspaces`, `Web & Shared UI`, `verify-lockfile`, and `CI Result`. After this change lands, maintainers should add `CI Result` as a required status check. If branch protection currently requires `Check Lockfile Integrity`, replace that requirement with `verify-lockfile` or `CI Result`. If CodeQL is required, keep `CodeQL (javascript-typescript)` required; it now runs for every pull request targeting `main`. This repository change does not edit GitHub rulesets.
+## Path filters
 
-## Affected-workspace rules
+Pull requests and `main` pushes use the same path lists. Positive patterns come first. Later `!` patterns exclude Skills, Skills lockfiles, and documentation. A workflow runs when at least one changed file matches a remaining positive pattern.
 
-| Changed area | Validation |
-| --- | --- |
-| `apps/web/**`, `packages/ui/**`, `packages/db/**` | Web |
-| `apps/cli/**` | Search, Gateway, MCP |
-| `apps/gateway/**` | Gateway, MCP |
-| `apps/mcp-local/**`, `apps/mcp-worker/**`, `packages/mcp-server/**` | MCP |
-| `packages/core/**`, `packages/providers/**`, `packages/llm/**`, `packages/agent-runtime/**` | Search, Gateway, MCP |
-| `packages/gateway-client/**`, `packages/gateway-contracts/**` | Search, Gateway, MCP |
-| `packages/typescript-config/**`, `pnpm-lock.yaml`, root `package.json`, `pnpm-workspace.yaml`, `turbo.json`, `scripts/**`, `.github/**` | Full |
-| Documentation-only (`docs/**/*.md`, root README/CHANGELOG/LICENSE) | Quality and security only |
-| Skills Markdown only | Detect, quality/security, and `CI Result`; no application builds, tests, or browser execution |
-| Unknown paths | Full |
+GitHub evaluates `paths` in order:
 
-Mixed diffs run the union of selected jobs. Quality and security stay enabled whenever CI starts. Lockfile verification runs when dependency manifests or the lockfile change, and during full validation.
+- A later negative pattern excludes a previously included path.
+- A later positive pattern can include a path again.
+- The same event cannot use both `paths` and `paths-ignore`.
 
-CodeQL is independent of affected-workspace selection. Skills Markdown-only pull requests still run CodeQL so a required CodeQL check cannot remain pending. Analysis of executable code is unchanged.
+Application workflows exclude these Skills and documentation paths:
 
-Reproduce selection locally:
+- `skills/**`, `.agents/skills/**`, `.claude/skills/**`, `.devin/skills/**`, `.grok/skills/**`, `.ona/skills/**`
+- `apps/*/.agents/skills/**`, `apps/*/.claude/skills/**`, `packages/*/.agents/skills/**`, `packages/*/.claude/skills/**`
+- `skills-lock.json`, `apps/*/skills-lock.json`, `packages/*/skills-lock.json`
+- `docs/*.md`, `docs/**/*.md`
+- Root `README.md`, `README.zh-CN.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE`, `CODE_OF_CONDUCT.md`
+- Workspace `README.md`, `AGENTS.md`, and `BRAND-ASSETS.md`
 
-```sh
-node scripts/detect-affected.mjs --files apps/web/app/page.tsx
-node scripts/detect-affected.mjs --files skills/poros/SKILL.md
-node scripts/detect-affected.mjs --base origin/main --head HEAD
-node --test scripts/*.test.mjs
-```
+`apps/web/.agents/skills/**`, `apps/web/.claude/skills/**`, and `apps/web/skills-lock.json` do not start Web. Nested application files such as `apps/web/app/skills/page.tsx` and `packages/providers/src/extraction/skills.ts` still start the matching application workflow.
+
+Quality & Security has no path filter. It runs for Skills-only and documentation-only changes and can serve as a stable required check. CodeQL keeps its original event conditions and also has no path filter.
+
+GitHub skips a path-filtered workflow when no changed file remains after filtering. Native filters also accept GitHub's documented limits: a diff with more than 3,000 files, a timed-out diff, or a push with more than 1,000 commits can change whether a filtered workflow starts. This repository does not add a fallback detector for those cases.
+
+Unknown paths that match no application workflow do not start Search, Gateway, MCP, Web, or Lockfile. Quality & Security still runs.
+
+## Trigger matrix
+
+| Change | Search | Gateway | MCP | Web | Lockfile |
+| --- | --- | --- | --- | --- | --- |
+| Skills only | No | No | No | No | No |
+| Docs only | No | No | No | No | No |
+| Web source | No | No | No | Yes | No |
+| UI source | No | No | No | Yes | No |
+| DB source | No | No | No | Yes | No |
+| Gateway source | No | Yes | Yes | No | No |
+| MCP Worker source | No | No | Yes | No | No |
+| MCP Local source | No | No | Yes | No | No |
+| Core source | Yes | Yes | Yes | No | No |
+| Providers source | Yes | Yes | Yes | No | No |
+| `pnpm-lock.yaml` | Yes | Yes | Yes | Yes | Yes |
+| Skills + Web source | No | No | No | Yes | No |
+| Skills + Gateway source | No | Yes | Yes | No | No |
+
+Workspace `package.json` changes start Lockfile and the application workflows that already watch that workspace. Shared files such as `turbo.json`, root `tsconfig.json`, `packages/typescript-config/**`, Oxlint/Oxfmt config, and `.github/actions/**` start every application workflow. Each workflow also lists its own YAML file, so editing `web.yml` starts Web only.
+
+Search, Gateway, and MCP watch the coverage runner. MCP also watches Chrome resolution because that job provisions a browser. Quality & Security always runs, so quality and security scripts do not need application path entries.
+
+## Adding CI coverage for a workspace
+
+1. Add the workspace path to every workflow whose jobs build, typecheck, lint, or test that workspace or a dependent app.
+2. Keep the same path list on `push` and `pull_request`.
+3. Put Skills and documentation exclusions after the positive patterns.
+4. Add the workspace `package.json` to Lockfile through the existing `apps/*/package.json` or `packages/*/package.json` patterns.
+5. If the new workspace needs a new job, add a dedicated workflow rather than restoring a shared detector.
+
+Do not exclude `**/skills/**` or `**/*.md`. Those patterns can hide application directories or Markdown that the product actually uses.
+
+## Required status checks
+
+This repository change does not edit GitHub branch protection or rulesets.
+
+Path-filtered workflows are a poor fit for always-required checks. When GitHub skips a workflow because of path filters, the associated check stays pending and a required check can block the pull request.
+
+`Quality & Security` and `CodeQL (javascript-typescript)` run without path filters on their configured events, so they can stay required. After this change, `CI Result` no longer exists.
+
+If maintainers require only Quality & Security and CodeQL, a failed Search, Gateway, MCP, Web, or Lockfile run will not automatically block merge. Require those application checks only when every pull request is expected to start them, or accept that skipped path-filtered checks stay pending.
+
+If branch protection still requires `CI`, `CI Result`, `Detect Affected Workspaces`, or `Check Lockfile Integrity`, replace those names with the checks the repository actually wants to enforce.
 
 ## Local reproduction
 
@@ -88,6 +120,7 @@ pnpm --filter web test
 pnpm --filter web build
 pnpm analyze:quality
 pnpm security:scan
+node --test scripts/*.test.mjs
 ```
 
 CI runs the OAuth probe suite once, inside `test:e2e`. Keep `test:oauth-browser` for local consent debugging.

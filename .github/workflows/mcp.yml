@@ -1,0 +1,229 @@
+name: MCP
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/mcp-local/**"
+      - "apps/mcp-worker/**"
+      - "apps/gateway/**"
+      - "apps/cli/**"
+      - "packages/mcp-server/**"
+      - "packages/agent-runtime/**"
+      - "packages/core/**"
+      - "packages/providers/**"
+      - "packages/llm/**"
+      - "packages/gateway-client/**"
+      - "packages/gateway-contracts/**"
+      - "packages/typescript-config/**"
+      - "scripts/coverage.mjs"
+      - "scripts/coverage-thresholds.json"
+      - "scripts/coverage.test.mjs"
+      - "scripts/resolve-chrome.mjs"
+      - "scripts/resolve-chrome.test.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "turbo.json"
+      - "tsconfig.json"
+      - ".npmrc"
+      - ".oxlintrc.json"
+      - ".oxlintrc.quality.json"
+      - ".oxfmtrc.json"
+      - ".github/actions/**"
+      - ".github/workflows/mcp.yml"
+      - "!skills/**"
+      - "!.agents/skills/**"
+      - "!.claude/skills/**"
+      - "!.devin/skills/**"
+      - "!.grok/skills/**"
+      - "!.ona/skills/**"
+      - "!apps/*/.agents/skills/**"
+      - "!apps/*/.claude/skills/**"
+      - "!packages/*/.agents/skills/**"
+      - "!packages/*/.claude/skills/**"
+      - "!skills-lock.json"
+      - "!apps/*/skills-lock.json"
+      - "!packages/*/skills-lock.json"
+      - "!docs/*.md"
+      - "!docs/**/*.md"
+      - "!README.md"
+      - "!README.zh-CN.md"
+      - "!AGENTS.md"
+      - "!CHANGELOG.md"
+      - "!LICENSE"
+      - "!CODE_OF_CONDUCT.md"
+      - "!apps/*/README.md"
+      - "!apps/*/AGENTS.md"
+      - "!apps/*/BRAND-ASSETS.md"
+      - "!packages/*/README.md"
+      - "!packages/*/AGENTS.md"
+  pull_request:
+    paths:
+      - "apps/mcp-local/**"
+      - "apps/mcp-worker/**"
+      - "apps/gateway/**"
+      - "apps/cli/**"
+      - "packages/mcp-server/**"
+      - "packages/agent-runtime/**"
+      - "packages/core/**"
+      - "packages/providers/**"
+      - "packages/llm/**"
+      - "packages/gateway-client/**"
+      - "packages/gateway-contracts/**"
+      - "packages/typescript-config/**"
+      - "scripts/coverage.mjs"
+      - "scripts/coverage-thresholds.json"
+      - "scripts/coverage.test.mjs"
+      - "scripts/resolve-chrome.mjs"
+      - "scripts/resolve-chrome.test.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "turbo.json"
+      - "tsconfig.json"
+      - ".npmrc"
+      - ".oxlintrc.json"
+      - ".oxlintrc.quality.json"
+      - ".oxfmtrc.json"
+      - ".github/actions/**"
+      - ".github/workflows/mcp.yml"
+      - "!skills/**"
+      - "!.agents/skills/**"
+      - "!.claude/skills/**"
+      - "!.devin/skills/**"
+      - "!.grok/skills/**"
+      - "!.ona/skills/**"
+      - "!apps/*/.agents/skills/**"
+      - "!apps/*/.claude/skills/**"
+      - "!packages/*/.agents/skills/**"
+      - "!packages/*/.claude/skills/**"
+      - "!skills-lock.json"
+      - "!apps/*/skills-lock.json"
+      - "!packages/*/skills-lock.json"
+      - "!docs/*.md"
+      - "!docs/**/*.md"
+      - "!README.md"
+      - "!README.zh-CN.md"
+      - "!AGENTS.md"
+      - "!CHANGELOG.md"
+      - "!LICENSE"
+      - "!CODE_OF_CONDUCT.md"
+      - "!apps/*/README.md"
+      - "!apps/*/AGENTS.md"
+      - "!apps/*/BRAND-ASSETS.md"
+      - "!packages/*/README.md"
+      - "!packages/*/AGENTS.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  agent-runtime-and-mcp:
+    name: Agent Runtime & MCP Surfaces (Offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
+
+      - name: Build Agent Runtime, Local MCP, and Remote MCP Worker bundles (dry run)
+        run: |
+          pnpm --filter poros-cli... --filter poros-mcp... --filter @workspace/mcp-worker build
+          pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production --outdir dist
+
+      - name: Typecheck Agent Runtime and MCP apps
+        run: |
+          pnpm --filter @workspace/agent-runtime --filter @workspace/mcp-server --filter poros-mcp --filter @workspace/mcp-worker typecheck
+
+      - name: Lint Agent Runtime and MCP apps
+        run: |
+          pnpm --filter @workspace/agent-runtime --filter @workspace/mcp-server --filter poros-mcp --filter @workspace/mcp-worker lint
+
+      - name: Run offline Agent Runtime, stdio MCP, and Workers MCP suites with coverage gates
+        run: node scripts/coverage.mjs --group mcp
+
+      - name: Upload MCP coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-mcp
+          path: |
+            coverage/summary-mcp.json
+            packages/agent-runtime/coverage
+            packages/mcp-server/coverage
+            apps/mcp-local/coverage
+            apps/mcp-worker/coverage
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Offline stdio MCP smoke check (fixture mode)
+        run: |
+          pnpm --filter poros-mcp exec node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { Client } from "@modelcontextprotocol/client";
+            import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+            const transport = new StdioClientTransport({
+              command: process.execPath,
+              args: ["./bin/poros-mcp"],
+              env: { ...process.env, POROS_EXECUTION_MODE: "fixture" },
+              stderr: "pipe",
+            });
+            const client = new Client({ name: "ci-smoke", version: "0.5.4" });
+            try {
+              await client.connect(transport);
+              const { tools } = await client.listTools();
+              assert.equal(tools.length, 4);
+              const res = await client.callTool({
+                name: "poros_search",
+                arguments: { query: "Frontend", providers: ["mock"] },
+              });
+              assert.notEqual(res.isError, true);
+              assert.equal(res.structuredContent.schemaVersion, 1);
+              assert.equal(res.structuredContent.opportunities.length, 2);
+            } finally {
+              await client.close();
+            }
+          '
+
+      - name: Resolve existing Chrome or Chromium
+        id: chrome
+        run: node scripts/resolve-chrome.mjs
+
+      - name: Install Chrome fallback for OAuth consent browser regression
+        if: steps.chrome.outputs.found != 'true'
+        uses: browser-actions/setup-chrome@v2
+        id: setup-chrome
+        with:
+          chrome-version: stable
+          install-dependencies: true
+
+      - name: Validate fallback Chrome
+        id: chrome-fallback
+        if: steps.chrome.outputs.found != 'true'
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          POROS_CHROME_REQUIRED: "1"
+        run: node scripts/resolve-chrome.mjs
+
+      - name: Run offline end-to-end MCP (stdio + HTTP Worker) to local Gateway Worker parity check
+        env:
+          CHROME_PATH: ${{ steps.chrome-fallback.outputs.path || steps.chrome.outputs.path }}
+        run: pnpm --filter @workspace/mcp-worker test:e2e
+
+      - name: Upload OAuth browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: oauth-ui-diagnostics
+          path: .artifacts/oauth-ui
+          retention-days: 14
+          if-no-files-found: ignore

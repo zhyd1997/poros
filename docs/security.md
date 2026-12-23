@@ -88,7 +88,7 @@ Poros enforces repeatable offline and CI security checks across the workspace:
   - **Secret scanning**: Scans tracked and source files for accidental private keys, provider API tokens, Gateway `pgw_` tokens, and high-entropy credential strings.
 - **GitHub security automation**:
   - `.github/workflows/codeql.yml` runs CodeQL (`javascript-typescript`, `security-extended`) on pushes, pull requests, and a weekly schedule.
-  - `.github/workflows/ci.yml` runs `actions/dependency-review-action@v4` on pull requests alongside `pnpm security:scan`.
+  - `.github/workflows/quality.yml` runs `actions/dependency-review-action@v5` on pull requests alongside `pnpm security:scan`.
   - `.github/dependabot.yml` opens grouped weekly security and maintenance updates for npm and GitHub Actions.
 - **Security regression suites**: `apps/gateway/test/security-regression.test.ts` and `apps/mcp-worker/test/security-regression.test.ts` exercise expired/revoked tokens, invalid or tampered delegations, oversized payloads, redirect/Origin validation, scope enforcement, and credential isolation.
 
