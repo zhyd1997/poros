@@ -13,7 +13,7 @@ All default automated quality checks run completely offline using synthetic fixt
 | `pnpm security:scan`                     | Runs validated `pnpm audit` (`--prod` vs `--dev`), tracked/untracked repository secret scanning, and static security checks.                                                                                            | Yes (`Quality & Security` workflow)                               |
 | `pnpm --filter @workspace/core test:pbt` | Runs deterministic `fast-check` property-based test suites for scheduler, deduplication, ranking, and temporal invariants.                                                                                              | Yes (included in `@workspace/core` test & coverage runs)          |
 | `pnpm test:load`                         | Runs concurrent load validation (Smoke `1` → Stress `100` Core concurrency + local Gateway & MCP Workers).                                                                                                              | Manual (`workflow_dispatch` in `.github/workflows/load-test.yml`) |
-| `pnpm test:ci-scripts`                   | Runs coverage-gate and Chrome provisioning regression tests.                                                                                                                                                           | Yes (`Quality & Security` workflow)                               |
+| `pnpm test:ci-scripts`                   | Runs coverage-gate, Chrome provisioning, and security-scan regression tests.                                                                                                                                           | Yes (`Quality & Security` workflow)                               |
 
 ## Quality Guides & Reports
 
