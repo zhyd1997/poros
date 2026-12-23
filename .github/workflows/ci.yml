@@ -37,7 +37,7 @@ jobs:
       - name: Detect affected validation groups
         id: detect
         env:
-          POROS_CI_BASE: ${{ github.event.pull_request.base.sha }}
+          POROS_CI_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           POROS_CI_HEAD: ${{ github.sha }}
         run: node scripts/detect-affected.mjs
 

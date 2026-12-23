@@ -2,12 +2,13 @@
 /**
  * Classify changed files into CI validation groups.
  *
- * Pull requests use the merge-base of the PR base and head. Missing or
- * ambiguous comparison data falls back to full validation.
+ * Pull requests use the merge-base of the PR base and head. Pushes compare
+ * the before and after commits directly. Missing or ambiguous comparison
+ * data falls back to full validation.
  *
  * Usage:
  *   node scripts/detect-affected.mjs [--base <sha>] [--head <sha>] [--files <path>...]
- *   node scripts/detect-affected.mjs --full --reason "main branch"
+ *   node scripts/detect-affected.mjs --full --reason "manual check"
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
@@ -28,18 +29,16 @@ function enable(jobs, ...names) {
   for (const name of names) jobs[name] = true;
 }
 
-function normalizePath(file) {
-  return String(file || "")
-    .replace(/\\/g, "/")
-    .replace(/^\.\//, "");
-}
-
-function isSkillsMarkdown(file) {
-  return /(^|\/)skills\/.+\.md$/i.test(file) || file === "skills-lock.json";
+function isSkillsPath(file) {
+  // Only strip a workspace prefix. A nested app/skills route is application code.
+  const local = file.replace(/^(?:apps|packages)\/[^/]+\//, "");
+  return (
+    local === "skills-lock.json" ||
+    /^(?:\.(?:agents|claude|devin|grok|ona)\/)?skills\//.test(local)
+  );
 }
 
 function isDocumentation(file) {
-  if (isSkillsMarkdown(file)) return true;
   if (
     file === "README.md" ||
     file === "README.zh-CN.md" ||
@@ -86,9 +85,9 @@ function isFullValidationPath(file) {
 
 function classifyFile(file) {
   if (!file) return { kind: "unknown" };
-  if (isSkillsMarkdown(file)) return { kind: "skills" };
+  if (isSkillsPath(file)) return { kind: "skills" };
   if (isDocumentation(file)) return { kind: "docs" };
-  if (isFullValidationPath(file)) return { kind: "full", reason: file };
+  if (isFullValidationPath(file)) return { kind: "full" };
   if (file.startsWith("apps/web/") || file.startsWith("packages/ui/")) {
     return { kind: "jobs", jobs: ["web"] };
   }
@@ -119,183 +118,136 @@ function classifyFile(file) {
     return { kind: "jobs", jobs: ["search", "gateway", "mcp"] };
   }
   if (isLockfileInput(file)) {
-    return { kind: "full", reason: file };
+    return { kind: "full" };
   }
-  return { kind: "unknown", reason: file };
+  return { kind: "unknown" };
 }
 
-export function classifyChanges(files, { forceFull = false, reason } = {}) {
+function fullValidation(files, reason, fallback = false) {
+  return {
+    full: true,
+    fallback,
+    reason: fallback ? `${reason}; falling back to full validation` : reason,
+    files,
+    jobs: { ...FULL_JOBS },
+  };
+}
+
+export function classifyChanges(
+  files = [],
+  { forceFull = false, reason, eventName } = {},
+) {
   const changed = [
-    ...new Set((files || []).map(normalizePath).filter(Boolean)),
+    ...new Set(files.map((f) => f.replace(/^\.\//, "")).filter(Boolean)),
   ];
   if (forceFull) {
-    return {
-      full: true,
-      fallback: false,
-      reason: reason || "full validation requested",
-      files: changed,
-      jobs: { ...FULL_JOBS },
-    };
+    return fullValidation(changed, reason || "full validation requested");
   }
-  if (changed.length === 0) {
-    return {
-      full: true,
-      fallback: true,
-      reason:
-        "no changed files were available; falling back to full validation",
-      files: changed,
-      jobs: { ...FULL_JOBS },
-    };
+  if (!changed.length) {
+    return fullValidation(changed, "no changed files were available", true);
   }
 
   const jobs = emptyJobs();
-  const reasons = [];
+  jobs.quality = true;
+  const workspaces = new Set();
   let sawDocs = false;
   let sawSkills = false;
-  let sawCode = false;
-
   for (const file of changed) {
     const classified = classifyFile(file);
     if (classified.kind === "full") {
-      return {
-        full: true,
-        fallback: false,
-        reason: `full validation required by ${classified.reason}`,
-        files: changed,
-        jobs: { ...FULL_JOBS },
-      };
+      return fullValidation(changed, `full validation required by ${file}`);
     }
     if (classified.kind === "unknown") {
-      return {
-        full: true,
-        fallback: true,
-        reason: `unknown path ${classified.reason}; falling back to full validation`,
-        files: changed,
-        jobs: { ...FULL_JOBS },
-      };
+      return fullValidation(changed, `unknown path ${file}`, true);
     }
-    if (classified.kind === "docs") {
-      sawDocs = true;
-      reasons.push(`${file} is documentation`);
-      continue;
+    if (classified.kind === "docs") sawDocs = true;
+    else if (classified.kind === "skills") sawSkills = true;
+    else {
+      workspaces.add(file.split("/", 2).join("/"));
+      enable(jobs, ...classified.jobs);
+      if (isLockfileInput(file)) jobs.lockfile = true;
     }
-    if (classified.kind === "skills") {
-      sawSkills = true;
-      reasons.push(`${file} is skills markdown`);
-      continue;
-    }
-    sawCode = true;
-    enable(jobs, ...classified.jobs);
-    reasons.push(`${file} -> ${classified.jobs.join(", ")}`);
-    if (isLockfileInput(file)) jobs.lockfile = true;
   }
-
-  if (!sawCode) {
-    jobs.quality = true;
-    return {
-      full: false,
-      fallback: false,
-      reason:
-        sawSkills && !sawDocs
-          ? "skills markdown only"
-          : "documentation-only change",
-      files: changed,
-      jobs,
-    };
+  if (workspaces.size && eventName === "push") {
+    return fullValidation(changed, "push includes application changes");
   }
-
-  jobs.quality = true;
-  if (changed.some(isLockfileInput)) jobs.lockfile = true;
+  let summary = `affected workspaces: ${[...workspaces].join(", ")}`;
+  if (workspaces.size === 0) {
+    summary = sawSkills ? "skills-only change" : "documentation-only change";
+    if (sawSkills && sawDocs) summary = "skills and documentation only";
+  }
   return {
     full: false,
     fallback: false,
-    reason: reasons.join("; "),
+    reason: summary,
     files: changed,
     jobs,
   };
 }
 
-function git(args, { allowFail = false } = {}) {
-  const result = spawnSync("git", args, {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    if (allowFail) return null;
-    throw new Error(
-      `git ${args.join(" ")} failed: ${result.stderr || result.stdout}`,
-    );
-  }
-  return result.stdout;
+function validSha(sha) {
+  return /^[a-f0-9]{40}$/i.test(sha) && !/^0+$/.test(sha);
 }
 
-function commitExists(rev) {
-  if (!rev) return false;
-  const result = spawnSync("git", ["cat-file", "-e", `${rev}^{commit}`], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
-  return result.status === 0;
-}
+export function listChangedFiles({
+  base,
+  head,
+  cwd = ROOT,
+  eventName = "pull_request",
+} = {}) {
+  const push = eventName === "push";
+  if (!push) head ??= "HEAD";
+  const error = (message) => ({ ok: false, files: [], error: message });
+  if (!base || !head) return error("missing Git comparison metadata");
+  if (push && (!validSha(base) || !validSha(head))) {
+    return error("invalid push SHA");
+  }
 
-export function listChangedFiles({ base, head = "HEAD" } = {}) {
-  if (!base || !head) {
-    return {
-      ok: false,
-      files: [],
-      error: "missing Git comparison metadata",
-    };
+  function git(...args) {
+    const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+    return result.status === 0 && !result.error ? result.stdout : null;
   }
-  if (!commitExists(base) || !commitExists(head)) {
-    git(["fetch", "--no-tags", "--prune", "origin", base, head], {
-      allowFail: true,
-    });
-  }
-  if (!commitExists(base) || !commitExists(head)) {
-    return {
-      ok: false,
-      files: [],
-      error: `unable to resolve comparison revisions ${base}...${head}`,
-    };
-  }
-  const mergeBase = git(["merge-base", base, head], { allowFail: true });
-  if (!mergeBase) {
-    return {
-      ok: false,
-      files: [],
-      error: `unable to compute merge-base for ${base}...${head}`,
-    };
-  }
-  const output = git(
-    ["diff", "--name-status", "-M", `${mergeBase.trim()}...${head}`],
-    { allowFail: true },
-  );
-  if (output == null) {
-    return {
-      ok: false,
-      files: [],
-      error: "git diff failed",
-    };
-  }
-  const files = [];
-  for (const line of output.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t");
-    const status = parts[0] || "";
-    if (status.startsWith("R") || status.startsWith("C")) {
-      if (parts[1]) files.push(parts[1]);
-      if (parts[2]) files.push(parts[2]);
-    } else if (parts[1]) {
-      files.push(parts[1]);
+
+  function resolveCommit(ref) {
+    const resolve = () =>
+      git(
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        `${ref}^{commit}`,
+      )?.trim();
+    let commit = resolve();
+    if (!commit && validSha(ref)) {
+      git("fetch", "--no-tags", "origin", ref);
+      commit = resolve();
     }
+    return commit;
   }
-  return { ok: true, files, error: null };
+
+  const from = resolveCommit(base);
+  const to = resolveCommit(head);
+  if (!from || !to) return error("unable to resolve comparison revisions");
+  const start = push ? from : git("merge-base", from, to)?.trim();
+  if (!start) return error("unable to compute merge-base");
+  // Report both paths of a rename, including tabs or newlines in filenames.
+  const output = git(
+    "diff",
+    "--name-only",
+    "-z",
+    "--no-renames",
+    start,
+    to,
+    "--",
+  );
+  if (output == null) return error("git diff failed");
+  return { ok: true, files: output.split("\0").filter(Boolean), error: null };
 }
 
 function parseArgs(argv) {
   const opts = {
     base: process.env.POROS_CI_BASE || "",
-    head: process.env.POROS_CI_HEAD || "HEAD",
+    head: process.env.POROS_CI_HEAD,
+    eventName: process.env.GITHUB_EVENT_NAME || "pull_request",
     files: [],
     full: false,
     reason: "",
@@ -322,7 +274,7 @@ function writeGithubOutputs(result) {
   const lines = [
     `full=${result.full}`,
     `fallback=${result.fallback}`,
-    `reason=${result.reason.replace(/\n/g, " ")}`,
+    `reason=${result.reason.replace(/[\r\n]/g, " ")}`,
     ...JOBS.map((job) => `${job}=${result.jobs[job]}`),
   ];
   appendFileSync(dest, `${lines.join("\n")}\n`);
@@ -331,46 +283,47 @@ function writeGithubOutputs(result) {
 function writeSummary(result) {
   const dest = process.env.GITHUB_STEP_SUMMARY;
   if (!dest) return;
-  const selected = JOBS.filter((job) => result.jobs[job]);
-  const skipped = JOBS.filter((job) => !result.jobs[job]);
+  const { selected, skipped } = result;
+  const reason = result.reason
+    .replace(/[\r\n]/g, " ")
+    .replace(/[\\\x60*_{}[\]()<>!|#]/g, "\\$&");
   const body = [
     "## Affected CI selection",
     "",
+    `- Trigger event: ${result.eventName}`,
     `- Full validation: ${result.full ? "yes" : "no"}`,
     `- Fallback: ${result.fallback ? "yes" : "no"}`,
-    `- Reason: ${result.reason}`,
-    `- Selected: ${selected.join(", ") || "(none)"}`,
-    `- Skipped: ${skipped.join(", ") || "(none)"}`,
+    `- Reason: ${reason}`,
+    `- Selected jobs: ${selected.join(", ") || "(none)"}`,
+    `- Skipped jobs: ${skipped.join(", ") || "(none)"}`,
     "",
   ].join("\n");
   appendFileSync(dest, body);
 }
 
-export function detectAffected(opts) {
-  if (opts.full) {
-    return classifyChanges(opts.files, {
-      forceFull: true,
-      reason: opts.reason || "full validation requested",
-    });
+function selectValidation(opts, eventName) {
+  const { files = [], full, reason } = opts;
+  if (full) return classifyChanges(files, { forceFull: true, reason });
+  if (!["push", "pull_request"].includes(eventName)) {
+    return fullValidation(files, `${eventName} validation is comprehensive`);
   }
-  if (opts.files.length > 0) {
-    return classifyChanges(opts.files);
-  }
-  const compared = listChangedFiles({ base: opts.base, head: opts.head });
-  if (!compared.ok) {
-    return classifyChanges([], {
-      forceFull: true,
-      reason: `${compared.error}; falling back to full validation`,
-    });
-  }
-  const result = classifyChanges(compared.files);
-  if (compared.files.length === 0) {
-    return classifyChanges([], {
-      forceFull: true,
-      reason: "comparison produced no files; falling back to full validation",
-    });
-  }
-  return result;
+  const diff = files.length ? { ok: true, files } : listChangedFiles(opts);
+  if (!diff.ok) return fullValidation([], diff.error, true);
+  return classifyChanges(diff.files, { eventName });
+}
+
+function report(eventName, selection) {
+  return {
+    eventName,
+    ...selection,
+    selected: JOBS.filter((job) => selection.jobs[job]),
+    skipped: JOBS.filter((job) => !selection.jobs[job]),
+  };
+}
+
+export function detectAffected(opts = {}) {
+  const eventName = opts.eventName || "pull_request";
+  return report(eventName, selectValidation(opts, eventName));
 }
 
 const isDirectRun =
@@ -380,15 +333,6 @@ const isDirectRun =
 if (isDirectRun) {
   try {
     const opts = parseArgs(process.argv.slice(2));
-    const eventName = process.env.GITHUB_EVENT_NAME || "";
-    if (
-      !opts.full &&
-      opts.files.length === 0 &&
-      (eventName === "push" || eventName === "schedule")
-    ) {
-      opts.full = true;
-      opts.reason = `${eventName} validation is comprehensive`;
-    }
     const result = detectAffected(opts);
     console.log(JSON.stringify(result, null, 2));
     writeGithubOutputs(result);
@@ -396,10 +340,10 @@ if (isDirectRun) {
     if (opts.out) writeFileSync(opts.out, JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(error);
-    const fallback = classifyChanges([], {
-      forceFull: true,
-      reason: "change detection failed; falling back to full validation",
-    });
+    const fallback = report(
+      process.env.GITHUB_EVENT_NAME || "pull_request",
+      fullValidation([], "change detection failed", true),
+    );
     writeGithubOutputs(fallback);
     writeSummary(fallback);
     process.exitCode = 1;

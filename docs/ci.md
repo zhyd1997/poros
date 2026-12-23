@@ -4,13 +4,13 @@ Poros CI is defined in [`.github/workflows/`](../.github/workflows/). Default jo
 
 ## Workflows
 
-| Workflow | Trigger | Purpose |
-| --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Push to `main`, every pull request | Affected or full validation, including Web/UI |
-| [`codeql.yml`](../.github/workflows/codeql.yml) | Push to `main`, pull requests targeting `main`, weekly schedule | CodeQL `security-extended` analysis |
-| [`load-test.yml`](../.github/workflows/load-test.yml) | Manual `workflow_dispatch` | Offline concurrent load profiles |
+| Workflow                                              | Trigger                                                         | Purpose                                       |
+| ----------------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------- |
+| [`ci.yml`](../.github/workflows/ci.yml)               | Push to `main`, every pull request                              | Affected or full validation, including Web/UI |
+| [`codeql.yml`](../.github/workflows/codeql.yml)       | Push to `main`, pull requests targeting `main`, weekly schedule | CodeQL `security-extended` analysis           |
+| [`load-test.yml`](../.github/workflows/load-test.yml) | Manual `workflow_dispatch`                                      | Offline concurrent load profiles              |
 
-Pull requests always start CI and CodeQL. There is no pull-request `paths-ignore` filter, so required checks such as `CI Result` and `CodeQL (javascript-typescript)` are produced even for Skills Markdown-only changes. Job-level selection still skips unrelated application builds, tests, and browser work.
+Every pull request starts CI. CodeQL runs independently for pull requests targeting `main`, pushes to `main`, and its weekly schedule. Neither workflow uses a pull-request `paths-ignore` filter. Skills and documentation changes still produce the applicable required checks, including `CI Result` and `CodeQL (javascript-typescript)`.
 
 Pull request runs cancel earlier in-progress runs of the same workflow for the same pull request. Different pull requests stay independent. `main` pushes and scheduled CodeQL runs use the unique run id, so a newer pending run cannot replace an older pending run. Manual load tests are not cancelled by this policy.
 
@@ -29,7 +29,11 @@ ci-result  (always; fails if detection failed, detection outputs
             was skipped, or a job was cancelled)
 ```
 
-`main` pushes always run full validation. Pull requests classify the diff against the pull request base SHA. Missing comparison data, unknown paths, workflow edits, lockfile or root manifest changes, Turborepo config, shared scripts, and TypeScript config all fall back to full validation.
+The detector checks out full history (`fetch-depth: 0`). It reports the trigger, full validation and fallback flags, reason, and selected and skipped validation groups in the log and job summary.
+
+- **Pull requests** compare the merge base of `github.event.pull_request.base.sha` and `github.sha` with `github.sha`. The detector combines all affected groups in the table below.
+- **Pushes to main** compare `github.event.before` directly with `github.sha`. This covers the net change across the entire push, including multiple commits and changes of ancestry. Only a nonempty diff consisting entirely of recognized Skills and documentation qualifies for lightweight validation. Any other change runs every group.
+- **Full validation** selects all six groups. Policy decisions such as a workflow edit, application code on main, an explicit `--full`, or a scheduled detector invocation set `fallback=false`. Unknown paths, missing comparison data, invalid or all-zero push SHAs, unavailable commits, a failed merge-base or diff, and empty results select every group with `fallback=true`. If detection itself fails or produces incomplete required outputs, `CI Result` fails.
 
 The existing job display names are unchanged so current required checks keep matching:
 
@@ -42,29 +46,41 @@ New checks are `Detect Affected Workspaces`, `Web & Shared UI`, `verify-lockfile
 
 ## Affected-workspace rules
 
-| Changed area | Validation |
-| --- | --- |
-| `apps/web/**`, `packages/ui/**`, `packages/db/**` | Web |
-| `apps/cli/**` | Search, Gateway, MCP |
-| `apps/gateway/**` | Gateway, MCP |
-| `apps/mcp-local/**`, `apps/mcp-worker/**`, `packages/mcp-server/**` | MCP |
-| `packages/core/**`, `packages/providers/**`, `packages/llm/**`, `packages/agent-runtime/**` | Search, Gateway, MCP |
-| `packages/gateway-client/**`, `packages/gateway-contracts/**` | Search, Gateway, MCP |
-| `packages/typescript-config/**`, `pnpm-lock.yaml`, root `package.json`, `pnpm-workspace.yaml`, `turbo.json`, `scripts/**`, `.github/**` | Full |
-| Documentation-only (`docs/**/*.md`, root README/CHANGELOG/LICENSE) | Quality and security only |
-| Skills Markdown only | Detect, quality/security, and `CI Result`; no application builds, tests, or browser execution |
-| Unknown paths | Full |
+Lightweight runs execute Detect Affected Workspaces, Static Quality Analysis & Security Gates, and CI Result. They skip application builds, coverage suites, browser E2E, and `verify-lockfile`. The quality job still installs with the frozen lockfile, tests CI scripts, runs quality and security scans, and performs dependency review on pull requests.
 
-Mixed diffs run the union of selected jobs. Quality and security stay enabled whenever CI starts. Lockfile verification runs when dependency manifests or the lockfile change, and during full validation.
+The detector classifies paths before applying workspace rules. It checks both sides of renames and includes deletions without opening files or resolving symlinks.
 
-CodeQL is independent of affected-workspace selection. Skills Markdown-only pull requests still run CodeQL so a required CodeQL check cannot remain pending. Analysis of executable code is unchanged.
+- **Skills** include `skills-lock.json`, `skills/**`, and `<agent>/skills/**` directly under the repository root or a workspace root (`apps/<name>/` or `packages/<name>/`). Supported agent directories are `.agents`, `.claude`, `.devin`, `.grok`, and `.ona`. All file types count, including extensionless symlinks, Markdown, scripts, tests, fixtures, and assets. For example, `apps/web/.agents/skills/tool/test.py` qualifies. `apps/web/app/skills/page.tsx` and `packages/providers/src/extraction/skills.ts` are application code.
+- **Documentation** includes `docs/**/*.md`, root `README.md`, `README.zh-CN.md`, `CHANGELOG.md`, `LICENSE`, `CODE_OF_CONDUCT.md`, and `AGENTS.md`, plus workspace-root `README.md`, `AGENTS.md`, and `BRAND-ASSETS.md`.
 
-Reproduce selection locally:
+For pull requests, quality and security always run. The table lists the additional groups. Workspace dependency manifests also select `verify-lockfile`. Adding Skills or documentation leaves those selections unchanged. For example, Skills plus Gateway code selects Gateway and MCP, and adding Web code also selects Web.
+
+| Changed area                                                                                                                                                                                       | Validation           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| `apps/web/**`, `packages/ui/**`, `packages/db/**`                                                                                                                                                  | Web                  |
+| `apps/cli/**`                                                                                                                                                                                      | Search, Gateway, MCP |
+| `apps/gateway/**`                                                                                                                                                                                  | Gateway, MCP         |
+| `apps/mcp-local/**`, `apps/mcp-worker/**`, `packages/mcp-server/**`                                                                                                                                | MCP                  |
+| `packages/core/**`, `packages/providers/**`, `packages/llm/**`, `packages/agent-runtime/**`                                                                                                        | Search, Gateway, MCP |
+| `packages/gateway-client/**`, `packages/gateway-contracts/**`                                                                                                                                      | Search, Gateway, MCP |
+| `packages/typescript-config/**`, `pnpm-lock.yaml`, root `package.json`, `pnpm-workspace.yaml`, `turbo.json`, root `tsconfig.json`, root Oxlint and Oxfmt configuration, `scripts/**`, `.github/**` | Full                 |
+| Skills, documentation, or a mix of both                                                                                                                                                            | None                 |
+| Unknown paths                                                                                                                                                                                      | Full (fallback)      |
+
+### Reproduce selection locally
 
 ```sh
-node scripts/detect-affected.mjs --files apps/web/app/page.tsx
-node scripts/detect-affected.mjs --files skills/poros/SKILL.md
-node scripts/detect-affected.mjs --base origin/main --head HEAD
+# Inspect paths without requiring them to exist.
+node scripts/detect-affected.mjs --files .devin/skills/example apps/web/skills-lock.json docs/ci.md
+node scripts/detect-affected.mjs --files skills/poros/SKILL.md apps/gateway/src/index.ts
+
+# Compare a PR branch against its merge base.
+GITHUB_EVENT_NAME=pull_request node scripts/detect-affected.mjs --base origin/main --head HEAD
+
+# Replay the main push that merged PR #63 using both full commit SHAs.
+GITHUB_EVENT_NAME=push node scripts/detect-affected.mjs \
+  --base 02db1167e00acbcd4a925d546b1f4e8578ade8d2 \
+  --head d1fc91925ee6a20694dab5a27eac9e5d4a77f8f8
 node --test scripts/*.test.mjs
 ```
 

@@ -149,3 +149,23 @@ test("incomplete detection outputs fail even when detection reports success", ()
   assert.equal(evaluation.ok, false);
   assert.match(evaluation.failures.join("\n"), /DETECT_FULL is missing/);
 });
+
+test("lightweight CI still requires quality and complete detection flags", () => {
+  const env = completeEnv({
+    SEARCH_RESULT: "skipped",
+    SEARCH_REQUIRED: "false",
+    GATEWAY_RESULT: "skipped",
+    GATEWAY_REQUIRED: "false",
+    MCP_RESULT: "skipped",
+    MCP_REQUIRED: "false",
+  });
+  assert.equal(evaluateEnv(env).ok, true);
+  for (const override of [
+    { QUALITY_RESULT: "skipped" },
+    { QUALITY_RESULT: "failure" },
+    { DETECT_FALLBACK: "" },
+    { LOCKFILE_REQUIRED: "" },
+  ]) {
+    assert.equal(evaluateEnv({ ...env, ...override }).ok, false);
+  }
+});
