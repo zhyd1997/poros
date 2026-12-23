@@ -179,6 +179,27 @@ function appendBudgetIssues(params: {
   }
 }
 
+function warnOptionalRequests(
+  adapter: ReturnType<typeof createPlannerAdapter>,
+  issues: ValidationIssue[],
+) {
+  const providerId = adapter.id;
+  const extra =
+    (adapter.discovery?.maxRequests ?? 0) +
+    (adapter.enrichment?.maxRequests ?? 0);
+  if (extra)
+    issues.push({
+      severity: "warning",
+      scope: "local",
+      provider: providerId,
+      code: "optional-provider-requests",
+      path: "providerOptions." + providerId,
+      message:
+        "Optional discovery or enrichment can send public listing URLs to the provider and consume up to " +
+        extra +
+        " additional paid requests within the same budgets. Retrieval runs first.",
+    });
+}
 function buildProviderPlanValidation(params: {
   readonly providerId: string;
   readonly input: AgentSearchInput;
@@ -231,7 +252,7 @@ function buildProviderPlanValidation(params: {
   )
     ? boundedPolicy.providerBudgets[providerId]!
     : boundedPolicy.requestBudget;
-  const budgetSufficient = effectiveBudget >= plannedUnits;
+  warnOptionalRequests(adapter, issues);
   appendBudgetIssues({
     providerId,
     plannedUnits,
@@ -248,7 +269,7 @@ function buildProviderPlanValidation(params: {
       ...(configuredScopes ? { configuredScopes } : {}),
       plannedUnits,
       effectiveBudget,
-      budgetSufficient,
+      budgetSufficient: effectiveBudget >= plannedUnits,
       upstreamFilters: Object.keys(
         pushdown.upstream,
       ) as ProviderPlanValidation["upstreamFilters"],

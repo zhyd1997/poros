@@ -226,7 +226,7 @@ export const agentSearchInputSchema = z.strictObject({
     .record(gatewayProviderIdSchema, safeProviderOptionsSchema)
     .optional()
     .describe(
-      "Optional validated provider-specific options keyed by provider ID (e.g., exa/firecrawl scopeStrategy & scopes, greenhouse boards, jobspipe sources). Never pass credentials or endpoints.",
+      "Optional validated provider-specific options keyed by provider ID (e.g., exa/firecrawl scopeStrategy & scopes, exa opt-in paid discovery and enrichment, greenhouse boards, jobspipe countryCodes, seniorities and includeTotalResults). Never pass credentials or endpoints.",
     ),
   execution: agentExecutionOverridesSchema
     .optional()

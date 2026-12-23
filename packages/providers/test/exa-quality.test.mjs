@@ -233,3 +233,66 @@ test("career and ATS seeds stay out of results, bounded one hop shares deduplica
     2,
   );
 });
+
+test("enrichment only targets Exa sources and respects confirmed data and hard mismatches", async () => {
+  const { createJobsPipeProvider } = await import("@workspace/providers");
+  const requested = [];
+  const registry = new ProviderRegistry();
+  registry.register(
+    createExaProvider(
+      { enrichment },
+      {
+        resolveCredential: () => "placeholder-key",
+        fetch: async (endpoint, init) => {
+          if (endpoint.endsWith("/search"))
+            return Response.json({ results: [row] });
+          requested.push(...JSON.parse(init.body).urls);
+          return Response.json(
+            success(url, {
+              remoteEligible: true,
+              company: "Other",
+              publishedAt: "2025-02-02",
+              seniority: "senior",
+            }),
+          );
+        },
+      },
+    ),
+  );
+  registry.register(
+    createJobsPipeProvider(
+      { sandbox: true },
+      {
+        fetch: async () =>
+          Response.json({
+            data: [
+              {
+                id: 1,
+                job_title: title,
+                company: "Original",
+                remote: false,
+                final_url: url,
+                date_posted: "2025-03-05T09:00:00Z",
+              },
+              { id: 2, job_title: title, final_url: second.url },
+            ],
+          }),
+      },
+    ),
+  );
+  const engine = new SearchEngine(registry);
+  const opts = { providers: ["exa", "jobspipe"] };
+  const rejected = await engine.search(
+    { query: title, filters: { remote: true } },
+    opts,
+  );
+  assert.equal(rejected.opportunities.length, 0);
+  assert.deepEqual(requested, []);
+  const mixed = await engine.search({ query: title }, opts);
+  assert.deepEqual(requested, [url]);
+  const { job } = mixed.opportunities.find((o) => o.job.sources.length === 2);
+  assert.equal(job.remoteEligible, false);
+  assert.equal(job.company, "Original");
+  assert.equal(job.publishedAt, "2025-03-05T09:00:00Z");
+  assert.equal(job.fieldStates.seniority, "inferred");
+});
