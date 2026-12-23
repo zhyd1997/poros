@@ -356,6 +356,8 @@ Poros 采用 MIT 许可，可端到端自托管：
 
 离线基准测试：[`docs/benchmarks.md`](docs/benchmarks.md)（`pnpm bench:offline`）。
 
+运行 `pnpm eval:search` 可在本地评估 13 组合成场景，无需 API 密钥。JobsPipe 支持显式指定职位所在国家、资历、公司、排除词及上游总数。Exa 招聘子页发现和结构化信息补全默认关闭，开启后会占用现有请求预算并可能产生额外费用。抽取结果仅作为推断，远程职位的办公地点不能证明雇佣资格。参见[搜索质量与历史回放](docs/search-quality.md)。
+
 Wrangler 不会把顶层变量或 KV 绑定自动复制到具名环境。启用 OAuth 时，必须在 `env.production` 中设置生产 issuer、audience 和 `OAUTH_KV`。仓库里的生产模板在此之前保持 Bearer。
 
 本仓库**不**宣传已上线的托管商业 Poros 服务。请使用自有 Workers（或本地运行）与自有上游 Provider 账户进行部署。

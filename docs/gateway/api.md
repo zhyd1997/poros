@@ -194,3 +194,7 @@ When an opportunity carries internal cleaned description text beyond the 2,000-c
 | `mock` | `search` | None | Local dev/test only (`GATEWAY_ENABLE_MOCK_PROVIDER=true`; forcibly disabled in production) |
 | `openai-compatible` | `expand` | `SECRET_OPENAI_API_KEY` | Opt-in only when `GATEWAY_LLM_POLICY_JSON` enables fixed origin + `allowedModels` |
 | `hiringcafe` | N/A | N/A | Blocked / deferred |
+
+## Optional Exa follow-ups
+
+Upgrade the Gateway before enabling [provider follow-ups](../search-quality.md). Each internal `input.followUp` runs as a separate authorized Exa `search` operation through the existing Bearer or delegation path. The Gateway validates options, batch size and URL safety before reserving quota. Enrichment reserves `base × (1 + URL count)`. Discovery reserves `base × seed count × (1 + configured subpages per seed)`. Reservations are conservative even when the page cap reduces fan-out. These units are independent of dollar estimates. Client-facing MCP arguments contain only provider settings. Snapshot collection runs separately in local evaluation tooling.

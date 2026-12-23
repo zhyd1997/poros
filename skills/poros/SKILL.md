@@ -26,7 +26,7 @@ For an OAuth connection, let the host handle browser consent and refresh. Discov
 Inspect your available host context/memory for:
 - Target role titles and seniority level
 - Core technical skills and stack
-- Employment types (`full-time`, `part-time`, `contract`, `freelance`, `contract-to-hire`, `paid-open-source`)
+- Employment types (`full-time`, `part-time`, `contract`, `internship`, `temporary`, `freelance`, `contract-to-hire`, `paid-open-source`)
 - Geographic eligibility, allowed countries/regions, exclusions, and remote-work requirements
 - Timezone and working-hour overlap preferences
 - Visa sponsorship requirements
@@ -52,6 +52,7 @@ Build the search payload using exact Core fields:
   - Use `unknownPolicy: "strict"` (default) for balanced precision (pushes `publishedFrom`/`publishedUntil` upstream on supported providers and verifies locally), or `"confirmed-only"` when only explicitly verified facts are acceptable.
 - `preferences`: soft ranking signals (`mode: "augment"` default, `skills`, `employmentTypes`, `locations`, `geoRestrictions`, `remote`, `visaSponsorship`, `timezones`, `workingHourOverlap`, `seniority`, `prefer*`, `weights`).
 - `providerOptions`:
+  - Use JobsPipe provider constraints only for explicit hard requirements. Exa `discovery` and `enrichment` are off by default and can incur extra charges and URL processing. Check `optionNames`, authorization, remaining budget and the request mapping reference first.
   - For web discovery providers (`exa`, `firecrawl`): choose appropriate `scopes` from `["ats", "career-sites", "job-boards", "community", "open-source", "web", "custom"]`.
   - Use `scopeStrategy: "combined"` (default, 1 request per query) for low-budget discovery, or `scopeStrategy: "per-scope"` when you want dedicated coverage per scope — ensuring `execution.providerBudgets.<id>` (and `execution.totalRequestBudget`) is at least the number of configured scopes.
 - `execution`: set conservative `maxResults` (e.g. `10`–`15` per batch), `requestBudget`, `providerBudgets`, and `totalRequestBudget` within host limits. Where supported by host/Gateway limits (e.g. `serpapi` up to `20000` ms), Poros automatically applies bounded per-provider timeouts without inflating fast providers; you may also pass `execution.providerTimeouts` within `providerMaxTimeoutMs`.

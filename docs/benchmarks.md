@@ -2,6 +2,8 @@
 
 Poros ships a lightweight, reproducible offline benchmark harness for engineering baselines. It uses synthetic in-process providers only and never issues paid upstream API requests.
 
+For labeled provider responses, field coverage and Snapshot replay, see the [search quality evaluation](search-quality.md).
+
 ## Run
 
 ```sh

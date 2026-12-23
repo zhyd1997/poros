@@ -116,3 +116,7 @@ pnpm --filter @workspace/mcp-worker exec wrangler kv namespace create OAUTH_KV -
 `token:generate` prints a new token once. Store only `tokenSha256` in `GATEWAY_PRINCIPALS_JSON`.
 
 Related procedures: [Gateway operations](gateway/operations.md), [OAuth rollout](oauth.md), [troubleshooting](troubleshooting.md).
+
+## Per-search options
+
+No Worker settings are required for [JobsPipe constraints or optional Exa discovery and enrichment](search-quality.md). Set these under `providerOptions.<id>` in MCP or `providers.<id>.options` in CLI configuration. Neither Exa feature runs by default. The local evaluation script alone reads `POROS_ALLOW_PAID_EVAL`.

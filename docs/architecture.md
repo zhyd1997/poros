@@ -119,7 +119,7 @@ Quality engineering gates (coverage, static complexity, property-based testing, 
 
 - **Search request** (`searchRequestSchema`):
   - `query`: required non-empty search text.
-  - `filters`: optional `locations`, `geoRestrictions`, `employmentTypes` (`full-time`, `part-time`, `contract`, `freelance`, `contract-to-hire`, `paid-open-source`), `remote`, `visaSponsorship`, `language`, `includeKeywords`, `excludeKeywords`, `publishedFrom`, `publishedUntil`, and `unknownPolicy` (`"strict"` default, `"confirmed-only"`, or `"include"`).
+  - `filters`: optional `locations`, `geoRestrictions`, `employmentTypes` (`full-time`, `part-time`, `contract`, `internship`, `temporary`, `freelance`, `contract-to-hire`, `paid-open-source`), `remote`, `visaSponsorship`, `language`, `includeKeywords`, `excludeKeywords`, `publishedFrom`, `publishedUntil`, and `unknownPolicy` (`"strict"` default, `"confirmed-only"`, or `"include"`).
   - `preferences`: optional `mode` (`"augment"` default or `"replace"`), `skills`, `employmentTypes`, `locations`, `geoRestrictions`, `remote`, `visaSponsorship`, `timezones`, `workingHourOverlap`, `seniority`, `preferRecent`, `preferQueryRelevance`, `preferTitleRelevance`, `preferEvidenceQuality`, `preferSourceReliability`, `preferEligibilityCertainty`, and `weights` (positive finite weights per criterion, including `titleRelevance` and `eligibilityCertainty`).
 - **Job opportunity** (`jobOpportunitySchema`):
   - Captures `title`, `company`, `excerpt`, `locations`, `remoteEligible`, `geoRestrictions`, `employmentTypes`, `salary` (`min`, `max`, `currency`, `period`), `requiredSkills`, `publishedAt`, `updatedAt`, `applicationUrl`, `visaSponsorship`, `timezones`, `workingHourOverlap`, `seniority`, `language`, `fieldStates`, and `sources` (`provider`, `url`, `postingId`, `retrievedAt`, `evidence[]`).
@@ -195,3 +195,7 @@ Poros strictly separates **untrusted search requests** (`SearchRequest`: query, 
 
 - Untrusted callers must never select arbitrary `baseUrl` origins or `credentialEnvVar` names. Local CLI users may customize OpenAI-compatible endpoints via local config, while hosted Gateways should pass `deps.hostPolicy` (`OpenAICompatibleHostPolicy`: `allowedBaseUrlOrigins`, `allowedCredentialEnvVars`) to `createOpenAICompatibleQueryExpander` and clamp caller policies with `enforceExecutionPolicyBounds(policy, HOSTED_EXECUTION_BOUNDS)`.
 - Credentials stay strictly in runtime resolvers (`resolveCredential`), never in request or provider config schemas, and secret redaction inspects both user-facing fields and bounded internal searchable content. Retrieved job text is sanitized untrusted display data. [Roadmap](roadmap.md)
+
+## Optional provider follow-ups
+
+After ordinary collection, Core schedules one-hop discovery from bounded seed lists. It deduplicates all candidates, ranks preliminary matches allowing unknowns, applies inferred observations to missing fields, then runs configured publication verification and the original final filters and ranking. The same page scheduler, provider executor and shared deadline govern follow-ups. Only provider adapters interpret HTTP payloads. The Gateway transports validated seeds and observations separately from job rows. See [search quality](search-quality.md).

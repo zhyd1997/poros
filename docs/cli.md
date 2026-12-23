@@ -35,7 +35,7 @@ poros search --config ./search.json --format json
 - `--since DURATION`: Require `publishedAt` within `Nm`, `Nh`, or `Nd` of invocation time.
 - `--remote`: Require confirmed remote eligibility (or mark unknowns `uncertain` with `--include-unknown`).
 - `--location VALUE`: Comma-separated location filter.
-- `--employment-type TYPES`: Comma-separated types (`full-time`, `part-time`, `contract`, `freelance`, `contract-to-hire`, `paid-open-source`).
+- `--employment-type TYPES`: Comma-separated types (`full-time`, `part-time`, `contract`, `internship`, `temporary`, `freelance`, `contract-to-hire`, `paid-open-source`).
 - `--visa-sponsorship`: Require visa sponsorship.
 - `--include-unknown`: Switch `filters.unknownPolicy` from `"strict"` to `"include"` so candidates with unknown, conflicting, or inferred eligibility are retained and explicitly tagged `uncertain`.
 - `--confirmed-only`: Switch `filters.unknownPolicy` to `"confirmed-only"` so only confirmed filter matches pass (excluding inferred matches as well as unknown/conflicting fields).
@@ -137,3 +137,21 @@ With `--format json`, stdout contains exactly one versioned JSON document (`sche
 | 130  | Interrupted by SIGINT. Active searches receive cancellation.                                                                              |
 
 Run `pnpm --filter poros-cli... test` for the CLI subprocess tests and all search library tests offline.
+
+## Optional search quality settings
+
+Save this as `search.json` and run `pnpm poros config validate --config search.json` offline. Running `pnpm poros search --config search.json --format json` can spend credits.
+
+```json
+{
+  "schemaVersion": 1,
+  "request": { "query": "Software Engineer", "filters": { "locations": ["Singapore"] } },
+  "providers": {
+    "jobspipe": { "enabled": true, "options": { "countryCodes": ["SG"], "includeTotalResults": true } },
+    "exa": { "enabled": true, "options": { "enrichment": { "enabled": true, "maxCandidates": 3 } } }
+  },
+  "execution": { "requestBudget": 2, "totalRequestBudget": 4 }
+}
+```
+
+[JobsPipe constraints and Exa discovery, costs and privacy](search-quality.md) apply equally to Direct and Gateway execution.
