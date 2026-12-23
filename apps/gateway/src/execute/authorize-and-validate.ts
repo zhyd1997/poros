@@ -1,3 +1,7 @@
+import {
+  containsAnySecret,
+  normalizeSecrets,
+} from "@workspace/gateway-contracts";
 import type { Context } from "hono";
 import { authorizeProviderOperation } from "../auth/authorize.js";
 import { jsonGatewayError } from "../http-error.js";
@@ -23,6 +27,14 @@ function validateOperationInput(
   const runtimeConfig = c.get("runtimeConfig");
   if (execRequest.operation === "search") {
     try {
+      if (
+        containsAnySecret(
+          execRequest.input.followUp,
+          normalizeSecrets([c.get("rawToken")]),
+        )
+      ) {
+        throw new TypeError("Invalid follow-up URL");
+      }
       validateGatewaySearchInput({
         providerId,
         input: execRequest.input,

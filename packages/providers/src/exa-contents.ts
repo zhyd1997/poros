@@ -72,6 +72,8 @@ function parseFields(
         fields.applicationUrl = null;
       else fields.applicationUrl = link.href;
     }
+    if (fields.listingAvailability === "unknown")
+      fields.listingAvailability = null;
     if (fields.salary?.min == null && fields.salary?.max == null)
       fields.salary = null;
     return { url, fields };
@@ -111,6 +113,8 @@ export async function runContents(
     return fail(page, "exa", "invalid-request");
   const key = await prepareKeyedSearch("exa", ["EXA_API_KEY"], ctx, deps, page);
   if (!key) return page;
+  if (urls.some((url) => url.includes(key)))
+    return fail(page, "exa", "invalid-request");
   const subpages = discovery
     ? Math.min(cfg.discovery!.subpages, Math.floor(ctx.limit / urls.length))
     : 0;

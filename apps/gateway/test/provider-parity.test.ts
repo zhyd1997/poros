@@ -1228,6 +1228,8 @@ it("runs Exa follow-ups through Gateway authorization and reserves quota for eve
   for (const url of [
     "https://127.0.0.1/jobs",
     "https://example.com/jobs?token=secret",
+    "https://example.com/jobs/" + GATEWAY_TOKEN,
+    "https://example.com/jobs/" + DIRECT_ENV.EXA_API_KEY,
   ]) {
     await expect(
       client.executeSearch("exa", {

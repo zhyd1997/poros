@@ -73,14 +73,14 @@ function applyObservation(
   const { fields } = observation;
   for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
     const value = fields[key];
-    if (value == null || !hasKnownValue(value) || !missing(job, key)) continue;
-    if (key === "publishedAt") {
-      if (!setDate(job, fields.publishedAt!, reference)) continue;
-    } else if (key === "listingAvailability") {
-      // A model's availability claim is evidence only.
-      if (value === "unknown") continue;
-    } else Object.assign(job, { [key]: value });
-    (job.fieldStates ??= {})[key] = "inferred";
+    if (!hasKnownValue(value) || !missing(job, key)) continue;
+    if (key === "publishedAt" && !setDate(job, fields.publishedAt!, reference))
+      continue;
+    // A model's availability claim is evidence only.
+    if (key !== "listingAvailability") {
+      if (key !== "publishedAt") Object.assign(job, { [key]: value });
+      (job.fieldStates ??= {})[key] = "inferred";
+    }
     source.evidence.push({
       field: key,
       excerpt: "Structured extraction: " + JSON.stringify(value).slice(0, 200),
@@ -109,11 +109,20 @@ function selectTargets(
   const seen = new Set<string>();
   for (const { job } of preliminary.opportunities) {
     if (!needsDetails(job, request)) continue;
-    const url = job.sources.find(
+    const source = job.sources.find(
       (s) => s.provider === provider.id && policy.accepts(s.url),
-    )?.url;
-    const canonical = url && canonicalPostingUrl(url);
-    if (!url || !canonical || seen.has(canonical)) continue;
+    );
+    if (!source) continue;
+    const { url } = source;
+    // A classified recruitment post may use a permalink outside known ATS paths.
+    const canonical =
+      canonicalPostingUrl(url) ??
+      (source.evidence.some(
+        (e) => e.field === "candidate_kind" && e.excerpt === "recruitment-post",
+      )
+        ? url
+        : null);
+    if (!canonical || seen.has(canonical)) continue;
     seen.add(canonical);
     targets.set(url, job);
     if (targets.size >= policy.maxCandidates) break;
