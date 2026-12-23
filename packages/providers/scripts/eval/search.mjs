@@ -72,27 +72,44 @@ async function run({ name, request, rows, duplicate, labels }) {
   });
   return { name, result, labels };
 }
+function differences(candidate, before) {
+  return Object.fromEntries(
+    Object.entries(candidate).map(([key, value]) => [
+      key,
+      value == null || before[key] == null
+        ? null
+        : Number((value - before[key]).toFixed(4)),
+    ]),
+  );
+}
 const report = evaluate(await Promise.all(cases.map(run)));
 if (values.baseline) {
   const before = JSON.parse(readFileSync(values.baseline, "utf8"));
   if (before.version !== report.version || before.k !== report.k)
     throw new Error("Incompatible baseline");
-  report.delta = Object.fromEntries(
-    Object.entries(report.metrics).map(([key, v]) => [
+  report.delta = differences(report.metrics, before.metrics);
+  report.coverageDelta = Object.fromEntries(
+    Object.entries(report.coverage).map(([key, states]) => [
       key,
-      v == null || before.metrics[key] == null
-        ? null
-        : Number((v - before.metrics[key]).toFixed(4)),
+      differences(states, before.coverage[key]),
     ]),
   );
 }
 if (values.json) console.log(JSON.stringify(report, null, 2));
 else {
   console.log("Synthetic search @" + report.k + " (null = unavailable)");
-  console.table({
-    candidate: report.metrics,
-    ...(report.delta ? { delta: report.delta } : {}),
-  });
+  console.table(
+    Object.fromEntries(
+      Object.entries(report.metrics).map(([key, candidate]) => [
+        key,
+        { candidate, ...(report.delta ? { delta: report.delta[key] } : {}) },
+      ]),
+    ),
+  );
   console.table(report.coverage);
+  if (report.coverageDelta) {
+    console.log("Coverage change from baseline");
+    console.table(report.coverageDelta);
+  }
   console.table(report.scenarios);
 }

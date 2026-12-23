@@ -23,6 +23,9 @@ test("offline evaluation reproduces the baseline and compares deterministic cand
   );
   assert.ok(enhanced.delta.relevant > 0);
   assert.equal(enhanced.metrics.estimatedUSD, null);
+  assert.equal(enhanced.delta.usdPerRelevant, null);
+  assert.ok(enhanced.coverageDelta.remoteEligible.inferred > 0);
+  assert.equal(enhanced.coverageDelta.remoteEligible.confirmed, 0);
 });
 test("Snapshot fails closed before dispatch, preserves omissions and replays only sanitized fields", async () => {
   const opts = { snapshot: "2026-10-01", maxUsd: 0.02, type: "lite" };
