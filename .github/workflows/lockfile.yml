@@ -3,7 +3,7 @@ name: Lockfile
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - "package.json"
       - "apps/*/package.json"
       - "packages/*/package.json"
@@ -14,16 +14,7 @@ on:
       - ".github/actions/setup-workspace/**"
       - ".github/workflows/lockfile.yml"
   pull_request:
-    paths:
-      - "package.json"
-      - "apps/*/package.json"
-      - "packages/*/package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".npmrc"
-      - "patches/**"
-      - ".github/actions/setup-workspace/**"
-      - ".github/workflows/lockfile.yml"
+    paths: *paths
 
 permissions:
   contents: read

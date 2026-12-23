@@ -31,7 +31,7 @@ Job display names:
 
 ## Path filters
 
-Pull requests and `main` pushes use the same path lists. Positive patterns come first. Later `!` patterns exclude Skills, Skills lockfiles, and documentation. A workflow runs when at least one changed file matches a remaining positive pattern.
+Pull requests and `main` pushes use the same path lists. Each workflow defines that list once with a YAML anchor and reuses it with an alias. Positive patterns come first. Later `!` patterns exclude workspace Skills, Skills lockfiles, and workspace documentation that would otherwise match a positive path. A workflow runs when at least one changed file matches a remaining positive pattern.
 
 GitHub evaluates `paths` in order:
 
@@ -39,16 +39,17 @@ GitHub evaluates `paths` in order:
 - A later positive pattern can include a path again.
 - The same event cannot use both `paths` and `paths-ignore`.
 
-Application workflows exclude these Skills and documentation paths:
+Root Skills and documentation paths such as `skills/**`, `.agents/skills/**`, `skills-lock.json`, `docs/**/*.md`, and root `README.md` never match the application path allowlists, so those workflows do not list them as exclusions.
 
-- `skills/**`, `.agents/skills/**`, `.claude/skills/**`, `.devin/skills/**`, `.grok/skills/**`, `.ona/skills/**`
+Application workflows keep only exclusions that can intersect a positive path:
+
 - `apps/*/.agents/skills/**`, `apps/*/.claude/skills/**`, `packages/*/.agents/skills/**`, `packages/*/.claude/skills/**`
-- `skills-lock.json`, `apps/*/skills-lock.json`, `packages/*/skills-lock.json`
-- `docs/*.md`, `docs/**/*.md`
-- Root `README.md`, `README.zh-CN.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE`, `CODE_OF_CONDUCT.md`
+- `apps/*/skills-lock.json`, `packages/*/skills-lock.json`
 - Workspace `README.md`, `AGENTS.md`, and `BRAND-ASSETS.md`
 
 `apps/web/.agents/skills/**`, `apps/web/.claude/skills/**`, and `apps/web/skills-lock.json` do not start Web. Nested application files such as `apps/web/app/skills/page.tsx` and `packages/providers/src/extraction/skills.ts` still start the matching application workflow.
+
+Quality & Security runs `node --test scripts/*.test.mjs`, including `scripts/security-scan.test.mjs`. Changing `scripts/security-scan.mjs` therefore re-runs those regression tests without starting Search Engine.
 
 Quality & Security has no path filter. It runs for Skills-only and documentation-only changes and can serve as a stable required check. CodeQL keeps its original event conditions and also has no path filter.
 
@@ -82,7 +83,7 @@ Search, Gateway, and MCP watch the coverage runner. MCP also watches Chrome reso
 
 1. Add the workspace path to every workflow whose jobs build, typecheck, lint, or test that workspace or a dependent app.
 2. Keep the same path list on `push` and `pull_request`.
-3. Put Skills and documentation exclusions after the positive patterns.
+3. Put workspace Skills and documentation exclusions after the positive patterns. Root Skills and docs paths do not need exclusions unless a positive pattern can match them.
 4. Add the workspace `package.json` to Lockfile through the existing `apps/*/package.json` or `packages/*/package.json` patterns.
 5. If the new workspace needs a new job, add a dedicated workflow rather than restoring a shared detector.
 
