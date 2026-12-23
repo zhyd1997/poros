@@ -1,0 +1,93 @@
+name: Search Engine
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "apps/cli/**"
+      - "packages/core/**"
+      - "packages/providers/**"
+      - "packages/llm/**"
+      - "packages/agent-runtime/**"
+      - "packages/gateway-client/**"
+      - "packages/gateway-contracts/**"
+      - "packages/typescript-config/**"
+      - "scripts/coverage.mjs"
+      - "scripts/coverage-thresholds.json"
+      - "scripts/coverage.test.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "turbo.json"
+      - "tsconfig.json"
+      - ".npmrc"
+      - ".oxlintrc.json"
+      - ".oxlintrc.quality.json"
+      - ".oxfmtrc.json"
+      - ".github/actions/**"
+      - ".github/workflows/search.yml"
+      - "!apps/*/.agents/skills/**"
+      - "!apps/*/.claude/skills/**"
+      - "!packages/*/.agents/skills/**"
+      - "!packages/*/.claude/skills/**"
+      - "!apps/*/skills-lock.json"
+      - "!packages/*/skills-lock.json"
+      - "!apps/*/README.md"
+      - "!apps/*/AGENTS.md"
+      - "!apps/*/BRAND-ASSETS.md"
+      - "!packages/*/README.md"
+      - "!packages/*/AGENTS.md"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  search-engine:
+    name: Standalone Search Engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
+
+      - name: Build search libraries and CLI
+        run: pnpm --filter poros-cli... build
+
+      - name: Typecheck search libraries and CLI
+        run: pnpm --filter poros-cli... typecheck
+
+      - name: Lint search libraries and CLI
+        run: pnpm --filter poros-cli... lint
+
+      - name: Run offline unit, contract, PBT, and CLI subprocess tests with coverage gates
+        run: node scripts/coverage.mjs --group search-engine
+
+      - name: Upload search-engine coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-search-engine
+          path: |
+            coverage/summary-search-engine.json
+            packages/core/coverage
+            packages/providers/coverage
+            packages/llm/coverage
+            apps/cli/coverage
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Offline end-to-end CLI smoke check
+        run: |
+          pnpm poros --version
+          pnpm poros providers list --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (d.schemaVersion !== 1 || !Array.isArray(d.providers) || d.providers.length < 10) process.exit(1);'
+          pnpm poros search "Frontend" --providers mock --format json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (d.schemaVersion !== 1 || d.metadata.status !== "complete" || d.opportunities.length !== 2) process.exit(1);'

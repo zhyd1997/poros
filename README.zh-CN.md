@@ -9,7 +9,8 @@ Poros（πόρος —— 古希腊语，意为*通道*、*资源*或*出路*）
 本地搜索不依赖数据库、Web 服务或 LLM Key。Cloudflare Workers 仅用于可选的远程 MCP 与凭证隔离；CLI 与离线使用并不需要它们。
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/zhyd1997-poros-hzcg9u?variant=verified)](https://m8ven.ai/mcp/zhyd1997-poros-hzcg9u?s=readme)
-[![CI](https://github.com/zhyd1997/poros/workflows/CI/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/ci.yml)
+[![Quality & Security](https://github.com/zhyd1997/poros/actions/workflows/quality.yml/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/quality.yml)
+[![CodeQL](https://github.com/zhyd1997/poros/actions/workflows/codeql.yml/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.5.4-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
@@ -429,6 +430,6 @@ pnpm lint
 pnpm typecheck
 ```
 
-贡献约定见 [`AGENTS.md`](AGENTS.md)。质量工程文档见 [`docs/quality/overview.md`](docs/quality/overview.md)。架构与 Provider 文档见 [`docs/`](docs/)。
+贡献约定见 [`AGENTS.md`](AGENTS.md)。CI 架构见 [`docs/ci.md`](docs/ci.md)。质量工程文档见 [`docs/quality/overview.md`](docs/quality/overview.md)。架构与 Provider 文档见 [`docs/`](docs/)。
 
 **许可证：** [MIT](LICENSE) © Yadong (Adam) Zhang

@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import {
   evaluateAuditGates,
   parsePnpmAuditOutput,
-} from "../../../scripts/security-scan.mjs";
+} from "./security-scan.mjs";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function validCounts(overrides = {}) {
   return { critical: 0, high: 0, moderate: 0, low: 0, info: 0, ...overrides };

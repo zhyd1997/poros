@@ -1,0 +1,79 @@
+name: Web
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "apps/web/**"
+      - "packages/ui/**"
+      - "packages/db/**"
+      - "packages/typescript-config/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "turbo.json"
+      - "tsconfig.json"
+      - ".npmrc"
+      - ".oxlintrc.json"
+      - ".oxlintrc.quality.json"
+      - ".oxfmtrc.json"
+      - ".github/actions/**"
+      - ".github/workflows/web.yml"
+      - "!apps/*/.agents/skills/**"
+      - "!apps/*/.claude/skills/**"
+      - "!packages/*/.agents/skills/**"
+      - "!packages/*/.claude/skills/**"
+      - "!apps/*/skills-lock.json"
+      - "!packages/*/skills-lock.json"
+      - "!apps/*/README.md"
+      - "!apps/*/AGENTS.md"
+      - "!apps/*/BRAND-ASSETS.md"
+      - "!packages/*/README.md"
+      - "!packages/*/AGENTS.md"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web:
+    name: Web & Shared UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
+
+      - name: Cache Next.js build artifacts
+        uses: actions/cache@v6
+        with:
+          path: apps/web/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/**', 'packages/ui/**', 'packages/db/**') }}
+          restore-keys: |
+            nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Lint web and shared UI
+        run: pnpm --filter web --filter @workspace/ui lint
+
+      - name: Generate Prisma Client
+        run: pnpm --filter @workspace/db db:generate
+
+      - name: Typecheck web and shared UI
+        run: |
+          pnpm --filter web typecheck
+          pnpm --filter @workspace/ui exec tsc --noEmit
+
+      - name: Run landing page, directory, logo, and hero tests
+        run: pnpm --filter web test
+
+      - name: Build the Next.js production bundle
+        run: pnpm --filter web build

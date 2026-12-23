@@ -1,0 +1,94 @@
+name: Gateway
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "apps/gateway/**"
+      - "apps/cli/**"
+      - "packages/core/**"
+      - "packages/providers/**"
+      - "packages/llm/**"
+      - "packages/agent-runtime/**"
+      - "packages/gateway-client/**"
+      - "packages/gateway-contracts/**"
+      - "packages/typescript-config/**"
+      - "scripts/coverage.mjs"
+      - "scripts/coverage-thresholds.json"
+      - "scripts/coverage.test.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "turbo.json"
+      - "tsconfig.json"
+      - ".npmrc"
+      - ".oxlintrc.json"
+      - ".oxlintrc.quality.json"
+      - ".oxfmtrc.json"
+      - ".github/actions/**"
+      - ".github/workflows/gateway.yml"
+      - "!apps/*/.agents/skills/**"
+      - "!apps/*/.claude/skills/**"
+      - "!packages/*/.agents/skills/**"
+      - "!packages/*/.claude/skills/**"
+      - "!apps/*/skills-lock.json"
+      - "!packages/*/skills-lock.json"
+      - "!apps/*/README.md"
+      - "!apps/*/AGENTS.md"
+      - "!apps/*/BRAND-ASSETS.md"
+      - "!packages/*/README.md"
+      - "!packages/*/AGENTS.md"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gateway:
+    name: Trusted Provider Gateway (Offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
+
+      - name: Build Gateway dependencies and validate Worker bundle (dry run)
+        run: |
+          pnpm --filter poros-cli... --filter @workspace/gateway build
+          pnpm --filter @workspace/gateway exec wrangler deploy --dry-run --env production --outdir dist
+
+      - name: Typecheck Gateway and shared contracts
+        run: |
+          pnpm --filter @workspace/gateway-client... --filter @workspace/gateway typecheck
+
+      - name: Lint Gateway and shared contracts
+        run: |
+          pnpm --filter @workspace/gateway-client... --filter @workspace/gateway lint
+
+      - name: Run offline Gateway contract, client, and Workers Vitest suites with coverage gates
+        run: node scripts/coverage.mjs --group gateway
+
+      - name: Upload gateway coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-gateway
+          path: |
+            coverage/summary-gateway.json
+            packages/gateway-contracts/coverage
+            packages/gateway-client/coverage
+            apps/gateway/coverage
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Run offline CLI-to-local-Worker E2E parity check
+        run: pnpm --filter @workspace/gateway test:e2e

@@ -1,0 +1,41 @@
+name: Quality & Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality-and-security:
+    name: Static Quality Analysis & Security Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-workspace
+
+      - name: Run CI script regression tests
+        run: node --test scripts/*.test.mjs
+
+      - name: Run static complexity, coupling, and circular dependency gates
+        run: pnpm analyze:quality
+
+      - name: Run dependency audit, secret scan, and static security gates
+        run: pnpm security:scan
+
+      - name: Dependency Review (Pull Requests)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high
