@@ -16,6 +16,8 @@ import {
   normalizeResultForParity,
   createTestGatewayClient,
   jsonRes,
+  classifyDiscoveryScope,
+  parseDiscoveryRequestBody,
 } from "./provider-parity-helpers.js";
 
 describe("Direct/Gateway scope-aware scheduling parity", () => {
@@ -42,27 +44,9 @@ describe("Direct/Gateway scope-aware scheduling parity", () => {
             });
           }
 
-          const body = JSON.parse(String(init?.body ?? "{}")) as {
-            query?: string;
-            includeDomains?: string[];
-          };
+          const body = parseDiscoveryRequestBody(init);
           const q = body.query ?? "";
-          const isAts =
-            body.includeDomains?.includes("boards.greenhouse.io") ||
-            q.includes("greenhouse.io");
-          const isBoards =
-            body.includeDomains?.includes("wellfound.com") ||
-            q.includes("wellfound.com");
-          const isOss =
-            body.includeDomains?.includes("algora.io") ||
-            q.includes("algora.io");
-          const scopeLabel = isAts
-            ? "ats"
-            : isBoards
-              ? "job-boards"
-              : isOss
-                ? "open-source"
-                : "combined";
+          const scopeLabel = classifyDiscoveryScope(body);
           tracker.push(
             `${scopeLabel}:${q.includes("UI Systems") ? "expanded" : "orig"}`,
           );

@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import type { SearchResult } from "@workspace/core";
-import { jsonRes } from "../provider-parity-helpers.js";
+import { jsonRes, requestTargetsDomain } from "../provider-parity-helpers.js";
 
 export const parityErrorScopeOpts = {
   scopeStrategy: "per-scope" as const,
@@ -89,8 +89,7 @@ export const parityErrorScenarios: {
     name: "HTTP 400 upstream bad request maps to non-retryable invalid-request and isolates to scope",
     policy: { retries: 2, requestBudget: 4 },
     responder: (_callIndex, init) => {
-      const body = typeof init?.body === "string" ? init.body : "";
-      return body.includes("boards.greenhouse.io")
+      return requestTargetsDomain(init, "boards.greenhouse.io")
         ? new Response("Bad Request", { status: 400 })
         : jsonRes({
             results: [
@@ -114,8 +113,7 @@ export const parityErrorScenarios: {
     name: "Retryable HTTP 503 isolates to scope while second scope succeeds",
     policy: { retries: 1, requestBudget: 4 },
     responder: (_callIndex, init) => {
-      const body = typeof init?.body === "string" ? init.body : "";
-      return body.includes("boards.greenhouse.io")
+      return requestTargetsDomain(init, "boards.greenhouse.io")
         ? new Response("Service Unavailable", { status: 503 })
         : jsonRes({
             results: [
@@ -188,8 +186,7 @@ export const parityErrorScenarios: {
     name: "HTTP 408 upstream timeout retries once and maps to timeout",
     policy: { retries: 1, requestBudget: 4 },
     responder: (_callIndex, init) => {
-      const body = typeof init?.body === "string" ? init.body : "";
-      return body.includes("boards.greenhouse.io")
+      return requestTargetsDomain(init, "boards.greenhouse.io")
         ? new Response("Request Timeout", { status: 408 })
         : jsonRes({ results: [] });
     },

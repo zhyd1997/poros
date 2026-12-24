@@ -68,11 +68,11 @@ export function completionUrl(body: string) {
   if (!href) throw new Error("missing continue link");
   return new URL(
     href
-      .replaceAll("&amp;", "&")
       .replaceAll("&quot;", '"')
       .replaceAll("&#39;", "'")
       .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">"),
+      .replaceAll("&gt;", ">")
+      .replaceAll("&amp;", "&"),
   );
 }
 

@@ -184,3 +184,81 @@ export function jsonRes(
     headers: { "Content-Type": "application/json", ...headers },
   });
 }
+
+export type DiscoveryRequestBody = {
+  query?: string;
+  includeDomains?: string[];
+};
+
+export function parseDiscoveryRequestBody(
+  init?: RequestInit,
+): DiscoveryRequestBody {
+  if (typeof init?.body !== "string" || init.body.length === 0) return {};
+  try {
+    const parsed = JSON.parse(init.body) as DiscoveryRequestBody;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeHost(value: string): string {
+  return value.trim().toLowerCase().replace(/^\*\./, "").replace(/\.$/, "");
+}
+
+export function hostEqualsOrSubdomain(host: string, domain: string): boolean {
+  const normalizedHost = normalizeHost(host);
+  const normalizedDomain = normalizeHost(domain);
+  if (!normalizedHost || !normalizedDomain) return false;
+  return (
+    normalizedHost === normalizedDomain ||
+    normalizedHost.endsWith(`.${normalizedDomain}`)
+  );
+}
+
+function querySiteHosts(query: string): string[] {
+  const hosts: string[] = [];
+  for (const token of query.split(/[\s()]+/)) {
+    if (!token.startsWith("site:")) continue;
+    const rawHost = token.slice("site:".length);
+    if (!rawHost) continue;
+    try {
+      hosts.push(new URL(`https://${rawHost}`).hostname);
+    } catch {
+      hosts.push(normalizeHost(rawHost));
+    }
+  }
+  return hosts;
+}
+
+export function discoveryRequestTargetsDomain(
+  body: DiscoveryRequestBody,
+  domain: string,
+): boolean {
+  const includeDomains = Array.isArray(body.includeDomains)
+    ? body.includeDomains
+    : [];
+  if (includeDomains.some((entry) => hostEqualsOrSubdomain(entry, domain))) {
+    return true;
+  }
+  const query = typeof body.query === "string" ? body.query : "";
+  return querySiteHosts(query).some((host) =>
+    hostEqualsOrSubdomain(host, domain),
+  );
+}
+
+export function requestTargetsDomain(
+  init: RequestInit | undefined,
+  domain: string,
+): boolean {
+  return discoveryRequestTargetsDomain(parseDiscoveryRequestBody(init), domain);
+}
+
+export function classifyDiscoveryScope(
+  body: DiscoveryRequestBody,
+): "ats" | "job-boards" | "open-source" | "combined" {
+  if (discoveryRequestTargetsDomain(body, "greenhouse.io")) return "ats";
+  if (discoveryRequestTargetsDomain(body, "wellfound.com")) return "job-boards";
+  if (discoveryRequestTargetsDomain(body, "algora.io")) return "open-source";
+  return "combined";
+}
