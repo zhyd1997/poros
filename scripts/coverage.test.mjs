@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,52 +7,14 @@ import {
   loadThresholds,
   validateCoverageResults,
 } from "./coverage.mjs";
-
-const selected = [{ name: "@workspace/core", runner: "node" }];
-const realThresholds = JSON.parse(
-  readFileSync(new URL("./coverage-thresholds.json", import.meta.url), "utf8"),
-);
-
-function metric(pct, total = 100, covered = pct) {
-  return { pct, total, covered };
-}
-
-function fileStats(pct = 95) {
-  return {
-    lines: metric(pct),
-    branches: metric(pct === 95 ? 90 : pct),
-    functions: metric(pct === 95 ? 96 : pct),
-    statements: null,
-  };
-}
-
-function coreResult(overrides = {}) {
-  return {
-    workspace: "@workspace/core",
-    runner: "node-v8",
-    totals: {
-      lines: metric(95),
-      branches: metric(90),
-      functions: metric(96),
-      statements: null,
-    },
-    files: {
-      "dist/engine.js": fileStats(),
-      "dist/scheduler/index.js": fileStats(),
-    },
-    ...overrides,
-  };
-}
-
-function writeThresholds(value) {
-  const dir = mkdtempSync(join(tmpdir(), "poros-coverage-"));
-  const path = join(dir, "coverage-thresholds.json");
-  writeFileSync(
-    path,
-    typeof value === "string" ? value : JSON.stringify(value),
-  );
-  return path;
-}
+import {
+  selected,
+  realThresholds,
+  metric,
+  fileStats,
+  coreResult,
+  writeThresholds,
+} from "./coverage-helpers.mjs";
 
 test("missing coverage threshold configuration fails", () => {
   assert.throws(

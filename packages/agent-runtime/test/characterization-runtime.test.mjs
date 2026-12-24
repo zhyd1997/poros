@@ -2,114 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as agentRuntime from "../dist/index.js";
 import { AgentRuntimeError, createAgentRuntime } from "../dist/index.js";
-
-const EXPECTED_PUBLIC_EXPORTS = [
-  "AGENT_SCHEMA_VERSION",
-  "AgentRuntime",
-  "AgentRuntimeError",
-  "BLOCKED_PROVIDERS",
-  "DEFAULT_AGENT_HOST_BOUNDS",
-  "POROS_VERSION",
-  "RECOMMENDED_RESPONSE_BYTE_BUDGETS",
-  "abortReasonOf",
-  "agentCapabilitiesInputSchema",
-  "agentCapabilitiesResultSchema",
-  "agentExecutionOverridesSchema",
-  "agentSearchInputSchema",
-  "assembleSearchRuntime",
-  "collectExecutionDiagnostics",
-  "collectRuntimeSecrets",
-  "compactGeoEligibilitySchema",
-  "compactJobOpportunitySchema",
-  "compactJobSourceSchema",
-  "compactRankedOpportunitySchema",
-  "compactSalarySchema",
-  "computeOpportunityId",
-  "createAgentRuntime",
-  "createPlannerAdapter",
-  "createRequestLifecycle",
-  "executeAssembledSearch",
-  "executionModeSchema",
-  "executionStopReasonSchema",
-  "expansionMetadataSchema",
-  "findBlockedProvider",
-  "findForbiddenOptionKey",
-  "findForbiddenTopLevelKeys",
-  "fitSearchResultToByteLimit",
-  "formatProviderPlanSummary",
-  "formatSearchErrorTarget",
-  "isAbortError",
-  "isCompactRankedOpportunity",
-  "isTimeoutError",
-  "listProvidersInputSchema",
-  "listProvidersResultSchema",
-  "listProvidersSummarySchema",
-  "projectSearchResult",
-  "projectedSearchResultSchema",
-  "providerAvailabilityStatusSchema",
-  "providerExecutionSchema",
-  "providerPlanValidationSchema",
-  "providerReasonCodeSchema",
-  "providerStatusEntrySchema",
-  "providerTimeoutCeilingFor",
-  "raceWithSignal",
-  "rankedOpportunitySchema",
-  "resolveExecutionConfig",
-  "resolveHostBounds",
-  "responseLimitSchema",
-  "responseOptionsSchema",
-  "responseProjectionSchema",
-  "resultLimitSchema",
-  "safeProviderOptionsSchema",
-  "scopeExecutionSchema",
-  "searchResultSchema",
-  "utf8ByteLength",
-  "validateHostedProviderOptionCeilings",
-  "validatePolicyAgainstBounds",
-  "validateRequestInputSchema",
-  "validateRequestResultSchema",
-  "validationIssueSchema",
-  "verificationMetadataSchema",
-  "verificationOptionsSchema",
-];
-
-function makeGatewayCaps(overrides = {}) {
-  return {
-    apiVersion: "v1",
-    contractVersion: "1.2.0",
-    principalId: "char-principal",
-    allowedProfiles: ["quick", "standard", "deep"],
-    providers: [
-      {
-        id: "mock",
-        category: "fixture",
-        operations: ["search"],
-        capabilities: { pagination: true, filters: [] },
-        available: true,
-        requiresConfig: false,
-        fixture: true,
-        quotaUnits: { search: 1 },
-      },
-      {
-        id: "exa",
-        category: "web-search",
-        operations: ["search"],
-        capabilities: { pagination: false, filters: [] },
-        available: true,
-        requiresConfig: false,
-        fixture: false,
-        quotaUnits: { search: 1 },
-      },
-    ],
-    limits: {
-      maxRequestBodyBytes: 65_536,
-      maxResponseBodyBytes: 2_097_152,
-      maxPageSize: 50,
-      maxTimeoutMs: 10_000,
-    },
-    ...overrides,
-  };
-}
+import {
+  EXPECTED_PUBLIC_EXPORTS,
+  makeGatewayCaps,
+} from "./characterization-runtime-helpers.mjs";
 
 test("characterization: @workspace/agent-runtime public export surface stays unchanged", () => {
   assert.deepEqual(Object.keys(agentRuntime).sort(), EXPECTED_PUBLIC_EXPORTS);
@@ -132,7 +28,10 @@ test("characterization: fixture mode capabilities, listProviders, validateReques
 
   const listed = await runtime.listProviders({ includeUnsupported: false });
   assert.equal(listed.executionMode, "fixture");
-  assert.equal(listed.providers.some((p) => p.id === "hiringcafe"), false);
+  assert.equal(
+    listed.providers.some((p) => p.id === "hiringcafe"),
+    false,
+  );
   assert.deepEqual(listed.summary.selectableSearchProviders, ["mock"]);
 
   const validation = await runtime.validateRequest({

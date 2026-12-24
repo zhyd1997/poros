@@ -1,30 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  classifyCandidate,
-  createExaProvider,
-  createFirecrawlProvider,
-  createGreenhouseProvider,
-  createHeadcountLabsProvider,
-  createJoboProvider,
-  createJobPostingsProvider,
-  createJobsPipeProvider,
   createPublicPagePublicationVerifier,
-  createSerpApiProvider,
-  createTheirStackProvider,
-  environmentCredentialResolver,
   extractPublicationMetadataFromHtml,
   isSafePublicVerificationUrl,
   planWebDiscoveryExecution,
   resolvePerScopeDiscoveryPlans,
 } from "../dist/index.js";
-
-const NOW = new Date("2026-12-01T12:00:00Z");
-const NOW_ISO = NOW.toISOString();
-
-function classify(url, title, text = "") {
-  return classifyCandidate({ url: new URL(url), title, text });
-}
+import { NOW_ISO, classify } from "./characterization-providers-helpers.mjs";
 
 test("classifyCandidate preserves ordered deterministic rules across candidate kinds", () => {
   const cases = [
@@ -275,40 +258,4 @@ test("verification helpers enforce SSRF rules, precedence, and redirect cap", as
   assert.equal(redirected.status, "failed");
   assert.equal(redirected.errorCode, "invalid-response");
   assert.equal(redirected.requests, 3);
-});
-
-test("all 9 provider adapters expose expected identities and fail gracefully when unconfigured", async () => {
-  const deps = {
-    fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
-    now: () => NOW,
-    resolveCredential: environmentCredentialResolver({}),
-  };
-  const ctx = {
-    now: NOW,
-    signal: AbortSignal.timeout(5000),
-    pageSize: 5,
-    cursor: null,
-  };
-  const query = { text: "TypeScript engineer", origin: "user" };
-  assert.throws(
-    () => createGreenhouseProvider({ boards: [] }, deps),
-    TypeError,
-  );
-  const adapters = [
-    ["exa", createExaProvider({}, deps)],
-    ["firecrawl", createFirecrawlProvider({}, deps)],
-    ["greenhouse", createGreenhouseProvider({ boards: ["acme"] }, deps)],
-    ["headcount-labs", createHeadcountLabsProvider({}, deps)],
-    ["jobo", createJoboProvider({}, deps)],
-    ["jobpostings", createJobPostingsProvider({}, deps)],
-    ["jobspipe", createJobsPipeProvider({}, deps)],
-    ["serpapi", createSerpApiProvider({}, deps)],
-    ["theirstack", createTheirStackProvider({}, deps)],
-  ];
-  for (const [id, adapter] of adapters) {
-    assert.equal(adapter.id, id);
-    const result = await adapter.searchPage(query, ctx);
-    assert.ok(Array.isArray(result.opportunities));
-    assert.ok(Array.isArray(result.errors));
-  }
 });

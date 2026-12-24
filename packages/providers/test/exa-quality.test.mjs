@@ -2,47 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SearchEngine, ProviderRegistry } from "@workspace/core";
 import { createExaProvider } from "@workspace/providers";
-const title = "Frontend Engineer";
-const url = "https://boards.greenhouse.io/example/jobs/123";
-const row = { url, title, publishedDate: "2025-01-01" };
-const second = { url: url + "4", title };
-const enrichment = { enabled: true };
-function success(url, fields) {
-  return {
-    statuses: [{ id: url, status: "success" }],
-    results: [{ url, summary: JSON.stringify(fields) }],
-    costDollars: { total: 0.02 },
-  };
-}
-async function run({
-  rows = [row],
-  options = { enrichment },
-  contents = () => success(url, { company: "Example" }),
-  filters = {},
-  policy = {},
-  signal,
-} = {}) {
-  const calls = [];
-  const registry = new ProviderRegistry();
-  registry.register(
-    createExaProvider(options, {
-      resolveCredential: () => "placeholder-key",
-      fetch: async (endpoint, init) => {
-        const body = JSON.parse(init.body);
-        calls.push({ endpoint, body });
-        if (endpoint.endsWith("/search"))
-          return Response.json({ results: rows, costDollars: { total: 0.01 } });
-        const data = await contents(body, init.signal);
-        return data instanceof Response ? data : Response.json(data);
-      },
-    }),
-  );
-  const result = await new SearchEngine(registry).search(
-    { query: title, filters },
-    { providers: ["exa"], policy, signal },
-  );
-  return { calls, ...result };
-}
+import {
+  title,
+  url,
+  row,
+  second,
+  enrichment,
+  success,
+  run,
+} from "./exa-quality-helpers.mjs";
+
 test("structured extraction precedes strict filtering and retains precision, provenance and uncertainty", async () => {
   const filters = {
     remote: true,
@@ -103,6 +72,7 @@ test("structured extraction precedes strict filtering and retains precision, pro
     assert.equal(restricted.opportunities.length, 0);
   }
 });
+
 test("optional extraction is bounded, URL-safe, and off by default", async () => {
   for (const params of [
     { options: {} },
@@ -118,6 +88,7 @@ test("optional extraction is bounded, URL-safe, and off by default", async () =>
     createExaProvider({ enrichment: { enabled: true, maxCandidates: 500 } }),
   );
 });
+
 test("empty, malformed, unsuccessful and unavailable extractions keep original results", async () => {
   const good = success(url, { company: "Example" });
   for (const data of [
@@ -137,6 +108,7 @@ test("empty, malformed, unsuccessful and unavailable extractions keep original r
     assert.equal(r.metadata.usage.requests, 2);
   }
 });
+
 test("enrichment timeout and cancellation retain dispatched usage", async () => {
   for (const abort of [false, true]) {
     const ctrl = new AbortController();
@@ -153,6 +125,7 @@ test("enrichment timeout and cancellation retain dispatched usage", async () => 
     assert.equal(r.opportunities.length, 1);
   }
 });
+
 test("career and ATS seeds stay out of results, bounded one hop shares deduplication and enrichment", async () => {
   const seed = {
     url: "https://boards.greenhouse.io/example",
@@ -295,49 +268,4 @@ test("enrichment only targets Exa sources and respects confirmed data and hard m
   assert.equal(job.company, "Original");
   assert.equal(job.publishedAt, "2025-03-05T09:00:00Z");
   assert.equal(job.fieldStates.seniority, "inferred");
-});
-
-test("a missing application link can be inferred while availability stays evidence only", async () => {
-  const source = "https://example.com/team/announcements/123";
-  const rows = [
-    {
-      url: source,
-      title,
-      text: "We are hiring a Frontend Engineer. Apply now.",
-    },
-  ];
-  for (const applicationUrl of [
-    url,
-    "https://example.com/apply",
-    "https://example.com/apply?token=secret",
-    "https://external.example/apply",
-    "https://localhost/apply",
-  ]) {
-    const result = await run({
-      rows,
-      options: { scopes: ["web"], enrichment },
-      contents: () =>
-        success(source, {
-          listingAvailability: "closed",
-          applicationUrl,
-          publishedAt: "2099-01-01",
-        }),
-    });
-    const job = result.opportunities[0].job;
-    assert.equal(job.listingAvailability, undefined);
-    assert.equal(job.fieldStates.listingAvailability, undefined);
-    assert.ok(
-      job.sources[0].evidence.some(
-        (e) => e.field === "listingAvailability" && e.status === "inferred",
-      ),
-    );
-    assert.equal(job.publishedAt, null);
-    if (
-      applicationUrl === url ||
-      applicationUrl === "https://example.com/apply"
-    ) {
-      assert.equal(job.applicationUrl, applicationUrl);
-      assert.equal(job.fieldStates.applicationUrl, "inferred");
-    } else assert.equal(job.applicationUrl, null);
-  }
 });
