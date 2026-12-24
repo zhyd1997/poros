@@ -150,7 +150,7 @@ In the caller's environment (zero upstream provider API keys needed):
 ```sh
 export POROS_EXECUTION_MODE=gateway
 export POROS_GATEWAY_URL=https://your-gateway.example.com
-export POROS_GATEWAY_TOKEN=<caller-token>
+export POROS_GATEWAY_TOKEN="<caller-token>"
 
 poros providers list
 poros search "Frontend Engineer" --providers exa,jobspipe --format json

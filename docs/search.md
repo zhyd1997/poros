@@ -17,7 +17,7 @@ Never put API keys, Gateway tokens, or URLs in tool arguments. CLI users can fol
 
 ## Discover providers and capabilities
 
-Call `poros_list_providers` and keep only IDs in `summary.selectableSearchProviders`. Skip `unauthorized`, `disabled`, and `blocked` entries. `greenhouse` needs `providerOptions.greenhouse.boards`. `mock` is for offline tests and is disabled on production Gateway principals. HiringCafe is blocked.
+Call `poros_list_providers` before choosing providers. `summary.selectableSearchProviders` lists providers that are ready for immediate selection. `summary.requiresConfigProviders` lists providers that still need per-request configuration. Greenhouse can be selected when it is authorized and available and valid public board tokens are supplied in `providerOptions.greenhouse.boards`. Skip `unauthorized`, `disabled`, and `blocked` providers. `mock` is for offline tests and is disabled on production Gateway principals. HiringCafe is blocked. Run `poros_validate_request` on the resulting request before `poros_search`.
 
 `poros_get_capabilities` lists supported filter keys, employment types, unknown policies, ranking modes, response projections (`compact`, `standard`, `full`), and recommended byte budgets (`8192`, `16384`, `32768`, `65536`).
 
