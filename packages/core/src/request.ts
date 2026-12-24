@@ -11,6 +11,8 @@ export const employmentType = z.enum([
   "full-time",
   "part-time",
   "contract",
+  "temporary",
+  "internship",
   "freelance",
   "contract-to-hire",
   "paid-open-source",
@@ -25,7 +27,7 @@ export type UnknownPolicy = z.infer<typeof unknownPolicySchema>;
 const baseFilterSchema = z.strictObject({
   locations: terms.optional(),
   geoRestrictions: terms.optional(),
-  employmentTypes: z.array(employmentType).min(1).max(6).optional(),
+  employmentTypes: z.array(employmentType).min(1).max(8).optional(),
   remote: z.boolean().optional(),
   visaSponsorship: z.boolean().optional(),
   language: text.max(32).optional(),
@@ -78,7 +80,7 @@ export const searchRequestSchema = z.strictObject({
     .strictObject({
       mode: rankingModeSchema.optional(),
       skills: terms.optional(),
-      employmentTypes: z.array(employmentType).min(1).max(6).optional(),
+      employmentTypes: z.array(employmentType).min(1).max(8).optional(),
       locations: terms.optional(),
       geoRestrictions: terms.optional(),
       remote: z.boolean().optional(),

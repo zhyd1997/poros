@@ -358,6 +358,8 @@ Deployment, authentication, and recovery:
 
 Offline benchmarks: [`docs/benchmarks.md`](docs/benchmarks.md) (`pnpm bench:offline`).
 
+Run `pnpm eval:search` after building for a deterministic, credential-free quality comparison. See [JobsPipe filters, optional paid Exa enrichment and discovery, and Snapshot replay](docs/search-quality.md). Both follow-ups default to off.
+
 Wrangler does not copy top-level variables or KV bindings into a named environment. Production issuer, audience, and `OAUTH_KV` must be set on `env.production` when you enable OAuth. The checked-in production template stays Bearer-safe until you do that.
 
 This repository does **not** advertise a managed commercial Poros hosting product. Deploy your own Workers (or run locally) with your own upstream provider accounts.

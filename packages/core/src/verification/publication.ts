@@ -175,7 +175,10 @@ function selectVerificationCandidates(
   for (const job of uniqueJobs) {
     if (!evaluateNonTemporalFilters(job, filters)) continue;
     if (!jobNeedsVerification(job, referenceMs, fromMs, untilMs)) continue;
-    const targetUrl = job.applicationUrl ?? job.sources[0]?.url;
+    const targetUrl =
+      job.fieldStates?.applicationUrl === "inferred"
+        ? job.sources[0]?.url
+        : (job.applicationUrl ?? job.sources[0]?.url);
     if (!targetUrl) continue;
     const canonicalKey = canonicalPostingUrl(targetUrl) ?? targetUrl;
     candidates.push({ job, url: targetUrl, canonicalKey });

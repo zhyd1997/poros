@@ -226,7 +226,7 @@ export const agentSearchInputSchema = z.strictObject({
     .record(gatewayProviderIdSchema, safeProviderOptionsSchema)
     .optional()
     .describe(
-      "Optional validated provider-specific options keyed by provider ID (e.g., exa/firecrawl scopeStrategy & scopes, greenhouse boards, jobspipe sources). Never pass credentials or endpoints.",
+      "Optional validated provider-specific options keyed by provider ID (e.g., exa/firecrawl scopeStrategy & scopes, exa opt-in paid discovery and enrichment, greenhouse boards, jobspipe countryCodes, seniorities and includeTotalResults). Never pass credentials or endpoints.",
     ),
   execution: agentExecutionOverridesSchema
     .optional()
@@ -281,6 +281,7 @@ export const providerExecutionSchema = z.strictObject({
   latencyMs: z.number().nonnegative(),
   timeoutMs: z.int().positive().optional(),
   attempts: z.int().nonnegative(),
+  upstreamTotal: z.int().nonnegative().optional(),
   timedOutAttempts: z.int().nonnegative().optional(),
   retrieved: z.int().nonnegative(),
   valid: z.int().nonnegative(),
@@ -422,6 +423,7 @@ export const providerStatusEntrySchema = z.strictObject({
   requiresConfig: z.boolean(),
   fixture: z.boolean(),
   operations: z.array(gatewayOperationSchema),
+  optionNames: z.array(z.string()).optional(),
   capabilities: providerCapabilitiesSummarySchema.optional(),
   filterModes: z
     .partialRecord(upstreamFilterKeySchema, filterCapabilityModeSchema)

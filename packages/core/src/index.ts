@@ -82,3 +82,4 @@ export {
   matchesKeyword,
 } from "./keywords.js";
 export * from "./profiles.js";
+export type * from "./follow-up.js";

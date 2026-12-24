@@ -122,7 +122,11 @@ export async function reserveExecutionQuota(
     providerId,
     operation,
     ...(execRequest.operation === "search"
-      ? { options: execRequest.input.options, limit: execRequest.input.limit }
+      ? {
+          options: execRequest.input.options,
+          followUp: execRequest.input.followUp,
+          limit: execRequest.input.limit,
+        }
       : {}),
   });
   const quotaService: QuotaService =

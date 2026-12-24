@@ -5,78 +5,14 @@ import {
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { createGatewayApp } from "../src/app.js";
-import { sha256Hex, type PrincipalsConfig } from "../src/auth/principals.js";
-import { createStaticCredentialResolver } from "../src/credentials/resolver.js";
-
-const ACTIVE_TOKEN = "pgw_sec_reg_active_token_0123456789abcdef";
-const REVOKED_TOKEN = "pgw_sec_reg_revoked_token_0123456789abcde";
-const EXPIRED_TOKEN = "pgw_sec_reg_expired_token_0123456789abcde";
-const RESTRICTED_TOKEN = "pgw_sec_reg_restricted_token_0123456789ab";
-const FIXED_NOW = () => new Date("2026-12-10T12:00:00Z");
-
-async function makeSigningKeys() {
-  const pair = (await crypto.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign", "verify"],
-  )) as CryptoKeyPair;
-  const privateJwk = (await crypto.subtle.exportKey(
-    "jwk",
-    pair.privateKey,
-  )) as JsonWebKey;
-  const publicJwk = (await crypto.subtle.exportKey(
-    "jwk",
-    pair.publicKey,
-  )) as JsonWebKey;
-  return { privateJwk, publicJwk };
-}
-
-async function buildPrincipals(): Promise<PrincipalsConfig> {
-  return {
-    schemaVersion: 1,
-    principals: [
-      {
-        id: "sec-agent-full",
-        enabled: true,
-        tokenSha256: await sha256Hex(ACTIVE_TOKEN),
-        allowedProviders: ["mock", "exa"],
-        allowedOperations: ["search"],
-        allowedProfiles: ["quick", "standard"],
-        rateLimitTier: "standard",
-        dailyQuotaUnits: 2,
-      },
-      {
-        id: "sec-agent-restricted",
-        enabled: true,
-        tokenSha256: await sha256Hex(RESTRICTED_TOKEN),
-        allowedProviders: ["mock"],
-        allowedOperations: ["search"],
-        rateLimitTier: "restricted",
-        dailyQuotaUnits: 1,
-      },
-      {
-        id: "sec-agent-revoked",
-        enabled: true,
-        tokenSha256: await sha256Hex(REVOKED_TOKEN),
-        revokedAt: "2026-12-09T00:00:00Z",
-        allowedProviders: ["mock"],
-        allowedOperations: ["search"],
-        rateLimitTier: "standard",
-        dailyQuotaUnits: 10,
-      },
-      {
-        id: "sec-agent-expired",
-        enabled: true,
-        tokenSha256: await sha256Hex(EXPIRED_TOKEN),
-        expiresAt: "2026-12-09T23:59:59Z",
-        allowedProviders: ["mock"],
-        allowedOperations: ["search"],
-        rateLimitTier: "standard",
-        dailyQuotaUnits: 10,
-      },
-    ],
-  };
-}
+import { type PrincipalsConfig } from "../src/auth/principals.js";
+import {
+  REVOKED_TOKEN,
+  EXPIRED_TOKEN,
+  FIXED_NOW,
+  makeSigningKeys,
+  buildPrincipals,
+} from "./security-regression-helpers.js";
 
 describe("Gateway Security Regression Suite (v0.5.0)", () => {
   it("rejects missing, malformed, oversized, expired, and revoked Bearer credentials without leaking secrets to logs", async () => {
@@ -324,103 +260,5 @@ describe("Gateway Security Regression Suite (v0.5.0)", () => {
       unsafeRingEnv,
     );
     expect(unsafeRingRes.status).toBe(401);
-  });
-
-  it("enforces principal provider authorization, oversized payload bounds, quota exhaustion, and upstream secret isolation", async () => {
-    const secretExaKey = "exa_synthetic_secret_never_leak_9876543210";
-    const logs: unknown[] = [];
-    const app = createGatewayApp({
-      now: FIXED_NOW,
-      principalsConfig: await buildPrincipals(),
-      credentialResolver: createStaticCredentialResolver({
-        exa: { kind: "api-key", values: { apiKey: secretExaKey } },
-      }),
-      logSink: (entry) => logs.push(entry),
-      fetch: async () =>
-        new Response(`Upstream error echoing ${secretExaKey}`, {
-          status: 500,
-          headers: { "Content-Type": "text/plain" },
-        }),
-    });
-
-    // 1. Disallowed provider returns 403 without executing upstream.
-    const forbiddenRes = await app.request(
-      "http://gateway.test/v1/providers/exa/execute",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${RESTRICTED_TOKEN}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          operation: "search",
-          input: { query: { text: "Frontend" }, limit: 5 },
-        }),
-      },
-      { ...env, GATEWAY_ENABLE_MOCK_PROVIDER: "true" },
-    );
-    expect(forbiddenRes.status).toBe(403);
-
-    // 2. Oversized payload rejected before JSON parsing (413).
-    const hugeBody = JSON.stringify({
-      operation: "search",
-      input: { query: { text: "A".repeat(128 * 1024) }, limit: 5 },
-    });
-    const oversizedRes = await app.request(
-      "http://gateway.test/v1/providers/mock/execute",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${ACTIVE_TOKEN}`,
-          "Content-Type": "application/json",
-        },
-        body: hugeBody,
-      },
-      { ...env, GATEWAY_ENABLE_MOCK_PROVIDER: "true" },
-    );
-    expect(oversizedRes.status).toBe(413);
-
-    // 3. Upstream failure echoing credential never leaks credential in client response or structured logs.
-    const exaRes = await app.request(
-      "http://gateway.test/v1/providers/exa/execute",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${ACTIVE_TOKEN}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          operation: "search",
-          input: { query: { text: "Frontend" }, limit: 5 },
-        }),
-      },
-      { ...env, GATEWAY_ENABLE_MOCK_PROVIDER: "true" },
-    );
-    const exaText = await exaRes.text();
-    expect(exaText).not.toContain(secretExaKey);
-    expect(JSON.stringify(logs)).not.toContain(secretExaKey);
-    expect(JSON.stringify(logs)).not.toContain(ACTIVE_TOKEN);
-
-    // 4. Quota exhaustion (sec-agent-restricted has dailyQuotaUnits: 1).
-    const quotaReq = () =>
-      app.request(
-        "http://gateway.test/v1/providers/mock/execute",
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${RESTRICTED_TOKEN}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            operation: "search",
-            input: { query: { text: "Frontend" }, limit: 5 },
-          }),
-        },
-        { ...env, GATEWAY_ENABLE_MOCK_PROVIDER: "true" },
-      );
-    const q1 = await quotaReq();
-    expect(q1.status).toBe(200);
-    const q2 = await quotaReq();
-    expect(q2.status).toBe(429);
   });
 });

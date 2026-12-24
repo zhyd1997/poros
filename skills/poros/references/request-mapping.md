@@ -14,7 +14,7 @@ Poros does not store user memory or profiles. Translate relevant attributes from
 | Timezone compatibility | `preferences.timezones` | Soft ranking preference (e.g., `["UTC+8", "APAC"]`). |
 | Working-hour overlap | `preferences.workingHourOverlap` | Preserved as structured text (not evaluated by a full calendar/DST solver). |
 | Visa sponsorship | `filters.visaSponsorship` (hard) or `preferences.visaSponsorship` (soft) | Many postings omit sponsorship info; consider `unknownPolicy: "include"` when recall matters. |
-| Employment preferences | `filters.employmentTypes` or `preferences.employmentTypes` | Valid values: `full-time`, `part-time`, `contract`, `freelance`, `contract-to-hire`, `paid-open-source`. |
+| Employment preferences | `filters.employmentTypes` or `preferences.employmentTypes` | Valid values: `full-time`, `part-time`, `contract`, `internship`, `temporary`, `freelance`, `contract-to-hire`, `paid-open-source`. |
 | Seniority level | `preferences.seniority` | Soft ranking signal (e.g., `"senior"`, `"staff"`, `"mid"`). |
 | Posting freshness | `filters.publishedFrom`, `filters.publishedUntil`, `preferences.preferRecent` | ISO-8601 timestamps with offset (e.g., `"2026-11-29T00:00:00Z"`). |
 | Posting language | `filters.language` | Optional language filter (e.g., `"en"`, `"zh"`). |
@@ -30,3 +30,9 @@ Poros intentionally does **not** fabricate evaluation fields for criteria that c
 - **Detailed resume-to-JD gap analysis**: Use the returned `job.excerpt`, `job.requiredSkills`, and `evidence[]` to summarize alignment or gaps for the user.
 - **Exact calendar/DST overlap math**: Poros stores `workingHourOverlap` as structured text; confirm exact schedule overlap with the user.
 - **Application tracking & memory updates**: Saving shortlisted roles or updating preferred search strategies belongs in your host memory, not Poros.
+
+## Explicit provider constraints
+
+JobsPipe `countryCodes` limits job location, independent of employment eligibility. `seniorities`, `companyNames`, `partialCompanyNames`, `excludeTitles` and `excludeDescriptions` use provider matching rules and can reduce recall even with `include`. Keep preferences soft. `includeTotalResults` requests an optional provider count.
+
+Exa `discovery` and `enrichment` each require `enabled: true`. Allow a spare request per enabled step and check `poros_validate_request` before spending. Only Exa-sourced public URLs qualify. Extracted observations remain inferred. Never infer global hiring or sponsorship from remote work.

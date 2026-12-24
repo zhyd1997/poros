@@ -134,11 +134,20 @@ export function resolveExecutionQuotaUnits(params: {
   providerId: string;
   operation: GatewayOperation;
   options?: Record<string, unknown>;
+  followUp?: import("@workspace/core").FollowUp;
   limit?: number;
 }): number {
   const baseUnits = quotaUnitsForOperation(params.config, params.operation);
   if (params.operation !== "search") return baseUnits;
   if (params.providerId === "exa") {
+    if (params.followUp) {
+      const count = params.followUp.urls.length;
+      if (params.followUp.kind === "discovery") {
+        const config = params.options?.discovery as { subpages?: number };
+        return baseUnits * count * (1 + (config.subpages ?? 4));
+      }
+      return baseUnits * (1 + count);
+    }
     const searchType = params.options?.searchType;
     if (searchType === "deep") return baseUnits * 3;
     if (searchType === "deep-lite") return baseUnits * 2;

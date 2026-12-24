@@ -99,3 +99,92 @@ test("CLI direct-mode error output redacts configured provider credentials", asy
     cli.stdout.includes("[REDACTED]") || cli.stderr.includes("[REDACTED]"),
   );
 });
+
+test("CLI and MCP runtime share provider options, strict filtering, budgets and upstream totals", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "poros-quality-"));
+  const config = join(dir, "poros.json");
+  const preload = join(dir, "offline.mjs");
+  const options = {
+    exa: { enrichment: { enabled: true } },
+    jobspipe: { countryCodes: ["SG"], includeTotalResults: true },
+  };
+  const request = { query: "Frontend Engineer", filters: { remote: true } };
+  const url = "https://boards.greenhouse.io/example/jobs/555";
+  const env = {
+    EXA_API_KEY: "offline-key-1",
+    JOBSPIPE_API_KEY: "offline-key-2",
+  };
+  const fetchStub = async (endpoint, init) => {
+    const body = JSON.parse(init.body);
+    if (endpoint === "https://api.exa.ai/search")
+      return Response.json({ results: [{ url, title: "Frontend Engineer" }] });
+    if (endpoint === "https://api.exa.ai/contents" && body.summary)
+      return Response.json({
+        statuses: [{ id: url, status: "success" }],
+        results: [{ url, summary: '{"remoteEligible":true}' }],
+      });
+    if (
+      endpoint === "https://api.jobspipe.dev/v1/jobs/search" &&
+      body.job_country_code_or[0] === "SG"
+    )
+      return Response.json({ data: [], metadata: { total_results: 0 } });
+    throw new Error("Unexpected request");
+  };
+  try {
+    await writeFile(
+      preload,
+      "const url=" +
+        JSON.stringify(url) +
+        ";globalThis.fetch=" +
+        fetchStub.toString(),
+    );
+    await writeFile(
+      config,
+      JSON.stringify({
+        schemaVersion: 1,
+        request,
+        providers: {
+          exa: { enabled: true, options: options.exa },
+          jobspipe: { enabled: true, options: options.jobspipe },
+        },
+      }),
+    );
+    const cli = await runCli(["search", "--format=json", "--config", config], {
+      ...env,
+      NODE_OPTIONS: "--import=" + preload,
+    });
+    assert.equal(cli.code, 0, cli.stderr);
+    const result = JSON.parse(cli.stdout);
+    const runtime = createAgentRuntime({
+      executionConfig: { mode: "direct" },
+      directEnv: env,
+      providerDeps: { fetch: fetchStub },
+    });
+    const input = {
+      ...request,
+      providers: ["exa", "jobspipe"],
+      providerOptions: options,
+    };
+    const validation = await runtime.validateRequest(input);
+    assert.equal(validation.valid, true);
+    assert.ok(
+      validation.issues.some((i) => i.code === "optional-provider-requests"),
+    );
+    const mcp = await runtime.search(input);
+    for (const r of [result, mcp]) {
+      assert.equal(r.metadata.usage.requests, 3);
+      assert.equal(
+        r.opportunities[0].job.fieldStates.remoteEligible,
+        "inferred",
+      );
+      assert.equal(
+        r.metadata.providers.find((p) => p.provider === "jobspipe")
+          .upstreamTotal,
+        0,
+      );
+    }
+    assert.deepEqual(result.metadata.counts, mcp.metadata.counts);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

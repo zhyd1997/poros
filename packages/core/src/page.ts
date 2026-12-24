@@ -1,3 +1,4 @@
+import { observationsSchema, followUpSchema } from "./follow-up.js";
 import { z } from "zod";
 import type { SearchError, UsageMetrics } from "./result.js";
 
@@ -8,6 +9,9 @@ const cost = z.object({
 });
 export const pageSchema = z.object({
   opportunities: z.array(z.unknown()),
+  seeds: followUpSchema.shape.urls.optional(),
+  observations: observationsSchema.optional(),
+  upstreamTotal: z.int().nonnegative().optional(),
   nextCursor: z.string().min(1).nullable(),
   errors: z.array(
     z.object({

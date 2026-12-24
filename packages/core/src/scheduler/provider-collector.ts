@@ -26,6 +26,7 @@ import {
 import { executePageAttempt, type PageAttemptOutcome } from "./page-attempt.js";
 
 export interface ProviderCollectionResult {
+  seeds?: Map<string, string | undefined>;
   execution: ProviderExecution;
   rows: JobOpportunity[];
   errors: SearchError[];
@@ -42,6 +43,7 @@ interface PlainLoopState {
   budget: number;
   providerTimeoutMs: number;
   minRetryWindowMs: number;
+  upstreamTotal?: number;
   queryIndex: number;
   cursor: string | null;
   attempts: number;
@@ -163,6 +165,7 @@ async function stepPlainCollection(st: PlainLoopState): Promise<boolean> {
       if (st.pageRetries) st.retries++;
     },
   });
+  if (st.queryIndex === 0) st.upstreamTotal ??= outcome.upstreamTotal;
   st.retrieved += outcome.retrieved;
   st.timedOutAttempts += outcome.timedOutAttempts;
 
@@ -192,6 +195,23 @@ async function stepPlainCollection(st: PlainLoopState): Promise<boolean> {
   return resolvePostAttemptPagination(st, outcome);
 }
 
+async function runPlainLoop(st: PlainLoopState) {
+  const { runtime, provider } = st;
+  try {
+    while (st.attempts < st.budget && hasGlobalBudget(runtime)) {
+      const keepGoing = await stepPlainCollection(st);
+      if (!keepGoing) break;
+    }
+  } catch (error) {
+    if (!runtime.signal.aborted) throw error;
+    st.stop = runtime.deadlineController.signal.aborted
+      ? "deadline"
+      : "cancelled";
+    st.errors.push(
+      diagnostic(provider.id, st.stop === "deadline" ? "timeout" : "cancelled"),
+    );
+  }
+}
 export async function collectProvider(
   provider: SearchProvider,
   queries: SearchQuery[],
@@ -228,21 +248,7 @@ export async function collectProvider(
     stop: "budget",
   };
 
-  try {
-    while (st.attempts < st.budget && hasGlobalBudget(runtime)) {
-      const keepGoing = await stepPlainCollection(st);
-      if (!keepGoing) break;
-    }
-  } catch (error) {
-    if (!runtime.signal.aborted) throw error;
-    st.stop = runtime.deadlineController.signal.aborted
-      ? "deadline"
-      : "cancelled";
-    st.errors.push(
-      diagnostic(provider.id, st.stop === "deadline" ? "timeout" : "cancelled"),
-    );
-  }
-
+  await runPlainLoop(st);
   const metrics = totalUsage(st.usage);
   metrics.retries += st.retries;
   const status = resolveProviderStatus(
@@ -257,6 +263,9 @@ export async function collectProvider(
       status,
       attempts: st.attempts,
       latencyMs: Math.max(0, runtime.time.monotonic() - start),
+      ...(st.upstreamTotal !== undefined
+        ? { upstreamTotal: st.upstreamTotal }
+        : {}),
       retrieved: st.retrieved,
       valid: st.rows.length,
       stopReason: st.stop,

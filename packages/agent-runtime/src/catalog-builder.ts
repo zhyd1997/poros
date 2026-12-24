@@ -17,6 +17,10 @@ import {
   type ProviderStatusEntry,
 } from "./schemas.js";
 
+function describeOptions(descriptor: (typeof builtInProviders)[number]) {
+  return descriptor.optionNames ? { optionNames: descriptor.optionNames } : {};
+}
+
 function sanitizeDirectReason(
   providerId: string,
   requiresConfig: boolean,
@@ -97,6 +101,7 @@ function buildGatewayProviderEntry(
     const isFixture = descriptor.fixture ?? false;
     return {
       id: descriptor.id,
+      ...describeOptions(descriptor),
       category: descriptor.category,
       status: "unauthorized",
       reasonCode: "principal-unauthorized",
@@ -132,6 +137,7 @@ function buildGatewayProviderEntry(
       : undefined;
   return {
     id: descriptor.id,
+    ...describeOptions(descriptor),
     category: cap.category,
     status,
     reasonCode,
@@ -255,6 +261,7 @@ function buildFixtureList(
       const isMock = descriptor.id === "mock";
       return {
         id: descriptor.id,
+        ...describeOptions(descriptor),
         category: descriptor.category,
         status: isMock ? "available" : "disabled",
         reasonCode: isMock ? "ready" : "disabled-in-environment",
@@ -321,6 +328,7 @@ function buildDirectList(
       const providerTimeoutMs = effectiveProviderMaxTimeouts[descriptor.id];
       return {
         id: descriptor.id,
+        ...describeOptions(descriptor),
         category: descriptor.category,
         status: available ? "available" : "requires-config",
         reasonCode: available

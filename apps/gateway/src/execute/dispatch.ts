@@ -72,6 +72,7 @@ async function runOperation(params: {
     });
     const page = await adapter.searchPage(execRequest.input.query, {
       cursor: execRequest.input.cursor,
+      followUp: execRequest.input.followUp,
       limit: Math.min(execRequest.input.limit, GATEWAY_LIMITS.maxPageSize),
       signal: params.executionSignal,
       timeoutMs: effectiveTimeoutMs,

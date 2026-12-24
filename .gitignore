@@ -46,3 +46,6 @@ npm-debug.log*
 
 # IDE Config
 .idea
+
+# Opt-in search evaluation captures
+.poros-eval/

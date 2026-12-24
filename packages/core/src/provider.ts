@@ -1,6 +1,8 @@
+import type { FollowUp, FollowUpPolicy, Observation } from "./follow-up.js";
 import { z } from "zod";
 import {
   EXECUTION_LIMITS,
+  employmentType,
   providerId,
   queryText,
   text,
@@ -14,6 +16,7 @@ import type { JobOpportunity, SearchError, UsageMetrics } from "./result.js";
 const capabilitiesSchema = z
   .strictObject({
     pagination: z.boolean(),
+    supportedEmploymentTypes: z.array(employmentType).optional(),
     filters: z.array(upstreamFilterKeySchema),
     /**
      * Subset of `filters` whose upstream implementation preserves candidates with
@@ -67,6 +70,7 @@ export interface ProviderUnitContext {
 }
 
 export interface ProviderContext {
+  followUp?: FollowUp;
   cursor: string | null;
   limit: number;
   signal: AbortSignal;
@@ -75,12 +79,17 @@ export interface ProviderContext {
   unit?: ProviderUnitContext;
 }
 export interface ProviderSearchResult {
+  seeds?: string[];
+  observations?: Observation[];
+  upstreamTotal?: number;
   opportunities: JobOpportunity[];
   nextCursor: string | null;
   errors: SearchError[];
   usage: UsageMetrics;
 }
 export interface SearchProvider {
+  readonly discovery?: FollowUpPolicy;
+  readonly enrichment?: FollowUpPolicy;
   readonly id: string;
   readonly capabilities: ProviderCapabilities;
   planExecution?(context: ProviderPlanningContext): ProviderExecutionPlan;
@@ -215,6 +224,14 @@ export function planFilterPushdown(
   const inclusive = filters.unknownPolicy === "include";
   const supported = new Set(capabilities.filters);
   const inclusiveSafe = new Set(capabilities.inclusiveSafeFilters ?? []);
+  if (
+    capabilities.supportedEmploymentTypes &&
+    filters.employmentTypes?.some(
+      (t) => !capabilities.supportedEmploymentTypes!.includes(t),
+    )
+  ) {
+    supported.delete("employmentTypes");
+  }
   const upstreamEntries: [string, unknown][] = [];
   const localOnly: UpstreamFilterKey[] = [];
   const unsupportedLocalOnly: UpstreamFilterKey[] = [];

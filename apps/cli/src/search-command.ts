@@ -137,7 +137,7 @@ function buildSearchFilters(
       .safeParse(splitCsv(values["employment-type"], "--employment-type"));
     if (!parsedTypes.success) {
       throw new InputError(
-        "Invalid --employment-type. Use full-time, part-time, contract, freelance, contract-to-hire, or paid-open-source.",
+        "Invalid --employment-type. Use full-time, part-time, contract, temporary, internship, freelance, contract-to-hire, or paid-open-source.",
       );
     }
     filters.employmentTypes = parsedTypes.data;

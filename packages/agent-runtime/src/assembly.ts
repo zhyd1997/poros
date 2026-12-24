@@ -74,6 +74,7 @@ export interface CatalogEntry {
     | "present"
     | "missing";
   readonly capabilities: ProviderCapabilities;
+  readonly optionNames?: string[];
   readonly fixture: boolean;
   readonly setupHint?: string;
 }
@@ -153,6 +154,7 @@ function buildBaseCatalogEntry(
     id: descriptor.id,
     category: descriptor.category,
     ...overrides,
+    ...(descriptor.optionNames ? { optionNames: descriptor.optionNames } : {}),
     requiresConfig: descriptor.requiresConfig,
     fixture: descriptor.fixture ?? false,
     ...(descriptor.setupHint ? { setupHint: descriptor.setupHint } : {}),
@@ -209,6 +211,8 @@ function assembleGatewayRuntime(
         createGatewaySearchProvider({
           id: descriptor.id,
           capabilities: plannerAdapter.capabilities,
+          discovery: plannerAdapter.discovery,
+          enrichment: plannerAdapter.enrichment,
           ...(settings?.options !== undefined
             ? { options: settings.options }
             : {}),

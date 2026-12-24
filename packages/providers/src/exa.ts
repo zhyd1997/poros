@@ -1,3 +1,4 @@
+import { mapExaResults, acceptsUrl } from "./exa-rows.js";
 import type {
   ProviderCapabilities,
   ProviderContext,
@@ -5,26 +6,21 @@ import type {
   SearchProvider,
   SearchQuery,
 } from "@workspace/core";
+import {
+  runContents,
+  enrichmentSchema,
+  discoverySchema,
+} from "./exa-contents.js";
 import { z } from "zod";
 import {
-  cleanText,
   fail,
   newPage,
-  publicUrl,
   requestJson,
   type ProviderRuntimeDependencies,
 } from "./http.js";
+import { prepareKeyedSearch } from "./http/mapping.js";
 import {
-  appendSafeOpportunity,
-  prepareKeyedSearch,
-  type EvidenceItem,
-} from "./http/mapping.js";
-import {
-  buildWebOpportunity,
-  candidateMatchesPlan,
-  classifyCandidate,
   domainPatternSchema,
-  isUrlAllowedByPlan,
   planWebDiscoveryExecution,
   webSearchScopeSchema,
   webSearchScopeStrategySchema,
@@ -46,6 +42,8 @@ const isoTimestamp = z.iso.datetime({ offset: true });
 
 const exaConfigSchema = z
   .strictObject({
+    enrichment: enrichmentSchema.optional(),
+    discovery: discoverySchema.optional(),
     scopeStrategy: webSearchScopeStrategySchema.default("combined"),
     scopes: z.array(webSearchScopeSchema).min(1).optional(),
     includeDomains: z.array(domainPatternSchema).min(1).max(100).optional(),
@@ -84,6 +82,7 @@ const exaConfigSchema = z
     "Exa content options require highlights or text contentMode",
   );
 
+export const exaOptions = Object.keys(exaConfigSchema.shape);
 export type ExaProviderConfig = z.input<typeof exaConfigSchema>;
 type ParsedExaConfig = z.infer<typeof exaConfigSchema>;
 
@@ -92,14 +91,6 @@ const envelopeSchema = z.object({
   costDollars: z
     .object({ total: z.number().nonnegative().optional() })
     .nullish(),
-});
-
-const resultSchema = z.object({
-  title: z.string().nullish(),
-  url: z.string(),
-  publishedDate: z.string().nullish(),
-  highlights: z.array(z.string()).nullish(),
-  text: z.string().nullish(),
 });
 
 export const exaCapabilities: ProviderCapabilities = {
@@ -146,92 +137,6 @@ function buildExaBody(
   if (cfg.userLocation) body.userLocation = cfg.userLocation;
   if (contentsParam) body.contents = contentsParam;
   return body;
-}
-
-function mapSingleExaRow(
-  raw: unknown,
-  activePlan: DiscoveryPlan,
-  requestedScope: WebSearchScope | undefined,
-  retrievedAt: string,
-):
-  | { invalid: true }
-  | { skip: true }
-  | { job: ReturnType<typeof buildWebOpportunity> } {
-  const item = resultSchema.safeParse(raw);
-  if (!item.success) return { invalid: true };
-  const {
-    url: rawUrl,
-    title: rawTitle,
-    highlights,
-    text,
-    publishedDate,
-  } = item.data;
-  const url = publicUrl(rawUrl);
-  if (!url || !isUrlAllowedByPlan(url, activePlan)) return { skip: true };
-  const title = cleanText(rawTitle ?? "");
-  if (!title) return { invalid: true };
-  const excerpt = cleanText(
-    highlights?.length ? highlights.join(" ") : (text ?? ""),
-  );
-  const classification = classifyCandidate({ url, title, text: excerpt });
-  if (!candidateMatchesPlan(classification, activePlan)) return { skip: true };
-  const extraEvidence: EvidenceItem[] =
-    publishedDate && cleanText(publishedDate)
-      ? [
-          {
-            field: "indexed_at",
-            excerpt: cleanText(publishedDate),
-            status: "unknown",
-          },
-        ]
-      : [];
-  return {
-    job: buildWebOpportunity({
-      provider: "exa",
-      url,
-      title,
-      excerpt,
-      retrievedAt,
-      classification,
-      ...(requestedScope ? { discoveryScope: requestedScope } : {}),
-      extraEvidence,
-    }),
-  };
-}
-
-function mapExaResults(params: {
-  results: readonly unknown[];
-  activePlan: DiscoveryPlan;
-  requestedScope?: WebSearchScope;
-  retrievedAt: string;
-  key: string;
-  limit: number;
-  page: ProviderSearchResult;
-}): void {
-  for (const raw of params.results) {
-    const mapped = mapSingleExaRow(
-      raw,
-      params.activePlan,
-      params.requestedScope,
-      params.retrievedAt,
-    );
-    if ("invalid" in mapped) {
-      fail(params.page, "exa", "invalid-response");
-      continue;
-    }
-    if ("skip" in mapped) continue;
-    if (
-      appendSafeOpportunity(
-        params.page,
-        "exa",
-        mapped.job,
-        params.key,
-        params.limit,
-      )
-    ) {
-      break;
-    }
-  }
 }
 
 async function runExaSearch(params: {
@@ -285,6 +190,7 @@ async function runExaSearch(params: {
     };
   }
   mapExaResults({
+    seedLimit: cfg.discovery?.enabled ? cfg.discovery.maxSeeds : undefined,
     results: parsed.data.results,
     activePlan,
     requestedScope,
@@ -309,6 +215,23 @@ export function createExaProvider(
   return {
     id: "exa",
     capabilities: structuredClone(exaCapabilities),
+    ...(cfg.discovery?.enabled
+      ? {
+          discovery: {
+            ...cfg.discovery,
+            maxCandidates: cfg.discovery.maxSeeds,
+            accepts: (url: string) => acceptsUrl(url, combinedPlan),
+          },
+        }
+      : {}),
+    ...(cfg.enrichment?.enabled
+      ? {
+          enrichment: {
+            ...cfg.enrichment,
+            accepts: (url: string) => acceptsUrl(url, combinedPlan),
+          },
+        }
+      : {}),
     planExecution: ({ queries, maxUnits }) =>
       planWebDiscoveryExecution({
         strategy: cfg.scopeStrategy,
@@ -318,14 +241,26 @@ export function createExaProvider(
         maxUnits,
       }),
     searchPage: (query, ctx) =>
-      runExaSearch({
-        cfg,
-        combinedPlan,
-        perScopePlans,
-        contentsParam,
-        query,
-        ctx,
-        deps,
-      }),
+      ctx.followUp
+        ? runContents(
+            ctx,
+            deps,
+            resolveActiveDiscoveryPlan(
+              cfg.scopeStrategy,
+              ctx.unit?.group,
+              combinedPlan,
+              perScopePlans,
+            ),
+            cfg,
+          )
+        : runExaSearch({
+            cfg,
+            combinedPlan,
+            perScopePlans,
+            contentsParam,
+            query,
+            ctx,
+            deps,
+          }),
   };
 }

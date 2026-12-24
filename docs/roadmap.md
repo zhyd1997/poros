@@ -104,4 +104,6 @@
 - Sharded quota coordinators for high volume, optional database-backed search history, saved profiles, and web search UI.
 - Future complexity reductions for untouched large functions outside `engine.ts`/`processing.ts` (`runtime.ts:validateRequest`, `web-discovery.ts:classifyCandidate`, `geography.ts:reconcileGeoEligibility`).
 
+## Search quality
 
+[Offline evaluation and optional provider requests](search-quality.md) cover JobsPipe filters and totals, Exa discovery and inferred metadata, and sanitized Snapshot replay. Measuring production relevance, costs and account-specific support remains operator-controlled.
