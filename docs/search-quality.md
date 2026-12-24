@@ -1,5 +1,7 @@
 # Search quality and optional provider requests
 
+Caller workflow, profiles, and schema-valid search examples are in the [search guide](search.md). This page owns JobsPipe constraints, Exa follow-ups, evidence semantics, evaluation, and Snapshot replay.
+
 ## JobsPipe
 
 The [JobsPipe OpenAPI contract](https://jobspipe.dev/openapi.json) defines provider-specific constraints. Set them under MCP `providerOptions.jobspipe` or CLI `providers.jobspipe.options`. These constraints apply even with `unknownPolicy: "include"` and can remove unknowns. Use them only for explicit upstream requirements. Each new list accepts 1–25 entries. Text terms have a 128-character cap.

@@ -1,6 +1,8 @@
 # Remote Streamable HTTP MCP Clients (`apps/mcp-worker`)
 
-In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
+Remote MCP supports OAuth, hybrid, and Bearer authentication. Bearer is the default. Gateway contract `1.2.0` accepts signed per-request delegation. The Gateway client requests principal profile policy with `Poros-Capability-Features: profiles`. [Authorization flow and operations](../oauth.md)
+
+Deploy and upgrade steps: [deployment](../deployment.md).
 
 **Verification Status**:
 
@@ -22,7 +24,14 @@ Use OAuth for ChatGPT. Use Bearer for the CLI-to-Gateway path and for MCP hosts 
 
 Gateway principal tokens are created with `pnpm --filter @workspace/gateway token:generate`. Only `tokenSha256` goes into the Gateway secret `GATEWAY_PRINCIPALS_JSON`. Details: [operations](../gateway/operations.md) and [configuration](../configuration.md).
 
-A connection is valid when unauthenticated `POST /mcp` returns 401, `initialize` returns a JSON-RPC result, `tools/list` includes `poros_search`, and `poros_get_capabilities` names the principal. Call `poros_validate_request` before a paid `poros_search`. Operators can run `pnpm smoke:mcp-production` (Bearer, zero paid calls) and `pnpm --filter @workspace/mcp-worker smoke:oauth` (discovery only). Failures: [troubleshooting](../troubleshooting.md).
+A connection is valid when unauthenticated `POST /mcp` returns 401, `initialize` returns a JSON-RPC result, and `tools/list` includes the four Poros tools. Call the tools in this order:
+
+1. `poros_get_capabilities` — version, filters, bounds, projections, profiles, and authentication metadata. This tool does not return `principalId`.
+2. `poros_list_providers` — provider availability. In Gateway mode the result includes `principalId` and `allowedProfiles`.
+3. `poros_validate_request` — schema and authorization, with no paid search.
+4. `poros_search` — execute the request.
+
+Operators choose the smoke that matches `MCP_AUTH_MODE`. `pnpm smoke:mcp-production` is the Bearer check: it requires `POROS_GATEWAY_TOKEN` and performs zero paid calls by default. It does not succeed against an OAuth-only MCP deployment. `pnpm --filter @workspace/mcp-worker smoke:oauth` checks OAuth discovery and performs no search. Hybrid deployments can run both. Details: [deployment verification](../deployment.md#g-post-deployment-verification). Failures: [troubleshooting](../troubleshooting.md).
 
 ## Production Incident Background (`v0.3.1` → `v0.3.2`)
 
@@ -86,7 +95,7 @@ Upstream Search Providers
 
 | Method           | Path                                                                                    | Auth                                                                    | Purpose                                                                                                                                                                   |
 | ---------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`            | `/health`                                                                               | Public                                                                  | Liveness (`status`, `service`, `version` from `POROS_VERSION`, currently `0.4.2`, plus optional `contractVersion`, `appVersion`, `gitSha`, `buildId`, `workerVersionId`). |
+| `GET`            | `/health`                                                                               | Public                                                                  | Liveness. `status`, `service`, and `version` are always present. `version` is `POROS_VERSION` when set, otherwise the compiled application fallback. Optional identity fields: `appVersion`, `contractVersion`, `gitSha`, `buildId`, `workerVersionId`. `contractVersion` is the Gateway wire contract, not the application version. |
 | `POST`           | `/mcp`                                                                                  | Bearer principal token, or OAuth access token when that mode is enabled | Stateless Streamable HTTP MCP for `2026-07-28` and `2025`-era clients.                                                                                                    |
 | `GET` / `DELETE` | `/mcp`                                                                                  | Same as `POST` when the route is reached                                | `405 Method Not Allowed` (`Allow: POST`).                                                                                                                                 |
 | `GET`            | `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | Public. 404 in Bearer mode                                              | Protected-resource metadata. `resource` is `<issuer>/mcp`.                                                                                                                |
@@ -150,6 +159,8 @@ const result = await client.callTool({
 
 ## Production Deployment & Migration (`HTTP` → `Service Binding`)
 
+Current deploy, upgrade, and smoke workflows are in [deployment](../deployment.md). The commands below remain the transport-specific Gateway-then-MCP sequence.
+
 > Never commit real production URLs, account IDs, Secrets Store IDs, or Bearer tokens into `wrangler.jsonc` or `wrangler.example.jsonc`. If you manage environment-specific values (custom routes, real `MCP_GATEWAY_URL`, or custom `MCP_ALLOWED_ORIGINS`), maintain them in an untracked local config override (e.g. `wrangler.production.local.jsonc` passed via `--config`) or reconcile Cloudflare dashboard overrides before running `wrangler deploy`, because Wrangler overwrites dashboard-only variables and compatibility flags on deploy.
 
 ### Deployment Order
@@ -186,7 +197,7 @@ If `apps/gateway` runs in a different Cloudflare account or external host:
 
 ## Production Smoke Tests
 
-Default mode runs zero paid upstream provider requests:
+`pnpm smoke:mcp-production` authenticates with a Gateway principal Bearer token. Use it for `bearer` and `hybrid` MCP deployments. An OAuth-only deployment rejects that token on `/mcp`; verify those hosts with `smoke:oauth` instead. Default mode runs zero paid upstream provider requests:
 
 ```sh
 POROS_GATEWAY_URL="https://gateway.yourdomain.com" \

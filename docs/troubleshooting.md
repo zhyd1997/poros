@@ -264,7 +264,7 @@ Bearer MCP clients that omit a token get `WWW-Authenticate: Bearer realm="poros-
 - Gateway contract is older than `1.2.0` on the OAuth path (HTTP 409 during authentication, so later tools never run).
 - `poros_validate_request` was skipped and the request exceeds hosted bounds (`maxProviders` 8, `maxRequestBudget` 5, and the other hosted ceilings).
 
-**Checks.** Call `poros_get_capabilities` and `poros_list_providers` before `poros_search`. Capabilities show the principal’s providers, operations, and, when the client sends `Poros-Capability-Features: profiles`, the allowed profiles. `pnpm smoke:mcp-production` checks health, unauthenticated rejection, initialize, tool list, provider list, and request validation with zero paid searches.
+**Checks.** Call `poros_get_capabilities`, then `poros_list_providers`, then `poros_validate_request` before `poros_search`. Capabilities report profiles, bounds, and authentication metadata. They do not return `principalId`. In Gateway mode, `poros_list_providers` returns `principalId`, provider authorization, and `allowedProfiles`. `pnpm smoke:mcp-production` is the Bearer smoke: health, unauthenticated rejection, initialize, tool list, provider list, and request validation with zero paid searches. It does not apply to an OAuth-only MCP deployment; use `smoke:oauth` there. See [deployment verification](deployment.md#g-post-deployment-verification).
 
 **Resolution.** Approve `poros:search` at consent, or issue a Bearer principal whose policy allows `search`. Add the provider to `allowedProviders`. Raise quota only as an operator policy change. Fix upstream credentials in Secrets Store rather than in the client.
 

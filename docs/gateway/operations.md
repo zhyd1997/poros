@@ -1,9 +1,6 @@
 # Poros Gateway Operations & Deployment Guide
 
-In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
-
-
-This guide covers local development, Cloudflare resource provisioning, Secrets Store configuration, token management, deployment, rotation, and rollback for `apps/gateway`. The field-by-field reference, including which names belong only to the Gateway, is [configuration.md](../configuration.md). MCP OAuth rollout is [oauth.md](../oauth.md).
+This guide covers local development, Cloudflare resource provisioning, Secrets Store configuration, token management, rotation, and Gateway rollback for `apps/gateway`. First-time deploy, routine upgrades, and smoke selection are in [deployment.md](../deployment.md). The field-by-field reference is [configuration.md](../configuration.md). MCP OAuth rollout is [oauth.md](../oauth.md). Gateway contract `1.2.0` accepts signed per-request delegation.
 
 Wrangler does not copy top-level `vars`, KV namespaces, or Durable Object bindings into `env.production`. Put `GATEWAY_DELEGATION_ISSUER` and `GATEWAY_DELEGATION_AUDIENCE` in the Gateway environment you deploy. `GATEWAY_PRINCIPALS_JSON` is a Gateway secret, not an MCP Worker variable, and not a checked-in `var`. The MCP Worker’s copies of the issuer and audience are `MCP_OAUTH_ISSUER` and `MCP_DELEGATION_AUDIENCE`, plus `MCP_DELEGATION_KID`. They must match the Gateway values and are also not inherited from the top-level MCP config. The OAuth KV binding name is `OAUTH_KV` on the MCP Worker only.
 

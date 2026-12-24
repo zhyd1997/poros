@@ -1,6 +1,18 @@
 # Poros Gateway HTTP API (`v1`)
 
-In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
+The Gateway HTTP API version is `v1`. That path version is independent of the application release, the Gateway wire contract, and the search result `schemaVersion`.
+
+Current Gateway contract is `1.2.0` (`GATEWAY_CONTRACT_VERSION` in `@workspace/gateway-contracts`). Contract `1.2.0` accepts signed per-request delegation and returns `allowedProfiles` when the caller sends `Poros-Capability-Features: profiles`. The official Gateway client always sends that header. [Authorization flow and operations](../oauth.md)
+
+Distinguish these identifiers:
+
+| Identifier | Where it appears | Meaning |
+| --- | --- | --- |
+| Application version | `appVersion` on `/health` and `/v1/capabilities` | Runtime `POROS_VERSION`, or the compiled fallback |
+| HTTP API version | `apiVersion: "v1"` | Gateway URL and OpenAPI major |
+| Gateway contract version | `contractVersion` | Wire compatibility (`1.2.0` in this tree) |
+| Search/result schema version | Search result `schemaVersion: 1` | Core result envelope, not a Gateway field |
+| Cloudflare Worker deployment identity | optional `workerVersionId` | Cloudflare version metadata, not the application version |
 
 
 All request, response, and error contracts are defined once in `@workspace/gateway-contracts` using Zod v4 and converted directly to OpenAPI 3.1.0 via `buildGatewayOpenApiDocument()`.
@@ -11,14 +23,18 @@ All request, response, and error contracts are defined once in `@workspace/gatew
 | --- | --- | --- | --- |
 | `GET` | `/health` | Public | Minimal service liveness plus additive safe identity fields (`apiVersion`, optional `appVersion` / `contractVersion` / `gitSha` / `buildId` / `workerVersionId`). |
 | `GET` | `/v1/openapi.json` | Public | Machine-readable OpenAPI 3.1.0 specification generated from shared schemas. |
-| `GET` | `/v1/capabilities` | Bearer | Caller-scoped provider list, operations, quota units, and public execution limits. |
-| `POST` | `/v1/providers/:providerId/execute` | Bearer | Execute one validated, authorized provider operation (`search` or opt-in `expand`). |
+| `GET` | `/v1/capabilities` | Bearer or `Poros-Delegation` | Caller-scoped provider list, operations, quota units, and public execution limits. |
+| `POST` | `/v1/providers/:providerId/execute` | Bearer or `Poros-Delegation` | Execute one validated, authorized provider operation (`search` or opt-in `expand`). |
 
-## Authentication Header
+## Authentication
+
+Public callers of the Gateway HTTPS API, including the CLI in Gateway mode and MCP in Bearer mode, send a principal token:
 
 ```http
 Authorization: Bearer <POROS_GATEWAY_TOKEN>
 ```
+
+The MCP Worker uses a different credential on the OAuth path. After it verifies an OAuth access token, it signs a short-lived `Poros-Delegation` header. The Gateway verifies issuer, audience, key id, expiry, method, path, and body hash, then applies the same principal policy. External agents never send `Poros-Delegation` themselves.
 
 Tokens must never be passed in URL query parameters; requests containing credential-like query params (`token`, `api_key`, `authorization`, etc.) are rejected with `400 INVALID_REQUEST`.
 
@@ -31,10 +47,12 @@ Returns minimal liveness metadata with zero secrets, configuration, stack traces
   "status": "ok",
   "apiVersion": "v1",
   "service": "poros-gateway",
-  "appVersion": "0.3.4",
-  "contractVersion": "1.1.0"
+  "appVersion": "0.5.4",
+  "contractVersion": "1.2.0"
 }
 ```
+
+`appVersion` in this example matches the current repository application version. A deployed Worker reports the `POROS_VERSION` from its own configuration.
 
 Optional identity fields are omitted when unavailable (for example local runs without Cloudflare `version_metadata`). They never include account IDs, Secrets Store IDs, credentials, or authorization policies. `contractVersion` is independent of `apiVersion` (`v1`) and of the application release version.
 
@@ -64,8 +82,8 @@ Returns only providers and operations authorized for the authenticated principal
     "maxPageSize": 50,
     "maxTimeoutMs": 10000
   },
-  "contractVersion": "1.1.0",
-  "appVersion": "0.3.4",
+  "contractVersion": "1.2.0",
+  "appVersion": "0.5.4",
   "service": "poros-gateway"
 }
 ```
@@ -178,7 +196,7 @@ When an opportunity carries internal cleaned description text beyond the 2,000-c
 | `UPSTREAM_FAILURE` | `502` | Generic upstream failure or unexpected Gateway redirect rejection. |
 | `INTERNAL_ERROR` | `500` | Misconfigured server policy (including missing rate-limit bindings or duplicate principal digests), quota reservation conflict, or unexpected internal Gateway error. |
 
-## Provider Capability Support in Gateway v0.2.1
+## Provider capability support
 
 | Provider | Operations | Credentials Binding | Status |
 | --- | --- | --- | --- |

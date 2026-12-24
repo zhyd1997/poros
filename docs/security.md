@@ -78,7 +78,7 @@ External clients terminate at the MCP Worker. The Gateway is the only component 
 
 OAuth state is an availability dependency: one Durable Object per environment serializes code exchange and revocation. KV replication can lag. The Durable Object allowlist is what authorizes a token. Losing that object or the signing key requires clients to authorize again.
 
-## Automated security scanning and regression gates (`v0.5.0+`)
+## Automated security scanning and regression gates
 
 Poros enforces repeatable offline and CI security checks across the workspace:
 

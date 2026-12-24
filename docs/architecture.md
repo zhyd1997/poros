@@ -1,6 +1,6 @@
 # Architecture
 
-This page separates the system that is implemented in v0.5.0 from the search-engine behavior inside `@workspace/core`. Proposals that are not in the tree are listed at the end of the system section. Search schemas and ranking below are implemented.
+This page describes the system implemented in the current tree and the search-engine behavior inside `@workspace/core`. Items that are not implemented are listed at the end of the system section.
 
 ## System architecture (implemented)
 
@@ -22,13 +22,19 @@ flowchart TB
   Core[Core orchestration]
   Providers[Provider adapters]
   Upstream[Upstream APIs]
-  CLI --> Core
-  Stdio --> Core
+  Runtime[Agent runtime]
+  MCPServer[Shared MCP server]
+  CLI --> Runtime
+  Stdio --> MCPServer
+  MCPServer --> Runtime
   Remote --> MCP
+  MCP --> MCPServer
+  Runtime --> Core
   MCP --> KV
   MCP --> State
   MCP --> GW
   CLI --> GW
+  Runtime --> GW
   GW --> Quota
   GW --> Secrets
   Core --> Providers
@@ -58,9 +64,10 @@ flowchart TB
 2. The MCP Worker authenticates the caller. Bearer mode forwards the principal token. OAuth mode checks the access token, then signs a delegation.
 3. The Gateway loads `GATEWAY_PRINCIPALS_JSON`, checks the digest or the delegation, and returns capabilities.
 4. Tool calls stay inside hosted bounds. Search runs in Core through the provider adapters. The Gateway resolves one provider secret per upstream call.
-5. Results are deduplicated, filtered, ranked, and fitted to the response budget. The MCP Worker returns one JSON-RPC body.
+5. Optional Exa discovery or enrichment runs only when those provider options are enabled. Follow-ups consume remaining request budget.
+6. Results are deduplicated, filtered, ranked, and fitted to the response budget. The MCP Worker returns one JSON-RPC body.
 
-Local CLI and stdio skip the MCP Worker. Direct mode also skips the Gateway and uses process environment keys.
+Local CLI and stdio skip the MCP Worker. Direct mode also skips the Gateway and uses process environment keys. Gateway mode from the CLI talks to the Gateway HTTPS API and does not use MCP OAuth.
 
 ### Trust boundaries
 

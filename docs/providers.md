@@ -70,7 +70,7 @@ Both `exa` and `firecrawl` support two configurable execution strategies via `op
 - **SerpApi** (`GET https://serpapi.com/search.json?engine=google_jobs`): Keeps `api_key` isolated from all outputs/errors, uses only opaque `next_page_token` (never follows raw pagination URLs), and preserves relative `posted_at` strings (e.g. `"Just posted"`, `"14 hours ago"`, `"2 days ago"`, `"30+ days ago"`) in `evidence` (`relative_posted_at`) which Core reconciles into `publishedWindow` and `temporalStatus` without fabricating exact ISO timestamps. Catalog default timeout profile is `18000` ms (bounded by `20000` ms hosted ceiling via `GATEWAY_PROVIDER_TIMEOUTS_JSON`) so slower Google Jobs aggregations do not prematurely time out at the 8–10s global default.
 - **TheirStack** (`POST https://api.theirstack.com/v1/jobs/search`): Automatically enforces TheirStack's mandatory date/company filter requirement via `defaultMaxAgeDays` (default 30) when no date filter or `companyDomains` is provided, strips commas from `job_title_or` to prevent HTTP 422, and uses `workplace_types_or`. Note that because TheirStack requires a date window or company domain filter upstream, searches under `unknownPolicy: "include"` remain subject to that upstream constraint unless `companyDomains` is set.
 
-## Filter capability modes & temporal verification (`v0.3.3`)
+## Filter capability modes and temporal verification
 
 - **Filter capability modes**: `poros_list_providers` and `poros_validate_request` distinguish:
   - `hybrid`: supported upstream and safe for inclusive recall (pushed upstream and verified locally).
