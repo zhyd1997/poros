@@ -12,7 +12,7 @@ Local searches need no database, web server, or LLM key. Cloudflare Workers powe
 [![Quality & Security](https://github.com/zhyd1997/poros/actions/workflows/quality.yml/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/quality.yml)
 [![CodeQL](https://github.com/zhyd1997/poros/actions/workflows/codeql.yml/badge.svg)](https://github.com/zhyd1997/poros/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.4-informational.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.5-informational.svg)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-black.svg)](docs/agents/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5%2B-3178C6.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020.svg)](docs/gateway/architecture.md)

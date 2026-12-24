@@ -73,7 +73,7 @@ test("MCP server covers large compact/full previews, byte-limit abridgment, emoj
             apiVersion: "v1",
             contractVersion: "1.2.0",
             service: "poros-gateway",
-            appVersion: "0.5.4",
+            appVersion: "0.5.5",
             principalId: "alpha",
             allowedProfiles: ["quick", "standard", "deep"],
             limits: {
@@ -279,7 +279,7 @@ test("MCP server covers large compact/full previews, byte-limit abridgment, emoj
         ),
     },
   );
-  const client = new Client({ name: "err-test", version: "0.5.4" });
+  const client = new Client({ name: "err-test", version: "0.5.5" });
   await client.connect(transport);
   try {
     const res = await client.callTool({

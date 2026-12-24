@@ -30,7 +30,7 @@ export function makeGatewayRuntime({
               apiVersion: "v1",
               contractVersion: "1.2.0",
               service: "poros-gateway",
-              appVersion: "0.5.4",
+              appVersion: "0.5.5",
               principalId: "alpha",
               limits: {
                 maxRequestBodyBytes: 65_536,
@@ -195,7 +195,7 @@ export async function withMcpClient(runtime, fn, opts = {}) {
       },
     },
   );
-  const client = new Client({ name: "branch-test", version: "0.5.4" });
+  const client = new Client({ name: "branch-test", version: "0.5.5" });
   await client.connect(transport);
   try {
     await fn(client);

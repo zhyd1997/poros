@@ -29,7 +29,7 @@ import {
   responseProjectionSchema,
 } from "./projection.js";
 
-export const POROS_VERSION = "0.5.4" as const;
+export const POROS_VERSION = "0.5.5" as const;
 export const AGENT_SCHEMA_VERSION = 1 as const;
 
 export const executionModeSchema = z.enum(["gateway", "direct", "fixture"]);

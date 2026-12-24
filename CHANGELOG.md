@@ -2,7 +2,29 @@
 
 Poros records release notes in this file and keeps detailed engineering reports in `docs/quality/v0.5.3-quality-report.md`, `docs/release-0.5.0.md`, and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 11 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.4`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 11 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.5`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.5
+
+Patch release for work merged after `0.5.4`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`.
+
+### Added
+
+- **JobsPipe constraints**: Explicit country, seniority, title and description exclusions, company filters, and optional upstream totals. Generic employment types now include `temporary` and `internship`. Preferences stay soft; generic hard filters are rechecked locally.
+- **Optional Exa follow-ups**: One-hop career-page discovery and structured extraction for relevant, incomplete Exa candidates. Both features default to off in every execution profile. Extracted fields are labeled inferred; availability suggestions stay in evidence.
+- **Offline search evaluation**: `pnpm eval:search` runs 13 labeled synthetic scenarios. Opt-in Exa Snapshot collection and sanitized replay support later comparison. See [search quality](docs/search-quality.md).
+
+### Changed
+
+- **CI validation**: Split GitHub Actions into independent workflows and replaced custom affected detection with native path filters. Quality & Security still runs on every pull request and `main` push.
+- **Documentation**: Reorganized project guides around tasks, added search and deployment entry points, and refreshed current-state operator docs.
+- **Agent skills**: Updated repository skills and lockfiles, and improved slug safety for non-ASCII names.
+- **Unit tests**: Split large MCP server branch-coverage suites into smaller files.
+
+### Compatibility & Deployment
+
+- MCP tool contracts, Gateway contract `1.2.0`, and `schemaVersion: 1` remain compatible. Existing searches keep the same default behavior because Exa discovery and enrichment stay off unless requested.
+- Enabling Exa follow-ups can spend extra provider requests and content credits. Upgrade the Gateway before turning those features on. Production deployment remains a separate manual operator step.
 
 ## 0.5.4
 
