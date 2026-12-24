@@ -74,7 +74,8 @@ function isDirectCredentialReady(
   directEnv: Readonly<Record<string, string | undefined>>,
 ): boolean {
   const sandboxNoKey =
-    descriptor.id === "jobspipe" && effectiveOptions?.sandbox === true;
+    (descriptor.id === "jobspipe" || descriptor.id === "thejobsapi") &&
+    effectiveOptions?.sandbox === true;
   if (sandboxNoKey || descriptor.credentialEnvVars.length === 0) {
     return true;
   }

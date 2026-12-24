@@ -8,6 +8,7 @@ import {
   createJobsPipeProvider,
   createMockProvider,
   createTheirStackProvider,
+  createTheJobsApiProvider,
   enrichOpportunityFromText,
   environmentCredentialResolver,
 } from "@workspace/providers";
@@ -63,6 +64,12 @@ test("multi-provider SearchEngine merges duplicate Ashby & Greenhouse postings a
       },
     ),
   );
+  registry.register(
+    createTheJobsApiProvider(
+      { sandbox: true },
+      { now, fetch: async () => Response.json(load("thejobsapi")) },
+    ),
+  );
   // Missing credentials on TheirStack must not break healthy providers
   registry.register(createTheirStackProvider({}, {}));
   registry.register(createMockProvider());
@@ -77,13 +84,14 @@ test("multi-provider SearchEngine merges duplicate Ashby & Greenhouse postings a
         "headcount-labs",
         "firecrawl",
         "theirstack",
+        "thejobsapi",
       ],
       policy: { requestBudget: 1 },
     },
   );
   assert.equal(result.metadata.status, "partial");
-  // jobspipe + jobpostings share Greenhouse 1001; headcount-labs + firecrawl share Ashby 11111111-... -> 2 unique jobs!
-  assert.equal(result.metadata.counts.valid, 4);
+  // jobspipe + jobpostings + thejobsapi share Greenhouse 1001; headcount-labs + firecrawl share Ashby 11111111-... -> 2 unique jobs!
+  assert.equal(result.metadata.counts.valid, 5);
   assert.equal(result.metadata.counts.unique, 2);
   const ashbyMerged = result.opportunities.find(
     (o) => o.job.title === "Platform Engineer",
@@ -98,6 +106,7 @@ test("multi-provider SearchEngine merges duplicate Ashby & Greenhouse postings a
   assert.deepEqual(ghMerged.job.sources.map((s) => s.provider).sort(), [
     "jobpostings",
     "jobspipe",
+    "thejobsapi",
   ]);
   assert.ok(!JSON.stringify(result).includes(sentinel));
 });

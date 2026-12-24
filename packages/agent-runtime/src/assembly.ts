@@ -320,7 +320,8 @@ function resolveDirectCredentialStatus(
   env: Record<string, string | undefined>,
 ): { status: CatalogEntry["credentials"]; hasCredentials: boolean } {
   const sandboxNoKey =
-    descriptor.id === "jobspipe" && options?.sandbox === true;
+    (descriptor.id === "jobspipe" || descriptor.id === "thejobsapi") &&
+    options?.sandbox === true;
   const needsCredentials =
     descriptor.credentialEnvVars.length > 0 && !sandboxNoKey;
   if (!needsCredentials) {

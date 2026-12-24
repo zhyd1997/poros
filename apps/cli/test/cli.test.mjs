@@ -28,6 +28,7 @@ test("help, version, and offline provider discovery run from an unrelated direct
       "mock",
       "serpapi",
       "theirstack",
+      "thejobsapi",
     ],
   );
   assert.equal(byId.get("exa").credentials, "present");

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { loadGatewayRuntimeConfig } from "../src/config.js";
+import { listGatewayProviders } from "../src/providers/registry.js";
 import { ProviderRegistry, SearchEngine } from "@workspace/core";
 import {
   createGatewayQueryExpander,
@@ -18,7 +20,12 @@ import {
 } from "./provider-parity-helpers.js";
 
 describe("Direct/Gateway parity across built-in providers", () => {
-  it("achieves Direct/Gateway parity across all 10 built-in providers and OpenAI-compatible expansion", async () => {
+  it("keeps The Jobs API in direct mode only", () => {
+    const providers = listGatewayProviders(loadGatewayRuntimeConfig({}));
+    expect(providers.map((p) => p.id)).not.toContain("thejobsapi");
+  });
+
+  it("achieves Direct/Gateway parity across shared built-in providers and OpenAI-compatible expansion", async () => {
     const upstreamFetch = createParityUpstreamFetch();
     const deps = {
       fetch: upstreamFetch,

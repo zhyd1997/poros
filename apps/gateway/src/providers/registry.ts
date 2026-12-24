@@ -41,26 +41,28 @@ const EXPENSIVE_PROVIDERS = new Set([
 export function listGatewayProviders(
   config: GatewayRuntimeConfig,
 ): RegisteredGatewayProvider[] {
-  const entries: RegisteredGatewayProvider[] = builtInProviders.map(
-    (descriptor) => {
-      const isMockDisabled =
-        descriptor.id === "mock" && !config.enableMockProvider;
-      return {
-        id: descriptor.id,
-        category: descriptor.category,
-        operations: ["search"],
-        available: !isMockDisabled,
-        ...(isMockDisabled
-          ? {
-              unavailableReason:
-                "Mock fixture provider is disabled in this environment.",
-            }
-          : {}),
-        descriptor,
-        expensive: EXPENSIVE_PROVIDERS.has(descriptor.id),
-      };
-    },
+  // The Jobs API is direct-only. Its publisher restricts feed redistribution.
+  const hosted = builtInProviders.filter(
+    (provider) => provider.id !== "thejobsapi",
   );
+  const entries: RegisteredGatewayProvider[] = hosted.map((descriptor) => {
+    const isMockDisabled =
+      descriptor.id === "mock" && !config.enableMockProvider;
+    return {
+      id: descriptor.id,
+      category: descriptor.category,
+      operations: ["search"],
+      available: !isMockDisabled,
+      ...(isMockDisabled
+        ? {
+            unavailableReason:
+              "Mock fixture provider is disabled in this environment.",
+          }
+        : {}),
+      descriptor,
+      expensive: EXPENSIVE_PROVIDERS.has(descriptor.id),
+    };
+  });
   entries.push({
     id: "hiringcafe",
     category: "job-search",

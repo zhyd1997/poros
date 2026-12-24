@@ -107,7 +107,7 @@ Flags take precedence over environment/file values, which take precedence over e
 }
 ```
 
-- `providers` accepts any built-in provider ID from `poros providers list` (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `jobo`, `jobpostings`, `jobspipe`, `mock`, `serpapi`, `theirstack`).
+- `providers` accepts any built-in provider ID from `poros providers list` (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `jobo`, `jobpostings`, `jobspipe`, `mock`, `serpapi`, `thejobsapi`, `theirstack`).
 - For `exa` and `firecrawl`, `options.scopeStrategy` defaults to `"combined"` (one upstream request per query variant). Set `"scopeStrategy": "per-scope"` to give each configured scope an independent bounded request, and explicitly set `execution.requestBudget` or `execution.providerBudgets.<id>` (and `execution.totalRequestBudget` if configured) large enough to cover the number of scopes you want executed. Under the default `requestBudget: 3`, configuring 5 scopes executes 3 and reports the remaining 2 as skipped (`budget`).
 - `execution` accepts `concurrency`, `maxResults`, `maxCandidates`, `providerPageSize`, `maxCandidatesPerProvider`, `timeoutMs`, `deadlineMs`, `retries`, `retryJitterRatio`, `requestBudget`, `totalRequestBudget`, and `providerBudgets`.
 - `llm` (optional) supports either deterministic fixtures or an OpenAI-compatible HTTPS endpoint:
@@ -123,6 +123,20 @@ Set the top-level `profile` property in a version 1 config to `quick`, `standard
 ```
 
 Run `pnpm poros search "Frontend Engineer" --config poros.json --format json`. The CLI selects enabled providers up to the preset's fan-out. Gateway mode also intersects that selection with the current principal's available search providers and requires the profile in its capabilities. Explicit provider, retry, request-budget and result overrides must fit the preset. Omitting the profile uses the existing CLI defaults. [Preset comparison](benchmarks.md)
+
+### The Jobs API in Direct mode
+
+**Try with free sample jobs.** Save this as `preview.json` and run `poros search --config preview.json --format json`. No login or key is required. The shared preview searches 500 US jobs refreshed daily at midnight UTC. Use a title of up to 100 characters.
+
+```json
+{
+  "schemaVersion": 1,
+  "request": { "query": "engineer" },
+  "providers": { "thejobsapi": { "enabled": true, "options": { "sandbox": true } } }
+}
+```
+
+**Connect your account.** Set `THEJOBSAPI_KEY` in your environment and replace `"sandbox": true` with `"country": "US"`. Choose US, GB, CA, AU or DE according to your plan. Account requests use your quota. The preview ignores the key even when set.
 
 ## Output and exit codes
 

@@ -312,7 +312,8 @@ function buildDirectList(
     (descriptor) => {
       const defaultOpts = params.defaultProviderOptions?.[descriptor.id];
       const sandboxNoKey =
-        descriptor.id === "jobspipe" && defaultOpts?.sandbox === true;
+        (descriptor.id === "jobspipe" || descriptor.id === "thejobsapi") &&
+        defaultOpts?.sandbox === true;
       const needsCredentials =
         descriptor.credentialEnvVars.length > 0 && !sandboxNoKey;
       const hasCredentials =

@@ -24,6 +24,7 @@ test("builtInProviders catalog exposes all implemented providers with unique IDs
     "mock",
     "serpapi",
     "theirstack",
+    "thejobsapi",
   ]) {
     assert.ok(ids.includes(expected), "missing " + expected);
   }

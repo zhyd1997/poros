@@ -23,6 +23,10 @@ import {
 import { createMockProvider } from "./mock.js";
 import { createSerpApiProvider, serpapiCapabilities } from "./serpapi.js";
 import {
+  createTheJobsApiProvider,
+  theJobsApiCapabilities,
+} from "./thejobsapi.js";
+import {
   createTheirStackProvider,
   theirstackCapabilities,
 } from "./theirstack.js";
@@ -137,6 +141,17 @@ export const builtInProviders: readonly ProviderDescriptor[] = [
     requiresConfig: false,
     setupHint: "Set THEIRSTACK_API_KEY in the runtime environment.",
     create: (options, deps) => createTheirStackProvider(options, deps),
+  },
+  {
+    id: "thejobsapi",
+    category: "job-search",
+    capabilities: theJobsApiCapabilities,
+    optionNames: ["country", "sandbox"],
+    credentialEnvVars: ["THEJOBSAPI_KEY"],
+    requiresConfig: false,
+    setupHint:
+      "Set THEJOBSAPI_KEY or use options.sandbox=true for free US sample jobs.",
+    create: (options, deps) => createTheJobsApiProvider(options, deps),
   },
 ];
 

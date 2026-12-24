@@ -1,6 +1,7 @@
 import {
   builtInProviders,
   createJobsPipeProvider,
+  createTheJobsApiProvider,
   environmentCredentialResolver,
   findBuiltInProvider,
 } from "@workspace/providers";
@@ -10,7 +11,7 @@ async function main(id) {
     const names = builtInProviders
       .filter((p) => !p.fixture)
       .map((p) => p.id)
-      .concat(["jobspipe-sandbox"]);
+      .concat(["jobspipe-sandbox", "thejobsapi-sandbox"]);
     throw new Error(
       "Select a provider for the live check: " + names.join(", "),
     );
@@ -21,6 +22,8 @@ async function main(id) {
   let adapter;
   if (id === "jobspipe-sandbox") {
     adapter = createJobsPipeProvider({ sandbox: true }, deps);
+  } else if (id === "thejobsapi-sandbox") {
+    adapter = createTheJobsApiProvider({ sandbox: true }, deps);
   } else {
     const descriptor = findBuiltInProvider(id);
     if (!descriptor || descriptor.fixture)

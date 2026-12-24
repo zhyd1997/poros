@@ -25,6 +25,10 @@ export {
 export { createJobsPipeProvider, jobspipeCapabilities } from "./jobspipe.js";
 export { createSerpApiProvider, serpapiCapabilities } from "./serpapi.js";
 export {
+  createTheJobsApiProvider,
+  theJobsApiCapabilities,
+} from "./thejobsapi.js";
+export {
   createTheirStackProvider,
   theirstackCapabilities,
 } from "./theirstack.js";
