@@ -56,6 +56,8 @@ pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env product
 pnpm --filter @workspace/mcp-worker exec wrangler kv namespace list
 ```
 
+If production uses an operator override, add the same `--config` used for deploy. See [deployment](deployment.md#b-routine-redeployment-after-source-updates).
+
 The dry run should list `OAUTH_KV` and `OAUTH_STATE` before you set `MCP_AUTH_MODE` to `oauth` or `hybrid`. A warning that those top-level bindings are not inherited is expected before that step. `kv namespace list` is the account inventory, not a per-environment binding list. Match an id from that inventory to the `env.production` binding. Do not use `local-oauth`.
 
 **Resolution.** Create a namespace and add the binding, the Durable Object, and migration tag `oauth-v1` under `env.production`. Follow [Manual rollout](oauth.md#manual-rollout). Use a real namespace id from your account, not `local-oauth`.
@@ -188,7 +190,7 @@ pnpm --filter @workspace/gateway exec wrangler secret list --env production
 pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production
 ```
 
-Confirm the dry run shows service binding `GATEWAY`. A public Gateway URL can be healthy while the binding is still wrong. MCP will not fall back to that URL when transport is `service-binding`.
+If production uses an operator override, add the same `--config` used for deploy. Confirm the dry run shows service binding `GATEWAY`. A public Gateway URL can be healthy while the binding is still wrong. MCP will not fall back to that URL when transport is `service-binding`.
 
 **Resolution.** Deploy the Gateway first. Set the service binding and `MCP_GATEWAY_TRANSPORT` together. To use HTTPS instead, set `MCP_GATEWAY_TRANSPORT=http`, set `MCP_GATEWAY_URL` to the Gateway HTTPS origin, and keep `global_fetch_strictly_public`. See [remote MCP deployment](agents/remote-mcp.md).
 
@@ -264,7 +266,7 @@ Bearer MCP clients that omit a token get `WWW-Authenticate: Bearer realm="poros-
 - Gateway contract is older than `1.2.0` on the OAuth path (HTTP 409 during authentication, so later tools never run).
 - `poros_validate_request` was skipped and the request exceeds hosted bounds (`maxProviders` 8, `maxRequestBudget` 5, and the other hosted ceilings).
 
-**Checks.** Call `poros_get_capabilities` and `poros_list_providers` before `poros_search`. Capabilities show the principal’s providers, operations, and, when the client sends `Poros-Capability-Features: profiles`, the allowed profiles. `pnpm smoke:mcp-production` checks health, unauthenticated rejection, initialize, tool list, provider list, and request validation with zero paid searches.
+**Checks.** Call `poros_get_capabilities`, then `poros_list_providers`, then `poros_validate_request` before `poros_search`. Capabilities report profiles, bounds, and authentication metadata. They do not return `principalId`. In Gateway mode, `poros_list_providers` returns `principalId`, provider authorization, and `allowedProfiles`. `pnpm smoke:mcp-production` is the Bearer smoke: health, unauthenticated rejection, initialize, tool list, provider list, and request validation with zero paid searches. It does not apply to an OAuth-only MCP deployment; use `smoke:oauth` there. See [deployment verification](deployment.md#g-post-deployment-verification).
 
 **Resolution.** Approve `poros:search` at consent, or issue a Bearer principal whose policy allows `search`. Add the provider to `allowedProviders`. Raise quota only as an operator policy change. Fix upstream credentials in Secrets Store rather than in the client.
 

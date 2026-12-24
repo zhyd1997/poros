@@ -1,6 +1,6 @@
-# Poros Trusted Provider Gateway Architecture (`v0.2`–`v0.4.0`)
+# Poros Trusted Provider Gateway Architecture
 
-In v0.4.0, remote MCP supports OAuth, hybrid and legacy Bearer authentication. Gateway contract 1.2.0 accepts signed per-request delegation and returns principal profile policy to clients requesting the `Poros-Capability-Features: profiles` header. [Authorization flow and operations](../oauth.md)
+The Gateway authenticates public Bearer clients and, on the remote MCP OAuth path, signed `Poros-Delegation` credentials. Gateway contract `1.2.0` is required for delegation. Bearer clients remain supported. [Authorization flow and operations](../oauth.md). Deploy order and upgrades: [deployment](../deployment.md).
 
 
 The Poros Trusted Provider Gateway (`apps/gateway`) isolates upstream job-search API credentials inside a Cloudflare Workers execution boundary so humans and external AI agents (via `apps/cli`, `apps/mcp-local`, or `apps/mcp-worker`) can run Poros without possessing upstream provider API keys.
@@ -73,7 +73,7 @@ All 10 built-in providers (`exa`, `firecrawl`, `greenhouse`, `headcount-labs`, `
 
 Operator-managed Bearer tokens (`pgw_` plus 32 random bytes) are verified by SHA-256 against `GATEWAY_PRINCIPALS_JSON` on the Gateway. That document is not copied to the MCP Worker.
 
-v0.4.0 adds a second Gateway credential for remote MCP OAuth. The MCP Worker signs a `Poros-Delegation` header. The Gateway checks issuer (`GATEWAY_DELEGATION_ISSUER`), audience (`GATEWAY_DELEGATION_AUDIENCE`), key id, a public P-256 JWK from `GATEWAY_DELEGATION_KEYS`, a 30-second expiry, the HTTP method, the path, and the body hash. The same `AuthenticatedPrincipal` policy then applies. OIDC, workload identity, and Cloudflare Access are not implemented.
+Remote MCP OAuth uses a second Gateway credential. The MCP Worker signs a `Poros-Delegation` header. The Gateway checks issuer (`GATEWAY_DELEGATION_ISSUER`), audience (`GATEWAY_DELEGATION_AUDIENCE`), key id, a public P-256 JWK from `GATEWAY_DELEGATION_KEYS`, a 30-second expiry, the HTTP method, the path, and the body hash. The same `AuthenticatedPrincipal` policy then applies. OIDC, workload identity, and Cloudflare Access are not implemented.
 
 Bearer clients and the public Gateway HTTPS API remain supported. OAuth does not replace them.
 

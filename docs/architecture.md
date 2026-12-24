@@ -1,6 +1,6 @@
 # Architecture
 
-This page separates the system that is implemented in v0.5.0 from the search-engine behavior inside `@workspace/core`. Proposals that are not in the tree are listed at the end of the system section. Search schemas and ranking below are implemented.
+This page describes the system implemented in the current tree and the search-engine behavior inside `@workspace/core`. Items that are not implemented are listed at the end of the system section.
 
 ## System architecture (implemented)
 
@@ -22,13 +22,19 @@ flowchart TB
   Core[Core orchestration]
   Providers[Provider adapters]
   Upstream[Upstream APIs]
-  CLI --> Core
-  Stdio --> Core
+  Runtime[Agent runtime]
+  MCPServer[Shared MCP server]
+  CLI --> Runtime
+  Stdio --> MCPServer
+  MCPServer --> Runtime
   Remote --> MCP
+  MCP --> MCPServer
+  Runtime --> Core
   MCP --> KV
   MCP --> State
   MCP --> GW
   CLI --> GW
+  Runtime --> GW
   GW --> Quota
   GW --> Secrets
   Core --> Providers
@@ -58,9 +64,10 @@ flowchart TB
 2. The MCP Worker authenticates the caller. Bearer mode forwards the principal token. OAuth mode checks the access token, then signs a delegation.
 3. The Gateway loads `GATEWAY_PRINCIPALS_JSON`, checks the digest or the delegation, and returns capabilities.
 4. Tool calls stay inside hosted bounds. Search runs in Core through the provider adapters. The Gateway resolves one provider secret per upstream call.
-5. Results are deduplicated, filtered, ranked, and fitted to the response budget. The MCP Worker returns one JSON-RPC body.
+5. Optional Exa discovery or enrichment runs only when those provider options are enabled. Follow-ups consume remaining request budget.
+6. Results are deduplicated, filtered, ranked, and fitted to the response budget. The MCP Worker returns one JSON-RPC body.
 
-Local CLI and stdio skip the MCP Worker. Direct mode also skips the Gateway and uses process environment keys.
+Local CLI and stdio skip the MCP Worker. Direct mode also skips the Gateway and uses process environment keys. Gateway mode from the CLI talks to the Gateway HTTPS API and does not use MCP OAuth.
 
 ### Trust boundaries
 
@@ -158,7 +165,7 @@ Quality engineering gates (coverage, static complexity, property-based testing, 
 - **Partial vs provider-wide failures**: Scope-level failures (`unavailable`, `timeout`, `invalid-response`, `invalid-request`) affect only the failing unit while unrelated scopes continue and preserve successful candidates. Provider-wide terminal failures (`unauthorized`, non-retryable `rate-limited` such as HTTP `402`, exhausted `429` retries, `cancelled`, or expired `deadline`) immediately stop dispatching queued units for that provider and mark unexecuted scopes as `"skipped"` with the corresponding `stopReason`. Completed searches with zero matches return `status: "complete"` (CLI exit `0`).
 - **Resource bounds & execution surfaces**: `searchRequestSchema` and `executionPolicySchema` enforce Core upper bounds (`EXECUTION_LIMITS`: query length ≤ 512, filter terms ≤ 128 chars / ≤ 25 items, providers ≤ 32, concurrency ≤ 32, `maxResults` ≤ 500, `maxCandidates` ≤ 5000, `providerPageSize` ≤ 250, `requestBudget` ≤ 50, `totalRequestBudget` ≤ 200, `maxPlannedUnitsPerProvider` ≤ 50, `maxTotalPlannedUnits` ≤ 200, `retries` ≤ 5, weights ≤ `1_000_000`, HTTP responses ≤ 4 MiB default). Poros preserves an explicit boundary across execution surfaces while sharing `executeAssembledSearch` / `assembleSearchRuntime`:
   - **Trusted local CLI (`apps/cli`)**: Defaults to Direct mode and enforces Core `EXECUTION_LIMITS` without hosted MCP clamping or hosted response-byte truncation.
-  - **Local stdio MCP (`apps/mcp-local`)** and **Hosted remote MCP (`apps/mcp-worker`)**: Default to Gateway mode (remote is Gateway-only) and enforce `DEFAULT_AGENT_HOST_BOUNDS` (`HOSTED_EXECUTION_BOUNDS`: `maxProviders: 8`, `maxRequestBudget: 5`, `maxTotalRequestBudget: 25`, `maxRetries: 2`, `maxTimeoutMs: 10_000`, `maxDeadlineMs: 30_000`, `maxProviderPageSize: 50`), intersected with per-principal Gateway `/v1/capabilities` limits and a single non-resetting request lifecycle deadline (`createRequestLifecycle`).
+  - **Local stdio MCP (`apps/mcp-local`)** and **Hosted remote MCP (`apps/mcp-worker`)**: Default to Gateway mode (remote is Gateway-only) and enforce `DEFAULT_AGENT_HOST_BOUNDS` (`HOSTED_EXECUTION_BOUNDS`: `maxProviders: 8`, `maxRequestBudget: 5`, `maxTotalRequestBudget: 25`, `maxRetries: 2`, generic `maxTimeoutMs: 10_000`, `maxDeadlineMs: 30_000`, `maxProviderPageSize: 50`), intersected with per-principal Gateway `/v1/capabilities` limits and a single non-resetting request lifecycle deadline (`createRequestLifecycle`). Provider-specific ceilings such as SerpApi can exceed the generic timeout; see [search guide](search.md#timeouts).
   - **Known budget limitation**: Running all 5–7 per-scope web discovery scopes (or combining multiple scopes with LLM query expansion, which can multiply planned units up to 3×) can exceed the default hosted `maxRequestBudget: 5`, causing remaining units to stop cleanly with `stopReason: "budget"`. Named profiles `quick`, `standard`, and `deep` select bounds inside that model. They do not remove the hosted ceilings or the Gateway quota.
 
 ## Optional query expansion

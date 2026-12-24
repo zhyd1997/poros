@@ -176,7 +176,7 @@ Run from the repository root. Use the real environment configuration from your o
    JS
    ```
 
-2. Set the Gateway issuer and audience under `env.production.vars`. Upload the public ring. Deploy the Gateway first. Check its public health reports contract `1.2.0`. Deploy MCP in `bearer` mode and run the existing zero-credit smoke with operator-supplied credentials.
+2. Set the Gateway issuer and audience under `env.production.vars`. Upload the public ring. Deploy the Gateway first. Check its public health reports contract `1.2.0`. Deploy MCP in `bearer` mode and run the Bearer zero-credit smoke with operator-supplied credentials. If this host already uses an operator override, pass that `--config` on every deploy. See [deployment](deployment.md).
 
    ```sh
    pnpm --filter @workspace/gateway exec wrangler secret put GATEWAY_DELEGATION_KEYS --env production < "$POROS_KEY_DIR/public-ring.json"
@@ -194,7 +194,7 @@ Run from the repository root. Use the real environment configuration from your o
    pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production
    ```
 
-4. Set `MCP_AUTH_MODE=hybrid` in the operator’s production config. Deploy manually. Set `POROS_MCP_URL` to the canonical HTTPS resource URL. Discovery smoke performs no registration or search. To check authenticated tool discovery, supply a short-lived `POROS_OAUTH_ACCESS_TOKEN` through the process environment. Use a browser and an authorized Agent for interactive consent. A real search requires a separate explicit operator decision and bounded budget.
+4. Set `MCP_AUTH_MODE=hybrid` in the operator’s production config. Deploy manually with that same config. Set `POROS_MCP_URL` to the canonical HTTPS resource URL. Discovery smoke performs no registration or search. To check authenticated tool discovery, supply a short-lived `POROS_OAUTH_ACCESS_TOKEN` through the process environment. Hybrid verification also runs the Bearer smoke with a listed legacy principal token. Use a browser and an authorized Agent for interactive consent. A real search requires a separate explicit operator decision and bounded budget. See [deployment verification](deployment.md#g-post-deployment-verification).
 
    ```sh
    pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production

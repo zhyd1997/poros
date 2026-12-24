@@ -1,6 +1,6 @@
 # Continuous Integration
 
-Poros CI is defined in [`.github/workflows/`](../.github/workflows/). Default jobs stay offline: synthetic fixtures, local Workers, and placeholder credentials only.
+Poros CI is defined in [`.github/workflows/`](../.github/workflows/). Default jobs stay offline: synthetic fixtures, local Workers, and placeholder credentials only. Documentation navigation: [docs/README.md](README.md).
 
 Each workflow starts, runs, and reports independently. Path-filtered workflows use GitHub Actions native `paths` filters. There is no custom change detector, result aggregator, or third-party path-filter action.
 

@@ -99,10 +99,16 @@
 - **Automated security gates & regression tests (`pnpm security:scan`)**: Added scoped dependency auditing, secret scanning, Oxlint security checks, Dependabot, CodeQL, PR dependency review, and 7 Gateway/MCP Worker security regression tests without claiming an independent third-party audit.
 - **Concurrent load testing (`pnpm test:load`)**: Added a 14-scenario zero-cost synthetic/mock concurrency harness (Core Smoke 1 → Stress 100, failure/timeout/cancellation/budget isolation, Gateway single/multi-principal quota isolation, and MCP Worker Hybrid + OAuth validation) plus a manual `workflow_dispatch` CI workflow. [Quality Docs](quality/overview.md) · [Release report](release-0.5.0.md).
 
+## Completed after v0.5.0
+
+- `v0.5.1`–`v0.5.4`: OAuth interoperability, maintainability, shared MCP server extraction, `apps/mcp-local`, provider timeout clamping, and version synchronization. See [CHANGELOG](../CHANGELOG.md).
+- Implemented on `main` after the `v0.5.4` package version: native GitHub Actions path filters, JobsPipe advanced filters, optional Exa discovery and enrichment, offline search evaluation, Snapshot replay, and unit-test file splits. Application version publication remains a separate release step.
+
 ## Later work
 
-- Sharded quota coordinators for high volume, optional database-backed search history, saved profiles, and web search UI.
-- Future complexity reductions for untouched large functions outside `engine.ts`/`processing.ts` (`runtime.ts:validateRequest`, `web-discovery.ts:classifyCandidate`, `geography.ts:reconcileGeoEligibility`).
+- Sharded quota coordinators for high volume, optional database-backed search history, saved profiles, and a product web search UI.
+- ChatGPT Work and in-product checks for clients that remain unverified in [the compatibility matrix](agents/README.md).
+- Additional search providers when APIs and redistribution terms allow.
 
 ## Search quality
 
