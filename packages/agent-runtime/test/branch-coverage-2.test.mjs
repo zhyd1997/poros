@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  COVERAGE_TOKEN,
+  coverageGatewayConfig,
+  diagnosticsFixture,
+  gatewayErrorCases,
+  gatewayErrorResponse,
+  plainPlanSummary,
+  skippedPlanSummary,
+} from "./fixtures/branch-coverage-runtime.mjs";
 
 test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway error mappings, input validation, and verification", async () => {
   const {
@@ -14,9 +23,6 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
     resolveHostBounds,
   } = await import("../dist/index.js");
 
-  const TOKEN = "pgw_coverage_token_0123456789";
-
-  // resolveExecutionConfig error paths
   assert.throws(
     () =>
       resolveExecutionConfig({
@@ -38,7 +44,7 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
   const deferredInvalid = resolveExecutionConfig({
     env: {
       POROS_GATEWAY_URL: "http://gateway.example.com",
-      POROS_GATEWAY_TOKEN: TOKEN,
+      POROS_GATEWAY_TOKEN: COVERAGE_TOKEN,
     },
     defaultMode: "gateway",
     deferMissingGatewayCredentials: true,
@@ -60,19 +66,18 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
     env: {
       POROS_EXECUTION_MODE: "gateway",
       POROS_GATEWAY_URL: "https://gateway.example.com/",
-      POROS_GATEWAY_TOKEN: TOKEN,
+      POROS_GATEWAY_TOKEN: COVERAGE_TOKEN,
     },
     defaultMode: "direct",
   });
   assert.equal(gwCfg.mode, "gateway");
   assert.equal(gwCfg.gateway.baseUrl, "https://gateway.example.com");
 
-  // collectRuntimeSecrets & diagnostic formatters
   const gwSecrets = collectRuntimeSecrets({
     executionConfig: gwCfg,
     extraSecrets: ["extra-secret", null, undefined],
   });
-  assert.ok(gwSecrets.includes(TOKEN));
+  assert.ok(gwSecrets.includes(COVERAGE_TOKEN));
   assert.ok(gwSecrets.includes("extra-secret"));
 
   const directSecrets = collectRuntimeSecrets({
@@ -100,79 +105,15 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
     null,
   );
   assert.match(
-    formatProviderPlanSummary({
-      provider: "greenhouse",
-      status: "partial",
-      stopReason: "budget",
-      retrieved: 1,
-      valid: 1,
-      strategy: "scoped",
-      scopes: [
-        { scope: "a", status: "complete", stopReason: "exhausted" },
-        { scope: "b", status: "skipped", stopReason: "budget" },
-        { scope: "c", status: "failed", stopReason: "timeout" },
-      ],
-      usage: { requests: 1, retries: 0 },
-    }),
+    formatProviderPlanSummary(skippedPlanSummary),
     /skipped: b \(budget\).*failed: c \(timeout\)/,
   );
   assert.match(
-    formatProviderPlanSummary({
-      provider: "exa",
-      status: "partial",
-      stopReason: "budget",
-      retrieved: 1,
-      valid: 1,
-      strategy: "plain",
-      configuredScopes: ["web"],
-      plannedUnits: 4,
-      executedUnits: 1,
-      usage: { requests: 1, retries: 0 },
-    }),
+    formatProviderPlanSummary(plainPlanSummary),
     /scopes: web.*1\/4 units/,
   );
 
-  const diagnostics = collectExecutionDiagnostics({
-    errors: [{ provider: "exa", code: "unauthorized" }, { code: "timeout" }],
-    metadata: {
-      providers: [
-        {
-          provider: "mock",
-          status: "complete",
-          stopReason: "exhausted",
-          usage: { requests: 1, retries: 0 },
-        },
-        {
-          provider: "exa",
-          status: "failed",
-          stopReason: "unauthorized",
-          strategy: "scoped",
-          scopes: [{ scope: "web", status: "failed", stopReason: "timeout" }],
-          usage: { requests: 1, retries: 0 },
-        },
-        {
-          provider: "jobo",
-          status: "partial",
-          stopReason: "budget",
-          usage: { requests: 1, retries: 0 },
-        },
-      ],
-      responseLimit: {
-        limited: true,
-        maxResponseBytes: 4096,
-        returnedCount: 1,
-        originalCount: 3,
-        omittedCount: 2,
-      },
-      resultLimit: {
-        limited: true,
-        maxResults: 1,
-        returnedCount: 1,
-        totalMatched: 4,
-        omittedCount: 3,
-      },
-    },
-  });
+  const diagnostics = collectExecutionDiagnostics(diagnosticsFixture);
   assert.deepEqual(diagnostics.errorLines, [
     "exa — unauthorized",
     "query-expansion — timeout",
@@ -181,7 +122,6 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
   assert.match(diagnostics.responseLimitNotice, /response byte budget/);
   assert.match(diagnostics.resultLimitNotice, /maxResults/);
 
-  // resolveHostBounds clamps extreme overrides
   const bounds = resolveHostBounds({
     maxConcurrency: 0,
     maxProviders: 0,
@@ -197,48 +137,11 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
   assert.equal(bounds.allowLlmExpansion, false);
   assert.equal(bounds.providerMaxTimeouts.mock, 2500);
 
-  // All 11 Gateway capability failure mappings redact TOKEN
-  const cases = [
-    ["AUTHENTICATION_FAILED", 401, "AUTHENTICATION_FAILED"],
-    ["AUTHORIZATION_FAILED", 403, "AUTHORIZATION_FAILED"],
-    ["PROTOCOL_INCOMPATIBLE", 409, "PROTOCOL_INCOMPATIBLE"],
-    ["RATE_LIMIT_EXCEEDED", 429, "RATE_LIMIT_EXCEEDED"],
-    ["QUOTA_EXCEEDED", 429, "QUOTA_EXCEEDED"],
-    ["REQUEST_CANCELLED", 408, "REQUEST_CANCELLED"],
-    ["PROVIDER_TIMEOUT", 504, "REQUEST_TIMEOUT"],
-    ["PROVIDER_UNAVAILABLE", 503, "GATEWAY_UNAVAILABLE"],
-    ["UPSTREAM_UNAVAILABLE", 503, "GATEWAY_UNAVAILABLE"],
-    ["UPSTREAM_INVALID_RESPONSE", 502, "EXECUTION_FAILED"],
-    ["INTERNAL_ERROR", 500, "EXECUTION_FAILED"],
-  ];
-  for (const [gwCode, status, rtCode] of cases) {
+  for (const [gwCode, status, rtCode] of gatewayErrorCases) {
     const rt = createAgentRuntime({
-      executionConfig: {
-        mode: "gateway",
-        gateway: {
-          baseUrl: "https://gateway.example.com",
-          token: TOKEN,
-          timeoutMs: 5000,
-          maxResponseBytes: 2 * 1024 * 1024,
-        },
-      },
+      executionConfig: coverageGatewayConfig(COVERAGE_TOKEN),
       gatewayDeps: {
-        fetch: async () =>
-          Response.json(
-            {
-              requestId: "req-err",
-              error: {
-                code: gwCode,
-                message: `upstream ${TOKEN}`,
-                retryable: gwCode === "RATE_LIMIT_EXCEEDED",
-                retryAfterMs: 2000,
-                timeoutStage: "upstream_provider",
-                source: "gateway",
-                usage: { upstreamDispatched: false, requests: 0 },
-              },
-            },
-            { status },
-          ),
+        fetch: async () => gatewayErrorResponse(gwCode, status, COVERAGE_TOKEN),
       },
     });
     await assert.rejects(
@@ -246,24 +149,15 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
       (err) =>
         err instanceof AgentRuntimeError &&
         err.code === rtCode &&
-        !String(err.message).includes(TOKEN),
+        !String(err.message).includes(COVERAGE_TOKEN),
     );
   }
 
-  // Transport throw on capabilities maps to GATEWAY_UNAVAILABLE
   const transportRt = createAgentRuntime({
-    executionConfig: {
-      mode: "gateway",
-      gateway: {
-        baseUrl: "https://gateway.example.com",
-        token: TOKEN,
-        timeoutMs: 5000,
-        maxResponseBytes: 2 * 1024 * 1024,
-      },
-    },
+    executionConfig: coverageGatewayConfig(COVERAGE_TOKEN),
     gatewayDeps: {
       fetch: async () => {
-        throw new Error(`socket failed ${TOKEN}`);
+        throw new Error(`socket failed ${COVERAGE_TOKEN}`);
       },
     },
   });
@@ -272,10 +166,9 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
     (err) =>
       err instanceof AgentRuntimeError &&
       err.code === "GATEWAY_UNAVAILABLE" &&
-      !String(err.message).includes(TOKEN),
+      !String(err.message).includes(COVERAGE_TOKEN),
   );
 
-  // Input validation edge cases (payload-too-large, BigInt, response limit, verification disabled/limit, llm disabled/wrong provider, unused budgets/timeouts)
   const restrictedRt = createAgentRuntime({
     executionConfig: { mode: "fixture" },
     hostBounds: {
@@ -327,7 +220,6 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
     ),
   );
 
-  // verification maxRequests > host limit + wrong llm provider in fixture/gateway + verification search path
   const verRt = createAgentRuntime({
     executionConfig: { mode: "fixture" },
     hostBounds: { maxVerificationRequests: 2 },
@@ -357,7 +249,6 @@ test("AgentRuntime covers config errors, secrets, diagnostic formatters, Gateway
   });
   assert.equal(verSearch.metadata.status, "complete");
 
-  // executeAssembledSearch missing assembly throws CONFIGURATION_ERROR
   await assert.rejects(
     () =>
       executeAssembledSearch({

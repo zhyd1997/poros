@@ -1,7 +1,7 @@
 import { createExecutionContext } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { McpWorkerLogEntry } from "../src/types.js";
-import { origin, resource, proof, app, bindings } from "./oauth-helpers.js";
+import { origin, resource, app, bindings } from "./oauth-helpers.js";
 import {
   withDelegationKeys,
   gatewayWithSearch,
@@ -48,7 +48,71 @@ describe("Gemini-style OAuth discovery and scope recovery", () => {
     ["poros:read poros:search", true, false],
     ["poros:read offline_access", false, true],
     ["poros:read poros:search offline_access", true, true],
-  ] as const);
+  ] as const)("honors consent for %s", async (scope, search, offline) => {
+    const executions = { value: 0 };
+    const env = await withDelegationKeys({
+      ...bindings,
+      GATEWAY: gatewayWithSearch(executions),
+    });
+    const logs: McpWorkerLogEntry[] = [];
+    const { html, tokens } = await registerAndAuthorize(env, scope, logs);
+    expect(logs.filter((l) => l.route === "/oauth/token")).toMatchObject([
+      {
+        event: "mcp.oauth.token.issued",
+        status: 200,
+        oauthGrantType: "authorization_code",
+        refreshTokenIssued: offline,
+        accessTokenExpiresIn: tokens.expires_in,
+        offlineAccessGranted: offline,
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toMatch(
+      /gemini-sim|code_verifier|authorization=|grant_type=|client_secret|code_challenge/,
+    );
+    expect(JSON.stringify(logs)).not.toContain(tokens.access_token);
+    expect(tokens.access_token).toBeTruthy();
+    expect(tokens.scope).toBe(scope);
+    expect(tokens.expires_in).toBe(900);
+    if (offline) {
+      expect(tokens.refresh_token).toBeTruthy();
+      expect(html).toContain("new access tokens");
+      expect(html).toContain("revoke");
+    } else {
+      expect(tokens).not.toHaveProperty("refresh_token");
+      expect(html).not.toContain("offline_access");
+      expect(html).not.toContain("Maintain connection");
+    }
+    const call = (method: string, params: object) =>
+      rpc(env, tokens.access_token, method, params);
+    const initialized = await call("initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "scope-test", version: "1" },
+    });
+    expect(initialized.status).toBe(200);
+    expect(await initialized.text()).toContain("serverInfo");
+    expect(await (await call("tools/list", {})).text()).toContain(
+      "poros_search",
+    );
+    const args = { query: "Platform Engineer", providers: ["mock"] };
+    const validation = await call("tools/call", {
+      name: "poros_validate_request",
+      arguments: args,
+    });
+    expect(await validation.text()).toContain('"valid":true');
+    const result = await call("tools/call", {
+      name: "poros_search",
+      arguments: args,
+    });
+    expect(result.status).toBe(search ? 200 : 403);
+    expect(executions.value).toBe(search ? 1 : 0);
+    if (search)
+      expect(await result.text()).toContain("Synthetic Platform Engineer");
+    else
+      expect(result.headers.get("www-authenticate")).toBe(
+        `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="poros:read poros:search", error="insufficient_scope"`,
+      );
+  });
 
   it("challenges only for read when a downscoped token lacks read access", async () => {
     const env = await withDelegationKeys({ ...bindings });
@@ -181,93 +245,5 @@ describe("Gemini-style OAuth discovery and scope recovery", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("authorizes search without step-up when the client follows discovery scopes", async () => {
-    const executeCount = { value: 0 };
-    const seenPaths: string[] = [];
-    const env = await withDelegationKeys({
-      ...bindings,
-      GATEWAY: gatewayWithSearch(executeCount, seenPaths),
-    });
-    const discoveredScope = "poros:read poros:search offline_access";
-    const { request, html, tokens } = await registerAndAuthorize(
-      env,
-      discoveredScope,
-    );
-    expect(html).toContain("Discover Poros tools");
-    expect(html).toContain("Search job opportunities");
-    expect(html).toContain("Maintain connection");
-    expect(tokens.scope?.split(" ").sort()).toEqual([
-      "offline_access",
-      "poros:read",
-      "poros:search",
-    ]);
-
-    const initialized = await request("/mcp", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + tokens.access_token,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2025-11-25",
-          capabilities: {},
-          clientInfo: { name: "gemini-sim", version: "1" },
-        },
-      }),
-    });
-    expect(initialized.status).toBe(200);
-
-    const listed = await request("/mcp", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + tokens.access_token,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 2,
-        method: "tools/list",
-        params: {},
-      }),
-    });
-    expect(listed.status).toBe(200);
-    expect(await listed.text()).toContain("poros_search");
-
-    const searched = await request("/mcp", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + tokens.access_token,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 3,
-        method: "tools/call",
-        params: {
-          name: "poros_search",
-          arguments: {
-            query: "Platform Engineer",
-            providers: ["mock"],
-          },
-        },
-      }),
-    });
-    expect(searched.status).toBe(200);
-    expect(searched.headers.get("www-authenticate")).toBeNull();
-    const searchBody = await searched.text();
-    expect(executeCount.value).toBe(1);
-    expect(seenPaths.some((path) => path.includes("/execute"))).toBe(true);
-    expect(searchBody).toContain("Synthetic Platform Engineer");
-    expect(searchBody).not.toContain(tokens.access_token);
-    expect(searchBody).not.toContain(proof);
   });
 });

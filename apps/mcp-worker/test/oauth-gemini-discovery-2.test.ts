@@ -168,4 +168,92 @@ describe("Gemini-style OAuth discovery and scope recovery (2)", () => {
       ((await rejectedOrigin.json()) as { error: { code: string } }).error.code,
     ).toBe("ORIGIN_NOT_ALLOWED");
   });
+
+  it("authorizes search without step-up when the client follows discovery scopes", async () => {
+    const executeCount = { value: 0 };
+    const seenPaths: string[] = [];
+    const env = await withDelegationKeys({
+      ...bindings,
+      GATEWAY: gatewayWithSearch(executeCount, seenPaths),
+    });
+    const discoveredScope = "poros:read poros:search offline_access";
+    const { request, html, tokens } = await registerAndAuthorize(
+      env,
+      discoveredScope,
+    );
+    expect(html).toContain("Discover Poros tools");
+    expect(html).toContain("Search job opportunities");
+    expect(html).toContain("Maintain connection");
+    expect(tokens.scope?.split(" ").sort()).toEqual([
+      "offline_access",
+      "poros:read",
+      "poros:search",
+    ]);
+
+    const initialized = await request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + tokens.access_token,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "gemini-sim", version: "1" },
+        },
+      }),
+    });
+    expect(initialized.status).toBe(200);
+
+    const listed = await request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + tokens.access_token,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/list",
+        params: {},
+      }),
+    });
+    expect(listed.status).toBe(200);
+    expect(await listed.text()).toContain("poros_search");
+
+    const searched = await request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + tokens.access_token,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "poros_search",
+          arguments: {
+            query: "Platform Engineer",
+            providers: ["mock"],
+          },
+        },
+      }),
+    });
+    expect(searched.status).toBe(200);
+    expect(searched.headers.get("www-authenticate")).toBeNull();
+    const searchBody = await searched.text();
+    expect(executeCount.value).toBe(1);
+    expect(seenPaths.some((path) => path.includes("/execute"))).toBe(true);
+    expect(searchBody).toContain("Synthetic Platform Engineer");
+    expect(searchBody).not.toContain(tokens.access_token);
+    expect(searchBody).not.toContain(proof);
+  });
 });
