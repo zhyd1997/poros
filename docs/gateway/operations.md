@@ -109,13 +109,15 @@ pnpm --filter @workspace/gateway test
 pnpm --filter @workspace/gateway exec wrangler deploy --dry-run --env production
 ```
 
+If this Gateway uses an operator override, dry-run and deploy with that same `--config`. See [deployment](../deployment.md#b-routine-redeployment-after-source-updates).
+
 Deploy when explicitly approved by an operator (always deploy `apps/gateway` **before** `apps/mcp-worker` so the `poros-gateway-production` Service Binding target is live):
 
 ```sh
 pnpm --filter @workspace/gateway exec wrangler deploy --env production
 ```
 
-> **Preserving environment-specific configuration**: Wrangler overwrites dashboard-configured variables, routes, and compatibility flags on deploy. A named environment also does not inherit top-level `vars`, `kv_namespaces`, or `durable_objects`. Keep real Secrets Store IDs, custom routes, and production `MCP_GATEWAY_URL` values in an untracked local override config (passed via `--config`) or reconcile dashboard settings before redeploying. Do not silence an inheritance warning by copying the local `MCP_OAUTH_ISSUER` placeholder into production.
+> **Preserving environment-specific configuration**: Wrangler overwrites dashboard-configured variables, routes, and compatibility flags on deploy. A named environment also does not inherit top-level `vars`, `kv_namespaces`, or `durable_objects`. Keep real Secrets Store IDs, custom routes, and production `MCP_GATEWAY_URL` values in an untracked local override config (passed via `--config`) or reconcile dashboard settings before redeploying. Do not silence an inheritance warning by copying the local `MCP_OAUTH_ISSUER` placeholder into production. Do not deploy the checked-in Bearer-safe MCP template over an existing OAuth or hybrid configuration.
 
 ### Per-Provider Timeout Overrides (`v0.3.3`)
 
@@ -139,7 +141,7 @@ When `apps/mcp-worker` connects to `apps/gateway` via Cloudflare Service Binding
 - **Public HTTP remains active**: `apps/gateway` continues serving external HTTPS callers (CLI, Cursor Cloud Agents, and HTTP-mode MCP Workers) unchanged.
 - **No auth bypass**: Bearer mode forwards `Authorization: Bearer <token>` on `/v1/capabilities` and `/v1/providers/:id/execute`. OAuth mode sends `Poros-Delegation` instead of the access token. In both cases `apps/gateway` enforces principal policy, provider and operation allowlists, Secrets Store isolation, and SQLite DO daily quotas.
 - **IP-based buckets under Service Binding**: Internal Service Binding subrequests do not carry end-user `cf-connecting-ip`, and `apps/gateway` intentionally ignores spoofable forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`). Consequently, `RL_PREAUTH` (`300/60s` per PoP) and `RL_UNAUTHENTICATED` (`30/60s` per PoP) count Service Binding calls in the shared `unknown-caller` bucket per PoP, while per-end-user IP protection runs on `apps/mcp-worker` (`RL_MCP_PREAUTH`, `RL_MCP_UNAUTHENTICATED`) and per-principal limits (`RL_PRINCIPAL_*`) remain keyed by verified `principalId`.
-- **Post-deploy smoke & identity verification**: After deploying both Workers from the same git revision, confirm Gateway and MCP `/health` identity fields (`appVersion`, `contractVersion`, optional `gitSha` / `buildId` / `workerVersionId`) and run `pnpm smoke:mcp-production` (zero paid upstream calls by default; see [`docs/agents/remote-mcp.md`](../agents/remote-mcp.md)). Automated GitHub Actions production deploy remains deferred.
+- **Post-deploy smoke & identity verification**: After deploying both Workers from the same git revision, confirm Gateway and MCP `/health` identity fields (`appVersion`, `contractVersion`, optional `gitSha` / `buildId` / `workerVersionId`) and run the smoke that matches `MCP_AUTH_MODE`. See [deployment verification](../deployment.md#g-post-deployment-verification). Automated GitHub Actions production deploy remains deferred.
 
 ## 6. Configure Poros CLI for the Deployed Gateway
 
@@ -179,7 +181,7 @@ When reverting a coordinated release pair, restore a **compatible** combination 
    ```sh
    pnpm --filter @workspace/gateway exec wrangler rollback --env production
    ```
-3. Re-run zero-credit smoke: `pnpm smoke:mcp-production`.
+3. Re-run the zero-credit smoke that matches the restored `MCP_AUTH_MODE`. See [deployment verification](../deployment.md#g-post-deployment-verification).
 4. Confirm `/health` identity fields and Gateway `contractVersion` compatibility.
 
 **Unsafe / ambiguous states:**

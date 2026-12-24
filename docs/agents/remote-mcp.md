@@ -167,6 +167,8 @@ Current deploy, upgrade, and smoke workflows are in [deployment](../deployment.m
 
 Deploy both Workers from the **same git revision**. Deployment is ordered but not atomic; a partial failure requires operator recovery (finish the pair or roll both back).
 
+Use the workflow in [deployment](../deployment.md#b-routine-redeployment-after-source-updates). If production uses operator overrides, pass the same `--config` for dry-run and deploy. Do not deploy the checked-in Bearer-safe template over an existing OAuth or hybrid host.
+
 1. **Deploy `apps/gateway` first** (`poros-gateway-production`) so the target service exists for the Service Binding and external HTTP clients (CLI, Cursor Cloud) stay online:
    ```sh
    pnpm --filter poros-cli... build
@@ -197,7 +199,7 @@ If `apps/gateway` runs in a different Cloudflare account or external host:
 
 ## Production Smoke Tests
 
-`pnpm smoke:mcp-production` authenticates with a Gateway principal Bearer token. Use it for `bearer` and `hybrid` MCP deployments. An OAuth-only deployment rejects that token on `/mcp`; verify those hosts with `smoke:oauth` instead. Default mode runs zero paid upstream provider requests:
+Select the smoke from [deployment verification](../deployment.md#g-post-deployment-verification). `pnpm smoke:mcp-production` authenticates with a Gateway principal Bearer token. Use it for `bearer` and `hybrid` MCP deployments. An OAuth-only deployment rejects that token on `/mcp`; verify those hosts with `smoke:oauth` instead. Default Bearer mode runs zero paid upstream provider requests:
 
 ```sh
 POROS_GATEWAY_URL="https://gateway.yourdomain.com" \
@@ -257,10 +259,11 @@ pnpm smoke:mcp-production
 
 1. **Fast config rollback** (keep `v0.3.2` code, switch transport back to HTTP):
    - Set `MCP_GATEWAY_TRANSPORT="http"` and verify `MCP_GATEWAY_URL="https://gateway.yourdomain.com"` and `"compatibility_flags": ["global_fetch_strictly_public"]`.
-   - Deploy with `pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production`.
+   - Deploy with the same configuration used for the current host. See [deployment](../deployment.md#b-routine-redeployment-after-source-updates).
 2. **Full Worker version rollback**:
    ```sh
    pnpm --filter @workspace/mcp-worker exec wrangler deployments list --env production
    pnpm --filter @workspace/mcp-worker exec wrangler rollback --env production
    ```
+   After rollback, run the smoke that matches the restored `MCP_AUTH_MODE`. See [deployment verification](../deployment.md#g-post-deployment-verification).
    > Note: Rolling back to a `v0.3.1` deployment without `global_fetch_strictly_public` in `wrangler.jsonc` requires confirming the compatibility flag remains enabled in Cloudflare dashboard runtime settings.

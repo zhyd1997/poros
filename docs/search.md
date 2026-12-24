@@ -21,7 +21,7 @@ Call `poros_list_providers` and keep only IDs in `summary.selectableSearchProvid
 
 `poros_get_capabilities` lists supported filter keys, employment types, unknown policies, ranking modes, response projections (`compact`, `standard`, `full`), and recommended byte budgets (`8192`, `16384`, `32768`, `65536`).
 
-Choose providers the current principal is allowed to search and that the deployment has configured. Direct mode uses local environment keys. Gateway mode uses Secrets Store bindings on the Gateway. A missing credential fails that provider; other providers can still return partial results.
+Choose providers the current principal is allowed to search and that the deployment has configured. Direct mode uses local environment keys. Gateway mode uses Secrets Store bindings on the Gateway. Whether a missing credential or unauthorized provider fails only that provider depends on profile selection; see [Partial results and failures](#partial-results-and-failures).
 
 ## Hard filters and soft preferences
 
@@ -83,20 +83,39 @@ If `providers` is omitted, a named profile selects eligible providers up to that
 
 Gateway principals may restrict `allowedProfiles`. A profile missing from that list is rejected.
 
-Hosted MCP and Gateway searches clamp to host bounds, then to Gateway capability limits:
+Hosted MCP and Gateway searches apply host bounds, then Gateway capability limits:
 
-- Hosted defaults include `maxProviders: 8`, `maxRequestBudget: 5`, `maxTotalRequestBudget: 25`, `maxRetries: 2`, `maxTimeoutMs: 10000`, `maxDeadlineMs: 30000`, `maxProviderPageSize: 50`.
-- `serpapi` has a higher provider timeout ceiling (`20000` ms in the checked-in Gateway template, contract ceiling `25000` ms).
-- Effective timeouts are the minimum of the requested timeout, host bound, Gateway default, and any provider-specific ceiling.
+- Hosted defaults include `maxProviders: 8`, `maxRequestBudget: 5`, `maxTotalRequestBudget: 25`, `maxRetries: 2`, generic `maxTimeoutMs: 10000`, `maxDeadlineMs: 30000`, `maxProviderPageSize: 50`.
+- Core default execution timeout is `8000` ms when the caller omits `execution.timeoutMs`.
 - Local CLI Direct mode uses Core `EXECUTION_LIMITS` and does not apply hosted MCP byte clamping.
 
 Profile presets are also clamped to those host bounds. Explicit overrides cannot exceed the selected profile.
+
+### Timeouts
+
+These values are independent:
+
+| Value | Current source |
+| --- | --- |
+| Default execution timeout | `8000` ms |
+| Generic hosted / Gateway timeout ceiling | `10000` ms |
+| SerpApi descriptor default | `18000` ms |
+| SerpApi provider-specific ceiling | `20000` ms in the checked-in Gateway template and hosted defaults |
+| Absolute provider timeout ceiling | `25000` ms |
+
+A provider-specific ceiling can replace the generic `10000` ms ceiling for that provider only. Other providers stay on the generic ceiling.
+
+When `execution.timeoutMs` is omitted, Poros may raise a selected provider to its descriptor default if that default is higher than the generic timeout and the provider ceiling allows it. An explicit `execution.timeoutMs` disables that automatic extension. `execution.providerTimeouts.<id>` sets one provider explicitly and is checked against that provider's ceiling.
+
+Hosted validation **rejects** an explicit timeout above the applicable host or provider ceiling. Gateway execute **clamps** a requested provider timeout to the server ceiling for that provider. The remaining request lifecycle deadline can still cut a call short.
+
+Example: a hosted search that includes `serpapi` and omits `execution.timeoutMs` can run SerpApi at `18000` ms, while `exa` in the same search stays at the generic `8000` ms default. Setting `execution.timeoutMs: 6000` keeps SerpApi at `6000` ms. Setting `execution.timeoutMs: 18000` is rejected on hosted MCP because the generic timeout ceiling is `10000` ms. Use `execution.providerTimeouts.serpapi` when only SerpApi needs a longer timeout.
 
 ## Budgets, retries, concurrency, and cancellation
 
 Defaults when no profile is set: `concurrency: 3`, `requestBudget: 3` per provider, `retries: 1`, `timeoutMs: 8000`, `deadlineMs: 30000`, `maxResults: 25`. `totalRequestBudget` is optional.
 
-Retries honor `Retry-After` and stop when the remaining deadline cannot fit another attempt. One provider timeout yields partial results from the others. Caller cancellation and host deadline expiry are distinct stop reasons. Aborting a request cannot guarantee that an upstream vendor stops billing a call it already received.
+Retries honor `Retry-After` and stop when the remaining deadline cannot fit another attempt. After dispatch, one provider timeout can leave successful results from the others. Caller cancellation and host deadline expiry are distinct stop reasons. Aborting a request cannot guarantee that an upstream vendor stops billing a call it already received.
 
 Per-scope web discovery can exceed the default request budget. Raise `execution.providerBudgets` and `execution.totalRequestBudget` only when you intend to spend those extra requests.
 
@@ -108,11 +127,30 @@ Each field can be `confirmed`, `inferred`, `unknown`, or `conflicting`. `matchSt
 
 ## Response projections
 
-When `response.projection` is omitted, MCP returns the `full` envelope. Agents with tight context should set `compact` or `standard` and a `maxResponseBytes` budget. Poros drops complete trailing opportunities to fit the budget. It does not truncate JSON mid-object.
+Projection and byte budgets are separate. `response.projection` chooses the result shape. `response.maxResponseBytes` fits complete opportunities into a UTF-8 budget. Poros does not truncate JSON mid-object.
+
+| Selected profile | Default projection when `response.projection` is omitted |
+| --- | --- |
+| No profile | `full` |
+| `quick` | `compact` |
+| `standard` | `compact` |
+| `deep` | `standard` |
+
+An explicit `response.projection` overrides the profile default. Supported values are `compact`, `standard`, and `full`. CLI JSON output follows the same profile defaults; CLI human output stays unprojected.
 
 ## Partial results and failures
 
-`metadata.status` is `complete`, `partial`, or `failed`. Inspect `metadata.providers`, `stopReason`, and sanitized `errors`. A complete search with zero matches is still success. One unauthorized or timed-out provider does not erase the others.
+`metadata.status` is `complete`, `partial`, or `failed`. Inspect `metadata.providers`, `stopReason`, and sanitized `errors`. A complete search with zero matches is still success.
+
+Do not assume every provider error becomes a partial result.
+
+1. **Explicit providers, no profile.** On Gateway searches, some `provider-unauthorized` or `provider-unavailable` issues can remain provider-level. `poros_search` may still run the other selected providers and return partial diagnostics.
+2. **Explicit providers, named profile.** An unauthorized or otherwise ineligible provider fails the whole request before upstream dispatch.
+3. **Named profile, providers omitted.** Poros auto-selects eligible providers up to the profile fan-out, using availability, authorization, and configuration.
+4. **Runtime failures.** After dispatch, a timeout or upstream error can preserve successful results from other providers.
+5. **Fatal validation errors.** Invalid requests, unsupported options, incompatible contracts, and similar errors prevent execution.
+
+`poros_validate_request` reports those issues and sets `valid: false` when any error is present. It does not execute a search. `poros_search` applies the classification above: only the no-profile Gateway provider unauthorized/unavailable cases are eligible for partial execution. Other errors fail closed.
 
 ## Cost and quota
 

@@ -52,7 +52,7 @@ Returns minimal liveness metadata with zero secrets, configuration, stack traces
 }
 ```
 
-`appVersion` in this example matches the current repository application version. A deployed Worker reports the `POROS_VERSION` from its own configuration.
+`appVersion` here is an illustrative application version. A deployed Worker reports the `POROS_VERSION` from its own configuration, which may differ from this example. `contractVersion` `1.2.0` is the current Gateway wire contract.
 
 Optional identity fields are omitted when unavailable (for example local runs without Cloudflare `version_metadata`). They never include account IDs, Secrets Store IDs, credentials, or authorization policies. `contractVersion` is independent of `apiVersion` (`v1`) and of the application release version.
 
@@ -88,7 +88,7 @@ Returns only providers and operations authorized for the authenticated principal
 }
 ```
 
-Older Gateways may omit `contractVersion`; clients treat a missing value as baseline `1.0.0` for rolling-upgrade compatibility.
+`appVersion` here is illustrative. Live responses report the deployed `POROS_VERSION`. Older Gateways may omit `contractVersion`; clients treat a missing value as baseline `1.0.0` for rolling-upgrade compatibility.
 
 ## `POST /v1/providers/:providerId/execute`
 

@@ -113,6 +113,8 @@ pnpm --filter @workspace/gateway exec wrangler secret put GATEWAY_PRINCIPALS_JSO
 pnpm --filter @workspace/mcp-worker exec wrangler kv namespace create OAUTH_KV --env production
 ```
 
+Those dry-run commands read the checked-in Wrangler files. If production uses operator overrides, pass the same `--config` for dry-run and deploy. See [deployment](deployment.md#b-routine-redeployment-after-source-updates).
+
 `token:generate` prints a new token once. Store only `tokenSha256` in `GATEWAY_PRINCIPALS_JSON`.
 
 Operator-managed production overrides, when present, live at `apps/gateway/wrangler.production.local.jsonc` and `apps/mcp-worker/wrangler.production.local.jsonc`. Those files are gitignored and are not part of a fresh checkout. Pass them with `--config`. See [deployment](deployment.md).

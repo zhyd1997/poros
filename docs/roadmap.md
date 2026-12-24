@@ -102,7 +102,7 @@
 ## Completed after v0.5.0
 
 - `v0.5.1`–`v0.5.4`: OAuth interoperability, maintainability, shared MCP server extraction, `apps/mcp-local`, provider timeout clamping, and version synchronization. See [CHANGELOG](../CHANGELOG.md).
-- After `v0.5.4`, `main` also contains native GitHub Actions path filters, JobsPipe advanced filters, optional Exa discovery and enrichment, offline search evaluation, Snapshot replay, and unit-test file splits. Those changes are not a published application release in this tree.
+- Implemented on `main` after the `v0.5.4` package version: native GitHub Actions path filters, JobsPipe advanced filters, optional Exa discovery and enrichment, offline search evaluation, Snapshot replay, and unit-test file splits. Application version publication remains a separate release step.
 
 ## Later work
 

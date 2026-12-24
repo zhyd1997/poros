@@ -85,10 +85,42 @@ Checked-in production MCP stays Bearer-safe until OAuth bindings are added under
 Routine source updates do not by themselves require recreating KV namespaces, Durable Objects, Secrets Store entries, principal tokens, or OAuth grants.
 
 1. Install and build the affected workspaces.
-2. Dry-run with the same `--config` you will deploy.
+2. Dry-run with the same configuration you will deploy.
 3. Deploy Gateway if Gateway or shared Gateway packages changed.
 4. Deploy MCP Worker if MCP Worker or its shared packages changed.
-5. Confirm `/health` identity and run the matching smoke check.
+5. Confirm `/health` identity and run the matching smoke check in section G.
+
+Use one workflow for both dry-run and deploy. Do not dry-run an operator override and then deploy the checked-in template.
+
+### Existing production deployments that use operator overrides
+
+Use this workflow when `apps/gateway/wrangler.production.local.jsonc` and `apps/mcp-worker/wrangler.production.local.jsonc` hold the live issuer, auth mode, routes, Secrets Store IDs, or OAuth bindings. `--config` is resolved from the workspace package directory.
+
+```sh
+pnpm --filter @workspace/gateway exec wrangler deploy \
+  --dry-run \
+  --env production \
+  --config wrangler.production.local.jsonc
+
+pnpm --filter @workspace/mcp-worker exec wrangler deploy \
+  --dry-run \
+  --env production \
+  --config wrangler.production.local.jsonc
+
+pnpm --filter @workspace/gateway exec wrangler deploy \
+  --env production \
+  --config wrangler.production.local.jsonc
+
+pnpm --filter @workspace/mcp-worker exec wrangler deploy \
+  --env production \
+  --config wrangler.production.local.jsonc
+```
+
+Do not redeploy an existing OAuth or hybrid host with the checked-in Bearer-safe template. That template omits production OAuth bindings and can replace the live auth mode.
+
+### Deployments that intentionally use the checked-in Wrangler files
+
+Use this workflow only when the checked-in `env.production` blocks are the intended production configuration. The repository MCP production template is Bearer-safe and omits OAuth bindings.
 
 ```sh
 pnpm --filter @workspace/gateway exec wrangler deploy --dry-run --env production
@@ -97,23 +129,16 @@ pnpm --filter @workspace/gateway exec wrangler deploy --env production
 pnpm --filter @workspace/mcp-worker exec wrangler deploy --env production
 ```
 
-If you use operator overrides:
-
-```sh
-pnpm --filter @workspace/gateway exec wrangler deploy --dry-run --env production --config wrangler.production.local.jsonc
-pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production --config wrangler.production.local.jsonc
-```
-
 ## C. Versioned production releases
 
-Define the application version and a short description first. Use the version you are actually releasing. This documentation pass does not publish a release.
+From the repository root, read the application version and write a short description. This documentation does not publish a release.
 
 ```sh
-VERSION="0.5.4"
-DESCRIPTION="example operator release label"
+VERSION=$(node -p "require('./package.json').version")
+DESCRIPTION="Describe the changes in this release"
 ```
 
-Replace those values with the release you intend to deploy. Then, when the operator override files exist:
+Dry-run first with the same configuration you will deploy. Then, for operator-managed overrides:
 
 ```sh
 pnpm --filter @workspace/gateway exec wrangler deploy \
@@ -129,9 +154,9 @@ pnpm --filter @workspace/mcp-worker exec wrangler deploy \
   --message "Release v${VERSION} - ${DESCRIPTION}"
 ```
 
-Installed Wrangler (`4.171.0` in this workspace) accepts `--tag` and `--message`. Those flags annotate the Cloudflare deployment. They do not rewrite `POROS_VERSION`. After deploy, `GET /health` should report the application version from the deployed config.
+If the checked-in Wrangler files are the intended production configuration, omit `--config` and keep `--env production`.
 
-If you deploy the checked-in files instead of local overrides, omit `--config` and keep using `--env production`.
+Installed Wrangler accepts `--tag` and `--message`. Those flags annotate the Cloudflare deployment. They do not rewrite `POROS_VERSION`. After deploy, `GET /health` should report the application version from the deployed config. Do not add `--var POROS_VERSION=...` when that config already sets the intended value.
 
 ## D. Updating Gateway principals
 
@@ -161,23 +186,25 @@ curl -sS "https://gateway.example.com/health"
 curl -sS "https://mcp.example.com/health"
 ```
 
-Gateway health includes `status`, `apiVersion` (`v1`), `service`, and optional `appVersion`, `contractVersion`, `gitSha`, `buildId`, `workerVersionId`. MCP health includes `status`, `service`, `version` (from `POROS_VERSION` or the compiled fallback), and the same optional identity fields. `contractVersion` is the Gateway wire contract, currently `1.2.0`. It is not the application version and not Cloudflare `workerVersionId`.
+Gateway health includes `status`, `apiVersion` (`v1`), `service`, and optional `appVersion`, `contractVersion`, `gitSha`, `buildId`, `workerVersionId`. MCP health includes `status`, `service`, `version` (from `POROS_VERSION` or the compiled fallback), and the same optional identity fields. `contractVersion` is the Gateway wire contract (`1.2.0` in this tree). It is not the application version and not Cloudflare `workerVersionId`.
 
-Then choose the smoke that matches `MCP_AUTH_MODE`:
+This section is the authoritative smoke selection reference.
 
-| Check | Command | Required environment | Paid upstream calls |
+| `MCP_AUTH_MODE` | Unauthenticated discovery | Authenticated tool discovery | Paid search |
 | --- | --- | --- | --- |
-| Bearer production smoke | `pnpm smoke:mcp-production` | `POROS_GATEWAY_URL`, `POROS_MCP_URL`, `POROS_GATEWAY_TOKEN` | None by default. Optional `POROS_SMOKE_ENABLE_REAL_SEARCH=true` plus `POROS_SMOKE_SEARCH_PROVIDER` runs one bounded search |
-| OAuth discovery smoke | `pnpm --filter @workspace/mcp-worker smoke:oauth` | `POROS_MCP_URL` as HTTPS `<origin>/mcp` | None. Optional `POROS_OAUTH_ACCESS_TOKEN` adds authenticated tool discovery, still without search |
-| Hybrid | Run OAuth discovery, then Bearer smoke with a legacy principal token whose digest is listed | Both of the above | Same as the two checks |
+| `bearer` or unset | Included in `pnpm smoke:mcp-production` | Same Bearer smoke, using `POROS_GATEWAY_TOKEN` | Off by default. `POROS_SMOKE_ENABLE_REAL_SEARCH=true` plus `POROS_SMOKE_SEARCH_PROVIDER` runs one bounded search |
+| `oauth` | `pnpm --filter @workspace/mcp-worker smoke:oauth` with `POROS_MCP_URL` | Optional `POROS_OAUTH_ACCESS_TOKEN` on the same OAuth smoke. Still no search | Not performed by `smoke:oauth` |
+| `hybrid` | Run OAuth discovery, then Bearer smoke | OAuth access token and/or a legacy principal token whose digest is listed | Same as Bearer: paid search stays opt-in |
 
-`pnpm smoke:mcp-production` sends the Gateway principal token to `/mcp`. It is the Bearer and hybrid check. It does **not** succeed against an OAuth-only MCP deployment, because that mode rejects the principal token as an MCP access token. OAuth-only deployments use `smoke:oauth` and an operator-held access token if authenticated discovery is required.
+Bearer smoke requires `POROS_GATEWAY_URL`, `POROS_MCP_URL`, and `POROS_GATEWAY_TOKEN`. It sends the Gateway principal token to `/mcp`. It does **not** succeed against an OAuth-only deployment, because that mode rejects the principal token as an MCP access token.
+
+OAuth discovery requires `POROS_MCP_URL` as HTTPS `<origin>/mcp`. Without `POROS_OAUTH_ACCESS_TOKEN`, the script checks the 401 challenge and metadata only.
 
 Optional Bearer smoke variables: `POROS_SMOKE_TIMEOUT_MS`, `POROS_SMOKE_SEARCH_QUERY`, `POROS_SMOKE_ALLOW_INSECURE_LOCAL` for loopback HTTP.
 
 ## H. Rollback and recovery
 
-Rollback is not atomic across the two Workers. List deployments, roll the MCP Worker back first, then the Gateway, then re-run the matching smoke. Durable Object data and Secrets Store values do not roll back with code. Full procedure: [Gateway operations](gateway/operations.md#8-roll-back-a-failed-deployment) and [OAuth rotation and rollback](oauth.md#rotation-and-rollback).
+Rollback is not atomic across the two Workers. List deployments, roll the MCP Worker back first, then the Gateway, then re-run the smoke that matches the restored `MCP_AUTH_MODE` in section G. Durable Object data and Secrets Store values do not roll back with code. Full procedure: [Gateway operations](gateway/operations.md#8-roll-back-a-failed-deployment) and [OAuth rotation and rollback](oauth.md#rotation-and-rollback).
 
 ## Related documents
 

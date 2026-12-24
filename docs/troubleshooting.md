@@ -56,6 +56,8 @@ pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env product
 pnpm --filter @workspace/mcp-worker exec wrangler kv namespace list
 ```
 
+If production uses an operator override, add the same `--config` used for deploy. See [deployment](deployment.md#b-routine-redeployment-after-source-updates).
+
 The dry run should list `OAUTH_KV` and `OAUTH_STATE` before you set `MCP_AUTH_MODE` to `oauth` or `hybrid`. A warning that those top-level bindings are not inherited is expected before that step. `kv namespace list` is the account inventory, not a per-environment binding list. Match an id from that inventory to the `env.production` binding. Do not use `local-oauth`.
 
 **Resolution.** Create a namespace and add the binding, the Durable Object, and migration tag `oauth-v1` under `env.production`. Follow [Manual rollout](oauth.md#manual-rollout). Use a real namespace id from your account, not `local-oauth`.
@@ -188,7 +190,7 @@ pnpm --filter @workspace/gateway exec wrangler secret list --env production
 pnpm --filter @workspace/mcp-worker exec wrangler deploy --dry-run --env production
 ```
 
-Confirm the dry run shows service binding `GATEWAY`. A public Gateway URL can be healthy while the binding is still wrong. MCP will not fall back to that URL when transport is `service-binding`.
+If production uses an operator override, add the same `--config` used for deploy. Confirm the dry run shows service binding `GATEWAY`. A public Gateway URL can be healthy while the binding is still wrong. MCP will not fall back to that URL when transport is `service-binding`.
 
 **Resolution.** Deploy the Gateway first. Set the service binding and `MCP_GATEWAY_TRANSPORT` together. To use HTTPS instead, set `MCP_GATEWAY_TRANSPORT=http`, set `MCP_GATEWAY_URL` to the Gateway HTTPS origin, and keep `global_fetch_strictly_public`. See [remote MCP deployment](agents/remote-mcp.md).
 
