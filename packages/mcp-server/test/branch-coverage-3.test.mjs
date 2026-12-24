@@ -209,7 +209,7 @@ test("MCP formatters directly exercise rare partial/scope/error/surrogate/zero-b
   const capsMinimal = formatCapabilitiesText(
     {
       schemaVersion: 1,
-      porosVersion: "0.5.4",
+      porosVersion: "0.5.5",
       executionMode: "direct",
       availableExecutionModes: ["direct"],
       authentication: {
