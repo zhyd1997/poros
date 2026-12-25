@@ -107,7 +107,7 @@ function mapRow(raw: unknown, retrievedAt: string): JobOpportunity | null {
   }
   if (data.salary)
     applySalaryRange(job, {
-      min: data.salary.min ?? null,
+      min: data.salary.min || null,
       max: data.salary.max ?? null,
       currency: data.salary.currency ?? null,
       periodRaw: data.salary.period,

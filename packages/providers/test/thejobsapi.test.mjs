@@ -55,6 +55,27 @@ test("thejobsapi sandbox never resolves a credential and forwards opaque cursors
   assert.equal(requests[1].url.searchParams.get("cursor"), page.nextCursor);
 });
 
+test("thejobsapi keeps a weekly ceiling without inventing a zero floor", async () => {
+  const fixture = load("thejobsapi");
+  fixture.jobs[0].salary = {
+    min: 0,
+    max: 1200,
+    currency: "USD",
+    period: "WEEK",
+  };
+  const adapter = createTheJobsApiProvider(
+    { sandbox: true },
+    { now, fetch: async () => Response.json(fixture) },
+  );
+  const page = await adapter.searchPage(query, baseCtx);
+  assert.deepEqual(page.opportunities[0].salary, {
+    min: null,
+    max: 1200,
+    currency: "USD",
+    period: "week",
+  });
+});
+
 test("thejobsapi account uses a trusted key and preserves sparse pages", async () => {
   let seen;
   const adapter = createTheJobsApiProvider(
