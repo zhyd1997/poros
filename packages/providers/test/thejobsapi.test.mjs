@@ -171,3 +171,20 @@ test("thejobsapi maps transport failures without exposing response bodies", asyn
     assert.ok(!JSON.stringify(page).includes(sentinel));
   }
 });
+
+test("thejobsapi omits empty titles for a remote-only sample search", async () => {
+  let params;
+  const adapter = createTheJobsApiProvider(
+    { sandbox: true },
+    {
+      now,
+      fetch: async (url) => {
+        params = new URL(url).searchParams;
+        return Response.json(load("thejobsapi"));
+      },
+    },
+  );
+  await adapter.searchPage({ text: "", filters: { remote: true } }, baseCtx);
+  assert.equal(params.has("title"), false);
+  assert.equal(params.get("remote"), "true");
+});

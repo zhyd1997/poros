@@ -124,6 +124,53 @@ function mapRow(raw: unknown, retrievedAt: string): JobOpportunity | null {
   return job;
 }
 
+function searchUrl(
+  cfg: z.infer<typeof configSchema>,
+  query: SearchQuery,
+  ctx: ProviderContext,
+) {
+  const url = new URL(
+    cfg.sandbox
+      ? "https://api.thejobsapi.com/v1/demo/jobs"
+      : "https://api.thejobsapi.com/v1/jobs",
+  );
+  if (query.text.trim()) url.searchParams.set("title", query.text);
+  url.searchParams.set("limit", String(Math.min(100, ctx.limit)));
+  if (!cfg.sandbox) url.searchParams.set("country", cfg.country);
+  if (query.filters.remote !== undefined)
+    url.searchParams.set("remote", String(query.filters.remote));
+  if (ctx.cursor) url.searchParams.set("cursor", ctx.cursor);
+  return url.href;
+}
+
+function mapPage(
+  page: ReturnType<typeof newPage>,
+  payload: unknown,
+  key: string | null,
+  limit: number,
+  retrievedAt: string,
+) {
+  const sandbox = key === null;
+  const parsed = envelope.safeParse(payload);
+  if (!parsed.success || (sandbox && !parsed.data.sample))
+    return fail(page, provider, "invalid-response");
+  collectMappedOpportunities({
+    rows: parsed.data.jobs,
+    mapRow: (raw) => mapRow(raw, retrievedAt),
+    provider,
+    secret: key,
+    limit,
+    page,
+  });
+  if (sandbox && parsed.data.sample)
+    page.upstreamTotal = parsed.data.sample.matched;
+  const next = parsed.data.next_cursor;
+  if (next && key && next.includes(key))
+    return fail(page, provider, "invalid-response");
+  page.nextCursor = next?.trim() ? next : null;
+  return page;
+}
+
 async function search(
   cfg: z.infer<typeof configSchema>,
   query: SearchQuery,
@@ -140,20 +187,9 @@ async function search(
     : await resolveApiKey(deps, ["THEJOBSAPI_KEY"]);
   if (!cfg.sandbox && !key) return fail(page, provider, "unauthorized");
 
-  const url = new URL(
-    cfg.sandbox
-      ? "https://api.thejobsapi.com/v1/demo/jobs"
-      : "https://api.thejobsapi.com/v1/jobs",
-  );
-  url.searchParams.set("title", query.text);
-  url.searchParams.set("limit", String(Math.min(100, ctx.limit)));
-  if (!cfg.sandbox) url.searchParams.set("country", cfg.country);
-  if (query.filters.remote !== undefined)
-    url.searchParams.set("remote", String(query.filters.remote));
-  if (ctx.cursor) url.searchParams.set("cursor", ctx.cursor);
   const payload = await requestJson({
     provider,
-    url: url.href,
+    url: searchUrl(cfg, query, ctx),
     ctx,
     deps,
     page,
@@ -163,25 +199,13 @@ async function search(
     },
   });
   if (page.errors.length) return page;
-  const parsed = envelope.safeParse(payload);
-  if (!parsed.success || (cfg.sandbox && !parsed.data.sample))
-    return fail(page, provider, "invalid-response");
-  const retrievedAt = (deps.now?.() ?? new Date()).toISOString();
-  collectMappedOpportunities({
-    rows: parsed.data.jobs,
-    mapRow: (raw) => mapRow(raw, retrievedAt),
-    provider,
-    secret: key,
-    limit: ctx.limit,
+  return mapPage(
     page,
-  });
-  if (cfg.sandbox && parsed.data.sample)
-    page.upstreamTotal = parsed.data.sample.matched;
-  const next = parsed.data.next_cursor;
-  if (next && key && next.includes(key))
-    return fail(page, provider, "invalid-response");
-  page.nextCursor = next?.trim() ? next : null;
-  return page;
+    payload,
+    key,
+    ctx.limit,
+    (deps.now?.() ?? new Date()).toISOString(),
+  );
 }
 
 export function createTheJobsApiProvider(
