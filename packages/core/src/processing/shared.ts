@@ -1,8 +1,34 @@
 import type { FieldState, JobOpportunity } from "../result.js";
 import { canonicalGeoToken, splitGeoSegments } from "../geography.js";
 
-const COMPANY_SUFFIX_PATTERN =
-  /(?:,?\s+(?:inc\.?|incorporated|llc|l\.l\.c\.?|ltd\.?|limited|corp\.?|corporation|co\.?|company|gmbh|plc|sas|s\.a\.s\.?|b\.v\.?|bv|pty\.?\s+ltd\.?|ag|s\.r\.l\.?))+$/i;
+const COMPANY_SUFFIX_TOKENS = new Set([
+  "inc",
+  "inc.",
+  "incorporated",
+  "llc",
+  "l.l.c",
+  "l.l.c.",
+  "ltd",
+  "ltd.",
+  "limited",
+  "corp",
+  "corp.",
+  "corporation",
+  "co",
+  "co.",
+  "company",
+  "gmbh",
+  "plc",
+  "sas",
+  "s.a.s",
+  "s.a.s.",
+  "b.v",
+  "b.v.",
+  "bv",
+  "ag",
+  "s.r.l",
+  "s.r.l.",
+]);
 
 export const normalize = (text: string): string =>
   text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
@@ -41,15 +67,59 @@ const PLACEHOLDER_COMPANY_NAMES = new Set([
   "various",
 ]);
 
-const COMPANY_SUFFIX_ONLY_PATTERN =
-  /^(?:inc\.?|incorporated|llc|l\.l\.c\.?|ltd\.?|limited|corp\.?|corporation|co\.?|company|gmbh|plc|sas|s\.a\.s\.?|b\.v\.?|bv|pty\.?\s+ltd\.?|ag|s\.r\.l\.?)$/i;
+function stripTrailingDotsAndCommas(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code !== 46 && code !== 44) break;
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+const PTY_TOKENS = new Set(["pty", "pty."]);
+const LTD_TOKENS = new Set(["ltd", "ltd."]);
+
+function trailingCompanySuffixWidth(
+  tokens: string[],
+  end: number,
+  minLength: number,
+): number {
+  const last = tokens[end - 1] ?? "";
+  if (
+    end - 2 >= minLength &&
+    LTD_TOKENS.has(last) &&
+    PTY_TOKENS.has(tokens[end - 2] ?? "")
+  ) {
+    return 2;
+  }
+  return COMPANY_SUFFIX_TOKENS.has(last) ? 1 : 0;
+}
+
+function stripCompanySuffixes(
+  normalized: string,
+  allowStripAll: boolean,
+): string {
+  if (!normalized) return "";
+  const tokens = normalized.split(" ");
+  let end = tokens.length;
+  const minLength = allowStripAll ? 0 : 1;
+  while (end > minLength) {
+    const width = trailingCompanySuffixWidth(tokens, end, minLength);
+    if (width === 0) break;
+    end -= width;
+    const prior = end > 0 ? tokens[end - 1] : undefined;
+    if (prior?.endsWith(",")) {
+      tokens[end - 1] = prior.slice(0, -1);
+    }
+  }
+  return stripTrailingDotsAndCommas(tokens.slice(0, end).join(" ")).trim();
+}
 
 export function normalizeCompany(name: string): string {
-  const base = normalize(name)
-    .replace(COMPANY_SUFFIX_PATTERN, "")
-    .replace(/[.,]+$/, "")
-    .trim();
-  return base || normalize(name);
+  const normalized = normalize(name);
+  const base = stripCompanySuffixes(normalized, false);
+  return base || normalized;
 }
 
 /**
@@ -87,11 +157,7 @@ export function canonicalEmployerScope(job: JobOpportunity): string | null {
   if (!job.company || fieldStateOf(job, "company") !== "confirmed") {
     return null;
   }
-  const base = normalize(job.company)
-    .replace(COMPANY_SUFFIX_PATTERN, "")
-    .replace(COMPANY_SUFFIX_ONLY_PATTERN, "")
-    .replace(/[.,]+$/, "")
-    .trim();
+  const base = stripCompanySuffixes(normalize(job.company), true);
   if (!base || PLACEHOLDER_COMPANY_NAMES.has(base)) return null;
   const alnumCount = (base.match(/[\p{L}\p{N}]/gu) ?? []).length;
   const hasHan = /\p{Script=Han}/u.test(base);
