@@ -121,7 +121,11 @@ Per-scope web discovery can exceed the default request budget. Raise `execution.
 
 ## Deduplication, ranking, and field states
 
-Poros merges duplicates by canonical URL and keeps independent source evidence. Ranking is deterministic. Default mode `augment` adds caller preferences to query relevance, title relevance, evidence quality, source reliability, recency, and eligibility certainty.
+Poros merges duplicate listings across providers using canonical posting URLs, same-provider `sources[].postingId`, or optional `sources[].employerRequisitionId` scoped to a confirmed employer identity when title and location remain compatible. Every merged opportunity preserves all original `sources[].url` links and independent source evidence.
+
+`postingId` is always provider-local, whereas `employerRequisitionId` represents an explicit employer requisition reference (preserving leading zeros and punctuation) and is never treated as globally unique across different companies. Explicit identity conflicts—such as different `employerRequisitionId` values for the same employer, different `postingId` values from the same provider, company mismatches, or incompatible titles/locations—veto merging even if records share a canonical URL or an intermediate listing omits `employerRequisitionId`. When structured requisition IDs or confirmed employer names are unavailable, deduplication relies on canonical URLs and provider-local IDs without guessing requisition numbers from URLs or prose.
+
+Ranking is deterministic. Default mode `augment` adds caller preferences to query relevance, title relevance, evidence quality, source reliability, recency, and eligibility certainty.
 
 Each field can be `confirmed`, `inferred`, `unknown`, or `conflicting`. `matchStatus` is `confirmed` or `uncertain`. Inferred Exa enrichment never upgrades a field to confirmed.
 
