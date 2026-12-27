@@ -164,7 +164,11 @@ function parseCleanedUrl(raw: string): URL | null {
 export function urlIdentity(raw: string) {
   const url = parseCleanedUrl(raw);
   const posting = url ? postingKey(url) : null;
-  return { posting, origin: posting ?? url?.href ?? raw };
+  const landing =
+    !posting &&
+    !!url &&
+    (url.pathname === "/" || GENERIC_LANDING_PATH.test(url.pathname));
+  return { posting, origin: posting ?? url?.href ?? raw, landing };
 }
 
 /**

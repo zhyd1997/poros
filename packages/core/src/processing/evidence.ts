@@ -59,6 +59,9 @@ export function assembleDedupedSources(
         ...new Map(mergedEvidence.map((e) => [JSON.stringify(e), e])).values(),
       ];
       const enriched: JobSource = { ...source, evidence: dedupedEvidence };
+      // Disputes are reapplied by key after merging. They do not distinguish observations.
+      delete enriched.urlDisputed;
+      delete enriched.postingIdDisputed;
       if (source.employerRequisitionId && records.length > 1) {
         enriched.requisitionScopeConfirmed =
           sourceRequisitionScope(record, source) !== null;

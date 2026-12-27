@@ -31,12 +31,10 @@ export function requisitionIdentity(job: JobOpportunity) {
   return { tokens: [...tokens], key };
 }
 
-function postingKeys(job: JobOpportunity) {
-  return job.sources.flatMap((source) =>
-    source.postingId === null
-      ? []
-      : [JSON.stringify([source.provider, source.postingId])],
-  );
+export function postingKey(source: JobSource) {
+  return source.postingId === null
+    ? null
+    : JSON.stringify([source.provider, source.postingId]);
 }
 
 function providerPostings(job: JobOpportunity) {
@@ -50,39 +48,106 @@ function providerPostings(job: JobOpportunity) {
   return postings;
 }
 
-function urlKeys(job: JobOpportunity) {
-  const urls = new Set(job.sources.map((source) => source.url));
-  if (job.applicationUrl) urls.add(job.applicationUrl);
-  return [...urls].map(urlIdentity);
+export type UrlCache = Map<string, ReturnType<typeof urlIdentity>>;
+
+function postingUrls(
+  job: JobOpportunity,
+  urls: UrlCache,
+  disputed: Set<string>,
+) {
+  const url = new Set<string>();
+
+  function addUrl(raw: string, flagged?: boolean) {
+    if (!urls.has(raw)) urls.set(raw, urlIdentity(raw));
+    const value = urls.get(raw)!.posting;
+    if (!value) return;
+    url.add(value);
+    if (flagged || job.disputedIdentities?.includes("url")) disputed.add(value);
+  }
+
+  if (job.applicationUrl)
+    addUrl(job.applicationUrl, job.applicationUrlDisputed);
+  for (const source of job.sources) addUrl(source.url, source.urlDisputed);
+  return [...url];
 }
 
-export function identityOf(job: JobOpportunity) {
+function observedKeys(job: JobOpportunity, urls: UrlCache) {
   const { tokens, key } = requisitionIdentity(job);
-  const urls = urlKeys(job);
+  const disputed = new Set<string>();
+  const posting: string[] = [];
+  const url = postingUrls(job, urls, disputed);
+  for (const source of job.sources) {
+    const id = postingKey(source);
+    if (!id) continue;
+    posting.push(id);
+    if (source.postingIdDisputed || job.disputedIdentities?.includes("posting"))
+      disputed.add(id);
+  }
+  if (key && job.disputedIdentities?.includes("requisition")) disputed.add(key);
+  return {
+    posting,
+    url,
+    disputed,
+    tokens,
+    requisition: key ? [key] : [],
+  };
+}
+
+// A legacy permalink is only a fallback for IDs. It never enters a merge index.
+export function legacyUrl(job: JobOpportunity, urls: UrlCache) {
+  let link = job.applicationUrl ? urls.get(job.applicationUrl) : undefined;
+  if (!link) {
+    for (const source of job.sources) {
+      const candidate = urls.get(source.url)!;
+      if (!link || candidate.origin < link.origin) link = candidate;
+    }
+  }
+  return link && !link.landing && !link.posting ? link.origin : null;
+}
+
+// A trustworthy application link takes precedence over sorted posting sources.
+// Apply a dispute to all aliases of the same canonical link.
+export function opportunityUrls(job: JobOpportunity) {
+  const urls: UrlCache = new Map();
+  const disputed = new Set<string>();
+  const postings = postingUrls(job, urls, disputed);
+  const application = job.applicationUrl
+    ? urls.get(job.applicationUrl)
+    : undefined;
+  const preferred =
+    application?.posting && !disputed.has(application.posting)
+      ? application.posting
+      : postings.filter((key) => !disputed.has(key)).sort()[0];
+  return {
+    preferred: postings.length ? preferred : legacyUrl(job, urls),
+    application: application?.origin,
+    source: (source: JobSource) => urls.get(source.url)!.origin,
+  };
+}
+
+export function identityOf(job: JobOpportunity, urls: UrlCache) {
+  const keys = observedKeys(job, urls);
+  const fallback = keys.url.length ? null : legacyUrl(job, urls);
+  if (fallback && job.disputedIdentities?.includes("url"))
+    keys.disputed.add(fallback);
   return {
     job,
-    tokens,
+    ...keys,
+    legacy: fallback ? [fallback] : [],
     company: job.company ? normalizeCompany(job.company) : null,
     title: normalize(job.title),
     locations: job.locations?.map(
       (loc) => new Set(canonicalLocationTokens(loc)),
     ),
     postings: providerPostings(job),
-    posting: postingKeys(job),
-    url: urls.flatMap((u) => u.posting ?? []),
-    origin: urls.map((u) => u.origin),
-    requisition: key ? [key] : [],
   };
 }
 
 export type Identity = ReturnType<typeof identityOf>;
 
 export function identities(job: JobOpportunity): string[] {
-  const keys = new Set(postingKeys(job));
-  for (const { posting } of urlKeys(job)) if (posting) keys.add(posting);
-  const { key } = requisitionIdentity(job);
-  if (key) keys.add(key);
-  return [...keys].sort();
+  const { posting, url, requisition } = observedKeys(job, new Map());
+  return [...new Set([...posting, ...url, ...requisition])].sort();
 }
 
 // Repeated observations of a provider posting can link several origin URLs.

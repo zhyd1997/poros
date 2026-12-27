@@ -206,3 +206,72 @@ test("PBT leading zeros and punctuation distinguish otherwise compatible provide
     { seedOffset: 206, numRuns: 50 },
   );
 });
+
+test("PBT generic links preserve posting partitions across independent serialized batches", () => {
+  const observation = fc.record({
+    provider: fc.constantFrom("a", "b", "c"),
+    posting: fc.integer({ min: 1, max: 4 }),
+    genericSource: fc.boolean(),
+    anonymous: fc.boolean(),
+    batch: fc.integer({ min: 0, max: 2 }),
+    order: fc.integer(),
+  });
+  assertSyncProperty(
+    fc.property(
+      fc.array(observation, { minLength: 3, maxLength: 10 }),
+      (rows) => {
+        const expected = new Map();
+        const batches = [[], [], []];
+        const jobs = rows.map((row, index) => {
+          const label = String(index);
+          const id = String(row.posting);
+          if (!expected.has(id)) expected.set(id, []);
+          expected.get(id).push(label);
+          const generic = "https://acme.example/careers?ref=" + label;
+          const url =
+            "https://acme.example/jobs/" + id + "?utm_source=" + label;
+          const job = makeReqJob({
+            provider: row.provider,
+            postingId: row.anonymous ? null : id,
+            url: row.genericSource ? generic : url,
+            applicationUrl: row.genericSource ? url : generic,
+            evidence: [{ field: "original", excerpt: label }],
+          });
+          batches[row.batch].push(job);
+          return job;
+        });
+        function verify(input) {
+          const output = deduplicateJobs(input, REF_MS);
+          assert.deepEqual(
+            output
+              .map((j) => j.sources.map((s) => s.evidence[0].excerpt).sort())
+              .sort(),
+            [...expected.values()].sort(),
+          );
+          assert.deepEqual(
+            deduplicateJobs(JSON.parse(JSON.stringify(output)), REF_MS),
+            output,
+          );
+          for (const job of output) {
+            const ids = job.sources
+              .map((s) => s.postingId)
+              .filter((id) => id !== null);
+            assert.ok(new Set(ids).size <= 1);
+          }
+        }
+        verify(jobs);
+        verify(
+          jobs
+            .map((job, i) => ({ job, order: rows[i].order }))
+            .sort((a, b) => a.order - b.order)
+            .map((r) => r.job),
+        );
+        const processed = batches.flatMap((batch) =>
+          deduplicateJobs(batch, REF_MS),
+        );
+        verify(JSON.parse(JSON.stringify(processed)).reverse());
+      },
+    ),
+    { seedOffset: 207, numRuns: 75 },
+  );
+});

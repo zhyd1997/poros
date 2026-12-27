@@ -3,6 +3,7 @@ import type {
   JobOpportunity,
   ListingAvailability,
 } from "../result.js";
+import type { UrlCache } from "./identity.js";
 import { reconcileGeoEligibility } from "../geography.js";
 import {
   attachSearchableContent,
@@ -275,6 +276,8 @@ const EXACT_RECONCILE_FIELDS = [
 
 export function mergeJobs(
   rawRecords: JobOpportunity[],
+  urls: UrlCache,
+  disputed: ReadonlySet<string>,
   referenceMs?: number,
 ): JobOpportunity {
   const records = [...rawRecords].sort((a, b) =>
@@ -300,7 +303,7 @@ export function mergeJobs(
   mergeExtraFieldStates(records, mergedStates);
   reconcileSkills(records, job, mergedStates);
   reconcileExcerpt(records, job);
-  reconcileApplicationUrl(records, job);
+  reconcileApplicationUrl(records, job, urls, disputed);
   reconcileUpdatedAt(records, job, mergedStates, evidence);
 
   reconcileWithPrecedence({

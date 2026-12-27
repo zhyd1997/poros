@@ -48,6 +48,9 @@ const sourceSchema = z.strictObject({
   provider: providerId,
   url,
   postingId: text.nullable(),
+  // Disputes follow the observed keys, even when sources are reordered.
+  postingIdDisputed: z.literal(true).optional(),
+  urlDisputed: z.literal(true).optional(),
   employerRequisitionId: employerRequisitionIdSchema.optional(),
   // On merged records, only a source that confirmed its own employer can scope its ID.
   requisitionScopeConfirmed: z.boolean().optional(),
@@ -109,7 +112,8 @@ export const jobOpportunitySchema = z
      * Hosted projections may attach a deterministic `opp_<hash>` value.
      */
     id: text.optional(),
-    // Identity types observed on more than one incompatible or ambiguous group.
+    applicationUrlDisputed: z.literal(true).optional(),
+    // All retained keys of these types are disputed.
     disputedIdentities: z
       .array(z.enum(["posting", "url", "requisition"]))
       .max(3)

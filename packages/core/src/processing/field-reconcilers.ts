@@ -1,5 +1,5 @@
 import type { FieldState, JobOpportunity } from "../result.js";
-import { canonicalPostingUrl } from "./canonical-url.js";
+import type { UrlCache } from "./identity.js";
 import { valueSignature } from "./compatibility.js";
 import type { EvidenceCollector } from "./evidence.js";
 import {
@@ -128,21 +128,24 @@ export function reconcileExcerpt(
 export function reconcileApplicationUrl(
   records: readonly JobOpportunity[],
   job: JobOpportunity,
+  urls: UrlCache,
+  disputed: ReadonlySet<string>,
 ): void {
-  let posting: string | null = null;
-  let fallback: string | null = null;
+  let best: string | null = null;
+  let priority = -1;
   for (const { applicationUrl } of records) {
     if (!applicationUrl) continue;
-    if (fallback === null || applicationUrl < fallback)
-      fallback = applicationUrl;
+    const posting = urls.get(applicationUrl)?.posting;
+    const rank = posting ? (disputed.has(posting) ? 1 : 2) : 0;
     if (
-      (posting === null || applicationUrl < posting) &&
-      canonicalPostingUrl(applicationUrl)
+      rank > priority ||
+      (rank === priority && best && applicationUrl < best)
     ) {
-      posting = applicationUrl;
+      best = applicationUrl;
+      priority = rank;
     }
   }
-  job.applicationUrl = posting ?? fallback;
+  job.applicationUrl = best;
 }
 
 export function reconcileUpdatedAt(
