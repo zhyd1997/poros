@@ -52,11 +52,14 @@ const PLACEHOLDER_COMPANY_NAMES = new Set([
   "client",
   "confidential",
   "employer",
+  "hiring",
   "hiring company",
   "multiple",
   "n/a",
   "na",
   "none",
+  "null",
+  "undefined",
   "private",
   "stealth",
   "stealth mode",
@@ -127,12 +130,12 @@ export function normalizeCompany(name: string): string {
  * meaningful punctuation and leading zeros while rejecting empty, oversized,
  * control-character, punctuation-only, or placeholder values.
  */
-function normalizeEmployerRequisitionId(
-  raw: string | null | undefined,
-): string | null {
-  if (typeof raw !== "string") return null;
+export function normalizeEmployerRequisitionId(raw: unknown): string | null {
+  // Check before trimming or collapsing whitespace, including tabs and newlines.
+  if (typeof raw !== "string" || /\p{Cc}/u.test(raw)) return null;
+  if (raw.trim().length > 128) return null;
   const cleaned = raw.normalize("NFKC").trim().replace(/\s+/g, " ");
-  if (!cleaned || cleaned.length > 128 || /\p{Cc}/u.test(cleaned)) {
+  if (!cleaned || cleaned.length > 128) {
     return null;
   }
   if (!/[\p{L}\p{N}]/u.test(cleaned)) return null;

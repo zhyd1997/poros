@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deduplicateJobs } from "@workspace/core";
+import { deduplicateJobs, jobOpportunitySchema } from "@workspace/core";
 import {
   REF_MS,
   assertDisjointBaselineIdentities,
@@ -149,4 +149,26 @@ test("requisition deduplication merges legal-suffix company variants and conserv
     applicationUrl: null,
   });
   assert.equal(deduplicateJobs([punctA, punctB], REF_MS).length, 2);
+});
+
+test("rejects raw control characters and normalized placeholders before key generation", () => {
+  for (const invalid of [
+    "\nR123",
+    "R123\t",
+    "R\n123",
+    "R\u0000123",
+    "Ｎ／Ａ",
+    "㍍".repeat(40),
+  ]) {
+    const create = (provider) =>
+      makeReqJob({
+        provider,
+        postingId: "1",
+        employerRequisitionId: invalid,
+        url: "https://example.test/jobs/" + provider,
+        applicationUrl: null,
+      });
+    assert.equal(jobOpportunitySchema.safeParse(create("a")).success, false);
+    assert.equal(deduplicateJobs([create("a"), create("b")], REF_MS).length, 2);
+  }
 });

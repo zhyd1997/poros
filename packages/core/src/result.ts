@@ -1,3 +1,4 @@
+import { normalizeEmployerRequisitionId } from "./processing/shared.js";
 import type { LlmSelection } from "./expansion.js";
 import { z } from "zod";
 import { employmentType, providerId, text, timestamp } from "./request.js";
@@ -35,14 +36,13 @@ export type ListingAvailability = z.infer<typeof listingAvailabilitySchema>;
 
 const employerRequisitionIdSchema = z
   .string()
+  .refine(
+    (value) => normalizeEmployerRequisitionId(value) !== null,
+    "Invalid employer requisition ID",
+  )
   .trim()
   .min(1)
-  .max(128)
-  .regex(/^[^\p{Cc}]+$/u, "Requisition ID must omit control characters")
-  .refine(
-    (value) => /[\p{L}\p{N}]/u.test(value),
-    "Requisition ID must contain at least one letter or digit",
-  );
+  .max(128);
 
 const sourceSchema = z.strictObject({
   provider: providerId,

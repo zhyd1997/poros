@@ -209,3 +209,42 @@ test("aggregator ATS posting IDs are not mis-mapped to employerRequisitionId and
   sampleJob.sources[0].employerRequisitionId = `REQ-${sentinel}`;
   assert.equal(containsSecret(sampleJob, sentinel), true);
 });
+
+test("Greenhouse omits malformed optional identifiers without losing the posting", async () => {
+  const ids = [
+    "R\u0000123",
+    "R\n123",
+    "\tR123",
+    "R123\r",
+    "x".repeat(129),
+    123,
+    {},
+    "  Ｒ-００７/Ａ  ",
+  ];
+  const provider = createGreenhouseProvider(
+    { boards: ["synthetic"] },
+    {
+      now,
+      fetch: async () =>
+        Response.json({
+          jobs: ids.map((requisition_id, i) => ({
+            id: i + 1,
+            internal_job_id: 100 + i,
+            requisition_id,
+            title: "Engineer",
+            absolute_url:
+              "https://boards.greenhouse.io/synthetic/jobs/" + (i + 1),
+          })),
+        }),
+    },
+  );
+  const page = await provider.searchPage(
+    { text: "Engineer", filters: {} },
+    baseCtx,
+  );
+  assert.deepEqual(
+    page.opportunities.map((j) => j.sources[0].employerRequisitionId),
+    [...Array(7).fill(undefined), "R-007/A"],
+  );
+  assert.deepEqual(page.errors, []);
+});

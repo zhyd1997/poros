@@ -1,3 +1,4 @@
+import { normalizeEmployerRequisitionId } from "@workspace/core/identity";
 import {
   attachSearchableContent,
   createDateOnlyPublicationWindow,
@@ -15,26 +16,8 @@ export function cleanText(raw: string) {
     .trim();
 }
 
-const REQUISITION_SENTINELS = new Set([
-  "n/a",
-  "na",
-  "none",
-  "null",
-  "undefined",
-  "unknown",
-  "tbd",
-  "pending",
-]);
-
-export function cleanRequisitionId(
-  raw: string | null | undefined,
-): string | undefined {
-  if (!raw) return undefined;
-  const cleaned = cleanText(raw).normalize("NFKC");
-  if (!cleaned || cleaned.length > 128 || !/[\p{L}\p{N}]/u.test(cleaned)) {
-    return undefined;
-  }
-  return REQUISITION_SENTINELS.has(cleaned.toLowerCase()) ? undefined : cleaned;
+export function cleanRequisitionId(raw: unknown): string | undefined {
+  return normalizeEmployerRequisitionId(raw) ?? undefined;
 }
 
 export function plainText(html: string) {
