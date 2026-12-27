@@ -159,7 +159,7 @@ async function withMcpClient(runtime, fn) {
   }
 }
 
-test("poros_search merges cross-provider R123, keeps C (R124) separate, and preserves both source URLs and evidence across compact, standard, and full projections", async () => {
+async function checkSearch(scenario) {
   const { recordA, recordB, recordC } = buildSyntheticGatewayOpportunities();
   const allUrls = [recordA, recordB, recordC].flatMap((r) => [
     r.sources[0].url,
@@ -167,6 +167,21 @@ test("poros_search merges cross-provider R123, keeps C (R124) separate, and pres
   ]);
   assert.equal(new Set(allUrls.map(canonicalPostingUrl)).size, 6);
 
+  if (scenario !== "distinct URLs") {
+    // A and B have a strong application URL match.
+    recordA.applicationUrl = recordB.applicationUrl = recordC.applicationUrl;
+  }
+  if (scenario === "disputed requisition" || scenario === "missing employer") {
+    recordC.sources[0].employerRequisitionId = "R123";
+    recordC.applicationUrl = "https://apply.synthetic.example/jobs/different";
+  }
+  if (scenario === "missing employer") {
+    // B supplies only the company. C's R123 is the only scoped reference.
+    recordA.company = null;
+    delete recordB.sources[0].employerRequisitionId;
+    // No provider-local posting conflict should mask a scope upgrade.
+    recordC.sources[0].postingId = null;
+  }
   const runtime = createAgentRuntime({
     clock: fixedClock,
     executionConfig: {
@@ -217,6 +232,7 @@ test("poros_search merges cross-provider R123, keeps C (R124) separate, and pres
 
   await withMcpClient(runtime, async (client) => {
     let expectedMergedId = null;
+    let expectedSingleId = null;
     for (const projection of ["compact", "standard", "full"]) {
       for (const providers of [
         ["jobpostings", "jobo"],
@@ -267,15 +283,52 @@ test("poros_search merges cross-provider R123, keeps C (R124) separate, and pres
 
         // Deterministic opportunity ID across projections and provider orderings
         assert.ok(merged.job.id?.startsWith("opp_"));
+        assert.match(single.job.id, /^opp_[0-9a-f]{16}$/);
+        assert.notEqual(merged.job.id, single.job.id);
+        if (expectedSingleId === null) expectedSingleId = single.job.id;
+        else assert.equal(single.job.id, expectedSingleId);
+        assert.deepEqual(merged.job.sources.map((s) => s.postingId).sort(), [
+          "pa-1001",
+          "pb-2002",
+        ]);
+        assert.equal(
+          single.job.sources[0].postingId ?? null,
+          recordC.sources[0].postingId,
+        );
+        if (scenario === "shared URL")
+          assert.equal(single.job.applicationUrl, merged.job.applicationUrl);
+        if (projection === "compact") {
+          for (const { job } of parsed.opportunities)
+            for (const source of job.sources) {
+              assert.equal("evidence" in source, false);
+              assert.equal("employerRequisitionId" in source, false);
+            }
+        }
         if (expectedMergedId === null) expectedMergedId = merged.job.id;
         else assert.equal(merged.job.id, expectedMergedId);
 
         if (projection !== "compact") {
-          assert.deepEqual(
-            merged.job.sources.map((s) => s.employerRequisitionId),
-            ["R123", "R123"],
+          for (const source of merged.job.sources) {
+            const original =
+              source.provider === "jobpostings" ? recordA : recordB;
+            assert.equal(
+              source.employerRequisitionId,
+              original.sources[0].employerRequisitionId,
+            );
+            if (source.employerRequisitionId)
+              assert.equal(
+                source.requisitionScopeConfirmed,
+                original.company !== null,
+              );
+          }
+          assert.equal(
+            single.job.sources[0].employerRequisitionId,
+            recordC.sources[0].employerRequisitionId,
           );
-          assert.equal(single.job.sources[0].employerRequisitionId, "R124");
+          assert.deepEqual(
+            single.job.sources[0].evidence,
+            recordC.sources[0].evidence,
+          );
           const excerpts = merged.job.sources.flatMap((s) =>
             s.evidence.map((e) => e.excerpt),
           );
@@ -289,4 +342,17 @@ test("poros_search merges cross-provider R123, keeps C (R124) separate, and pres
       }
     }
   });
-});
+}
+
+for (const scenario of [
+  "distinct URLs",
+  "shared URL",
+  "disputed requisition",
+  "missing employer",
+]) {
+  test(
+    "poros_search preserves source membership and distinct stable IDs with " +
+      scenario,
+    () => checkSearch(scenario),
+  );
+}
