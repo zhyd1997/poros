@@ -199,3 +199,23 @@ test("internally contradictory historical records cannot provide a bridge to a n
   prior.sources[1].employerRequisitionId = "R124";
   assert.equal(deduplicateJobs([prior, c], REF_MS).length, 2);
 });
+
+test("a requisition dispute survives only on summaries retaining a confirmed employer", () => {
+  const original = record("feed", "1", 1);
+  const conflicting = record("feed", "1", 1, {
+    fieldStates: { company: "conflicting" },
+    title: "Different role",
+    url: "https://source.example/jobs/1?trk=second",
+  });
+  const peer = record("mirror", "2", 1);
+  check([original, conflicting, peer], [[original, conflicting], [peer]]);
+  const [summary, retained] = deduplicateJobs(
+    [original, conflicting, peer],
+    REF_MS,
+  );
+  assert.equal(summary.company, null);
+  assert.equal(summary.fieldStates.company, "conflicting");
+  assert.equal(summary.applicationUrlDisputed, true);
+  assert.equal(summary.disputedIdentities, undefined);
+  assert.deepEqual(retained.disputedIdentities, ["requisition"]);
+});

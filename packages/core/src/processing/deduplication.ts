@@ -4,6 +4,7 @@ import {
   identityOf,
   legacyUrl,
   postingKey,
+  requisitionIdentity,
   type Identity,
   type UrlCache,
 } from "./identity.js";
@@ -177,7 +178,11 @@ function markDisputes(
     }
   }
   markUrlDisputes(job, urls, contested);
-  if (group.some((r) => r.requisition.some(contested)))
+  // Reconciliation may remove the confirmed employer that scoped this key.
+  if (
+    group.some((r) => r.requisition.length) &&
+    contested(requisitionIdentity(job).key)
+  )
     (job.disputedIdentities ??= []).push("requisition");
 }
 
