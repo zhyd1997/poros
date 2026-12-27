@@ -1,6 +1,7 @@
 import type { JobOpportunity } from "../result.js";
 import {
   canonicalLocationToken,
+  canonicalRequisitionToken,
   compare,
   normalize,
   normalizeCompany,
@@ -150,6 +151,29 @@ function hasLocationIncompatibility(
   );
 }
 
+function collectRequisitionTokens(job: JobOpportunity): Set<string> {
+  const tokens = new Set<string>();
+  for (const source of job.sources) {
+    const token = canonicalRequisitionToken(source.employerRequisitionId);
+    if (token) tokens.add(token);
+  }
+  return tokens;
+}
+
+function hasConflictingEmployerRequisitionId(
+  left: JobOpportunity,
+  right: JobOpportunity,
+): boolean {
+  const leftTokens = collectRequisitionTokens(left);
+  if (leftTokens.size === 0) return false;
+  const rightTokens = collectRequisitionTokens(right);
+  if (rightTokens.size === 0) return false;
+  if (leftTokens.size > 1 || rightTokens.size > 1) return true;
+  const [leftOnly] = leftTokens;
+  const [rightOnly] = rightTokens;
+  return leftOnly !== rightOnly;
+}
+
 export function compatible(
   left: JobOpportunity,
   right: JobOpportunity,
@@ -161,10 +185,12 @@ export function compatible(
   ) {
     return false;
   }
+  if (hasConflictingProviderPostingId(left, right)) return false;
+  if (hasConflictingEmployerRequisitionId(left, right)) return false;
   const sameId = sharesProviderPostingId(left, right);
   if (!sameId) {
     if (normalize(left.title) !== normalize(right.title)) return false;
     if (hasLocationIncompatibility(left, right)) return false;
   }
-  return !hasConflictingProviderPostingId(left, right);
+  return true;
 }

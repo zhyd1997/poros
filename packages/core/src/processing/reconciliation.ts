@@ -41,6 +41,7 @@ function recordSortKey(record: JobOpportunity): string {
   return JSON.stringify([
     s?.provider ?? "",
     s?.postingId ?? "",
+    s?.employerRequisitionId ?? "",
     s?.url ?? "",
     s?.retrievedAt ?? "",
     record.title,

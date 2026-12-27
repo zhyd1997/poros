@@ -33,10 +33,22 @@ export const listingAvailabilitySchema = z.enum([
 ]);
 export type ListingAvailability = z.infer<typeof listingAvailabilitySchema>;
 
+const employerRequisitionIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[^\p{Cc}]+$/u, "Requisition ID must omit control characters")
+  .refine(
+    (value) => /[\p{L}\p{N}]/u.test(value),
+    "Requisition ID must contain at least one letter or digit",
+  );
+
 const sourceSchema = z.strictObject({
   provider: providerId,
   url,
   postingId: text.nullable(),
+  employerRequisitionId: employerRequisitionIdSchema.optional(),
   retrievedAt: timestamp,
   evidence: z.array(
     z.strictObject({

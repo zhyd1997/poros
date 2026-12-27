@@ -143,12 +143,7 @@ const GENERIC_LANDING_PATH =
 const SPECIFIC_POSTING_PATH =
   /\/(?:jobs?|positions?|postings?|openings?|careers|requisitions?|vacancies|listing)\/[^/]+$/i;
 
-/**
- * Compute a canonical deduplication URL identity without mutating stored
- * original application URLs or source URLs. Returns `null` for generic board,
- * search, or career landing pages that cannot uniquely identify a requisition.
- */
-export function canonicalPostingUrl(raw: string): string | null {
+function parseCleanedUrl(raw: string): URL | null {
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);
   url.hash = "";
@@ -158,6 +153,21 @@ export function canonicalPostingUrl(raw: string): string | null {
   }
   url.searchParams.sort();
   url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  return url;
+}
+
+export function normalizeOriginUrl(raw: string): string | null {
+  return parseCleanedUrl(raw)?.href ?? null;
+}
+
+/**
+ * Compute a canonical deduplication URL identity without mutating stored
+ * original application URLs or source URLs. Returns `null` for generic board,
+ * search, or career landing pages that cannot uniquely identify a requisition.
+ */
+export function canonicalPostingUrl(raw: string): string | null {
+  const url = parseCleanedUrl(raw);
+  if (!url) return null;
 
   for (const rule of KNOWN_HOST_RULES) {
     if (rule.match(url)) return rule.transform(url);

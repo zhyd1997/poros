@@ -10,12 +10,93 @@ export const normalize = (text: string): string =>
 export const compare = (a: string, b: string): number =>
   a < b ? -1 : a > b ? 1 : 0;
 
+const NON_IDENTIFIER_REQUISITION_VALUES = new Set([
+  "n/a",
+  "na",
+  "none",
+  "null",
+  "undefined",
+  "unknown",
+  "tbd",
+  "pending",
+]);
+
+const PLACEHOLDER_COMPANY_NAMES = new Set([
+  "anonymous",
+  "client",
+  "confidential",
+  "employer",
+  "hiring company",
+  "multiple",
+  "n/a",
+  "na",
+  "none",
+  "private",
+  "stealth",
+  "stealth mode",
+  "stealth startup",
+  "tbd",
+  "undisclosed",
+  "unknown",
+  "various",
+]);
+
+const COMPANY_SUFFIX_ONLY_PATTERN =
+  /^(?:inc\.?|incorporated|llc|l\.l\.c\.?|ltd\.?|limited|corp\.?|corporation|co\.?|company|gmbh|plc|sas|s\.a\.s\.?|b\.v\.?|bv|pty\.?\s+ltd\.?|ag|s\.r\.l\.?)$/i;
+
 export function normalizeCompany(name: string): string {
   const base = normalize(name)
     .replace(COMPANY_SUFFIX_PATTERN, "")
     .replace(/[.,]+$/, "")
     .trim();
   return base || normalize(name);
+}
+
+/**
+ * Conservatively normalize an employer requisition identifier, preserving
+ * meaningful punctuation and leading zeros while rejecting empty, oversized,
+ * control-character, punctuation-only, or placeholder values.
+ */
+function normalizeEmployerRequisitionId(
+  raw: string | null | undefined,
+): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.normalize("NFKC").trim().replace(/\s+/g, " ");
+  if (!cleaned || cleaned.length > 128 || /\p{Cc}/u.test(cleaned)) {
+    return null;
+  }
+  if (!/[\p{L}\p{N}]/u.test(cleaned)) return null;
+  if (NON_IDENTIFIER_REQUISITION_VALUES.has(cleaned.toLowerCase())) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function canonicalRequisitionToken(
+  raw: string | null | undefined,
+): string | null {
+  const cleaned = normalizeEmployerRequisitionId(raw);
+  return cleaned ? cleaned.toLowerCase() : null;
+}
+
+/**
+ * Derive a conservative employer identity scope only when `job.company` is
+ * confirmed and maps to a non-empty, non-placeholder organization name.
+ */
+export function canonicalEmployerScope(job: JobOpportunity): string | null {
+  if (!job.company || fieldStateOf(job, "company") !== "confirmed") {
+    return null;
+  }
+  const base = normalize(job.company)
+    .replace(COMPANY_SUFFIX_PATTERN, "")
+    .replace(COMPANY_SUFFIX_ONLY_PATTERN, "")
+    .replace(/[.,]+$/, "")
+    .trim();
+  if (!base || PLACEHOLDER_COMPANY_NAMES.has(base)) return null;
+  const alnumCount = (base.match(/[\p{L}\p{N}]/gu) ?? []).length;
+  const hasHan = /\p{Script=Han}/u.test(base);
+  if (alnumCount === 0 || (alnumCount < 2 && !hasHan)) return null;
+  return base;
 }
 
 export function canonicalLocationToken(token: string): string {
