@@ -121,9 +121,15 @@ Per-scope web discovery can exceed the default request budget. Raise `execution.
 
 ## Deduplication, ranking, and field states
 
-Poros merges duplicate listings across providers using canonical posting URLs, same-provider `sources[].postingId`, or optional `sources[].employerRequisitionId` scoped to a confirmed employer identity when title and location remain compatible. Every merged opportunity preserves all original `sources[].url` links and independent source evidence.
+Core checks for conflicts before accepting a match. Different known companies, different explicit employer requisitions, or different posting IDs from the same provider keep records apart. Among compatible records, Core tries these identities in order.
 
-`postingId` is always provider-local, whereas `employerRequisitionId` represents an explicit employer requisition reference (preserving leading zeros and punctuation) and is never treated as globally unique across different companies. Explicit identity conflicts—such as different `employerRequisitionId` values for the same employer, different `postingId` values from the same provider, company mismatches, or incompatible titles/locations—veto merging even if records share a canonical URL or an intermediate listing omits `employerRequisitionId`. When structured requisition IDs or confirmed employer names are unavailable, deduplication relies on canonical URLs and provider-local IDs without guessing requisition numbers from URLs or prose.
+1. A provider and its local `sources[].postingId` identify a posting even when its title or location has changed.
+2. A canonical posting URL can connect source and application links. Titles must match after normalization and locations must be compatible. Generic careers pages cannot establish a match.
+3. An explicit `sources[].employerRequisitionId` can connect different URLs under the same confirmed employer, with the same title and location checks. Matching normalizes case, Unicode, spacing and common legal company suffixes. Leading zeros and meaningful ID punctuation remain significant.
+
+Each stage keeps earlier groups together. If a chain of candidates includes incompatible endpoints, that stage leaves the groups separate. For example, if two conflicting postings share R123, a third provider reporting only R123 cannot choose between them. A unique shared posting URL can establish the stronger match first.
+
+Missing, inferred, unknown, conflicting or placeholder employers cannot scope a requisition. A company supplied by a different source during a URL merge cannot make that requisition reliable. Full records retain source links, evidence and the original requisition references. Greenhouse is currently the only built-in adapter that supplies verified employer requisition IDs, and its public feed may omit the company. Cross-provider requisition matches require another source that supplies both fields.
 
 Ranking is deterministic. Default mode `augment` adds caller preferences to query relevance, title relevance, evidence quality, source reliability, recency, and eligibility certainty.
 
@@ -141,6 +147,14 @@ Projection and byte budgets are separate. `response.projection` chooses the resu
 | `deep` | `standard` |
 
 An explicit `response.projection` overrides the profile default. Supported values are `compact`, `standard`, and `full`. CLI JSON output follows the same profile defaults; CLI human output stays unprojected.
+
+### Stable opportunity IDs
+
+Explicit `compact`, `standard` and `full` projections use the same `job.id` before trimming evidence or limiting compact output to six sources. A single supplied nonblank ID wins. Otherwise Poros generates `opp_` plus 16 hexadecimal digits. An undisputed employer and requisition pair gives the same ID across providers, application links and tracking variants. Without that pair Poros normally hashes the cleaned application URL, falling back to the first sorted cleaned source URL.
+
+When separate groups retain the same requisition identity or rely on disputed URLs, Poros uses sorted provider-local posting identities (source links when IDs are absent) and available requisition evidence. Changes in that evidence can change the ID. Independent searches cannot detect a reused identifier if neither sees the conflicting posting. Identical evidence, a repeated caller-supplied ID or a hash collision can also produce the same ID. Check provenance before combining records with contradictory evidence.
+
+Previously generated URL IDs can change for scoped requisitions, disputed links, newly recognized tracking parameters or ATS aliases, and multi-source records without an application URL. Undisputed legacy links with the same canonical form retain their hash. When comparing older exports, retain the source links and posting IDs alongside `job.id`.
 
 ## Partial results and failures
 
