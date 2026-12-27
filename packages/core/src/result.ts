@@ -1,3 +1,4 @@
+import { normalizeEmployerRequisitionId } from "./processing/shared.js";
 import type { LlmSelection } from "./expansion.js";
 import { z } from "zod";
 import { employmentType, providerId, text, timestamp } from "./request.js";
@@ -33,10 +34,26 @@ export const listingAvailabilitySchema = z.enum([
 ]);
 export type ListingAvailability = z.infer<typeof listingAvailabilitySchema>;
 
+const employerRequisitionIdSchema = z
+  .string()
+  .refine(
+    (value) => normalizeEmployerRequisitionId(value) !== null,
+    "Invalid employer requisition ID",
+  )
+  .trim()
+  .min(1)
+  .max(128);
+
 const sourceSchema = z.strictObject({
   provider: providerId,
   url,
   postingId: text.nullable(),
+  // Disputes follow the observed keys, even when sources are reordered.
+  postingIdDisputed: z.literal(true).optional(),
+  urlDisputed: z.literal(true).optional(),
+  employerRequisitionId: employerRequisitionIdSchema.optional(),
+  // On merged records, only a source that confirmed its own employer can scope its ID.
+  requisitionScopeConfirmed: z.boolean().optional(),
   retrievedAt: timestamp,
   evidence: z.array(
     z.strictObject({
@@ -95,6 +112,12 @@ export const jobOpportunitySchema = z
      * Hosted projections may attach a deterministic `opp_<hash>` value.
      */
     id: text.optional(),
+    applicationUrlDisputed: z.literal(true).optional(),
+    // All retained keys of these types are disputed.
+    disputedIdentities: z
+      .array(z.enum(["posting", "url", "requisition"]))
+      .max(3)
+      .optional(),
     title: text,
     language: text.nullable().default(null),
     company: text.nullable(),

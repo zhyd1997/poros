@@ -143,12 +143,7 @@ const GENERIC_LANDING_PATH =
 const SPECIFIC_POSTING_PATH =
   /\/(?:jobs?|positions?|postings?|openings?|careers|requisitions?|vacancies|listing)\/[^/]+$/i;
 
-/**
- * Compute a canonical deduplication URL identity without mutating stored
- * original application URLs or source URLs. Returns `null` for generic board,
- * search, or career landing pages that cannot uniquely identify a requisition.
- */
-export function canonicalPostingUrl(raw: string): string | null {
+function parseCleanedUrl(raw: string): URL | null {
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);
   url.hash = "";
@@ -157,8 +152,36 @@ export function canonicalPostingUrl(raw: string): string | null {
     if (TRACKING_PARAMS.test(key)) url.searchParams.delete(key);
   }
   url.searchParams.sort();
-  url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const path = url.pathname;
+  let end = path.length;
+  while (end > 1 && path[end - 1] === "/") end--;
+  if (end !== path.length) url.pathname = path.slice(0, end);
+  return url;
+}
 
+// Only specific postings can establish a match. Other cleaned links are
+// useful for origin corroboration and legacy opportunity IDs.
+export function urlIdentity(raw: string) {
+  const url = parseCleanedUrl(raw);
+  const posting = url ? postingKey(url) : null;
+  const landing =
+    !posting &&
+    !!url &&
+    (url.pathname === "/" || GENERIC_LANDING_PATH.test(url.pathname));
+  return { posting, origin: posting ?? url?.href ?? raw, landing };
+}
+
+/**
+ * Compute a canonical deduplication URL identity without mutating stored
+ * original application URLs or source URLs. Returns `null` for generic board,
+ * search, or career landing pages that cannot uniquely identify a requisition.
+ */
+export function canonicalPostingUrl(raw: string): string | null {
+  const url = parseCleanedUrl(raw);
+  return url ? postingKey(url) : null;
+}
+
+function postingKey(url: URL): string | null {
   for (const rule of KNOWN_HOST_RULES) {
     if (rule.match(url)) return rule.transform(url);
   }

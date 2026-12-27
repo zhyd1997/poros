@@ -3,6 +3,7 @@ import type {
   JobOpportunity,
   ListingAvailability,
 } from "../result.js";
+import type { UrlCache } from "./identity.js";
 import { reconcileGeoEligibility } from "../geography.js";
 import {
   attachSearchableContent,
@@ -41,6 +42,7 @@ function recordSortKey(record: JobOpportunity): string {
   return JSON.stringify([
     s?.provider ?? "",
     s?.postingId ?? "",
+    s?.employerRequisitionId ?? "",
     s?.url ?? "",
     s?.retrievedAt ?? "",
     record.title,
@@ -274,6 +276,8 @@ const EXACT_RECONCILE_FIELDS = [
 
 export function mergeJobs(
   rawRecords: JobOpportunity[],
+  urls: UrlCache,
+  disputed: ReadonlySet<string>,
   referenceMs?: number,
 ): JobOpportunity {
   const records = [...rawRecords].sort((a, b) =>
@@ -284,6 +288,11 @@ export function mergeJobs(
     fieldStates: undefined,
     sources: [],
   };
+  const explicitIds = new Set(
+    records.flatMap((r) => (r.id?.trim() ? [r.id] : [])),
+  );
+  if (explicitIds.size === 1) job.id = [...explicitIds][0]!;
+  else delete job.id;
   const availability = reconcileListingAvailability(records);
   if (availability !== undefined) job.listingAvailability = availability;
   else delete job.listingAvailability;
@@ -294,7 +303,7 @@ export function mergeJobs(
   mergeExtraFieldStates(records, mergedStates);
   reconcileSkills(records, job, mergedStates);
   reconcileExcerpt(records, job);
-  reconcileApplicationUrl(records, job);
+  reconcileApplicationUrl(records, job, urls, disputed);
   reconcileUpdatedAt(records, job, mergedStates, evidence);
 
   reconcileWithPrecedence({

@@ -1,3 +1,4 @@
+import { normalizeEmployerRequisitionId } from "@workspace/core/identity";
 import {
   attachSearchableContent,
   createDateOnlyPublicationWindow,
@@ -13,6 +14,10 @@ export function cleanText(raw: string) {
     .replace(/\p{Cc}/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+export function cleanRequisitionId(raw: unknown): string | undefined {
+  return normalizeEmployerRequisitionId(raw) ?? undefined;
 }
 
 export function plainText(html: string) {

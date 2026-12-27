@@ -9,6 +9,7 @@ import {
 export {
   applyDescriptionContent,
   applyNormalizedPublishedAt,
+  cleanRequisitionId,
   cleanText,
   normalizeEmploymentType,
   normalizeIsoTimestamp,
@@ -122,6 +123,7 @@ export function containsSecret(job: JobOpportunity, secret: string): boolean {
     ...job.sources.flatMap((s) => [
       s.url,
       s.postingId,
+      s.employerRequisitionId,
       ...s.evidence.map((e) => e.excerpt),
     ]),
   ];

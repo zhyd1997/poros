@@ -62,6 +62,12 @@ pnpm eval:search --enhanced --baseline packages/providers/scripts/eval/baseline.
 
 The default benchmark uses synthetic responses, a fixed clock and no network. `--enhanced` enables both Exa steps in the benchmark only. Compare the same version and K. The 13 scenarios use manual grades 0/1/2, including positives hidden behind career pages. Precision uses all 26 top-two slots, recall uses all labeled positives, and NDCG averages per-query discounted gains. False positive and negative rates divide errors by labeled negatives and positives respectively. Duplicate rate uses valid rows before filtering. Coverage and closed rates use returned top-two results. Application URL presence is a proxy and does not verify the destination. Missing costs and latency percentiles are null. This fixture cannot estimate real-world recall, response times or savings.
 
+Issue #71 has separate offline checks. The v1 ranking baseline is unchanged.
+
+- Core regressions (`packages/core/test/requisition-deduplication*.test.mjs`) check exact source groups for all six orders of the London, ambiguous requisition, missing employer and URL bridge fixtures. They also check evidence, field conflicts, serialization and repeat processing. `pbt-requisition-deduplication.test.mjs` varies overlapping provider IDs, URLs, employer states, titles, locations and requisitions in bounded groups. It also varies batch splits, missing posting IDs and tracking aliases. `url-disputes.test.mjs` checks exact source groups after separate provider processing and JSON round trips with generic and disputed links.
+- Provider contracts (`packages/providers/test/requisition-mapping.test.mjs`) cover verified mapping, malformed optional data, excluded fields and secret checks.
+- Agent Runtime (`packages/agent-runtime/test/requisition-identity.test.mjs`) checks ID stability and compatibility, including unrelated jobs that share a landing page. The offline `poros_search` tests (`packages/mcp-server/test/requisition-dedup-mcp.test.mjs`) inject gateway responses and verify counts, source links, IDs and evidence policy for both provider orders across all three projections. They also compare independent and combined searches with missing posting IDs and shared generic links. Compact output omits evidence. Standard bounds it and full retains it.
+
 ### Recorded synthetic comparison
 
 The [v1 baseline](../packages/providers/scripts/eval/baseline.json) predates the adapter changes. Default results matched it exactly. Both runs below use the same 18 labeled positives.

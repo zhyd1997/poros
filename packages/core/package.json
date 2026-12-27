@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./identity": {
+      "types": "./dist/identity.d.ts",
+      "import": "./dist/identity.js"
+    },
     "./follow-up": {
       "types": "./dist/follow-up.d.ts",
       "import": "./dist/follow-up.js"

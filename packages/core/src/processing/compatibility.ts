@@ -1,46 +1,45 @@
+import type { Identity } from "./identity.js";
 import type { JobOpportunity } from "../result.js";
-import {
-  canonicalLocationToken,
-  compare,
-  normalize,
-  normalizeCompany,
-} from "./shared.js";
+import { canonicalLocationTokens, compare, normalize } from "./shared.js";
 
 export type Salary = NonNullable<JobOpportunity["salary"]>;
 
-function canonicalLocationTokens(loc: string): string[] {
-  return normalize(loc)
-    .split(/[,/|;()·•-]+/)
-    .map((p) => canonicalLocationToken(p))
-    .filter(Boolean);
+function locationSubsumes(
+  specific: Set<string>,
+  general: Set<string>,
+): boolean {
+  if (!general.size || general.size > specific.size) return false;
+  for (const token of general) if (!specific.has(token)) return false;
+  return true;
 }
 
-function locationSubsumes(specific: string, general: string): boolean {
-  const specTokens = new Set(canonicalLocationTokens(specific));
-  const genTokens = canonicalLocationTokens(general);
-  if (!genTokens.length || !specTokens.size) return false;
-  return genTokens.every((t) => specTokens.has(t));
-}
-
-function areLocationSetsCompatible(left: string[], right: string[]): boolean {
+function areLocationSetsCompatible(
+  left: Set<string>[],
+  right: Set<string>[],
+): boolean {
   return left.some((a) =>
     right.some((b) => locationSubsumes(a, b) || locationSubsumes(b, a)),
   );
 }
 
 export function reconcileLocations(sets: string[][]): string[] | null {
-  // Check pairwise compatibility: every location in each set must be compatible with
-  // at least one location in every other set (alias, hierarchical containment, or subset).
-  const allEntries: string[] = [];
-  for (let i = 0; i < sets.length; i++) {
-    const left = sets[i]!;
-    for (let j = i + 1; j < sets.length; j++) {
-      if (!areLocationSetsCompatible(left, sets[j]!)) return null;
+  // Every pair of observations must have at least one compatible location.
+  const locations = new Map<string, Set<string>>();
+  const observations = sets.map((set) =>
+    set.map((loc) => {
+      if (!locations.has(loc))
+        locations.set(loc, new Set(canonicalLocationTokens(loc)));
+      return locations.get(loc)!;
+    }),
+  );
+  for (let i = 0; i < observations.length; i++) {
+    for (let j = 0; j < i; j++) {
+      if (!areLocationSetsCompatible(observations[i]!, observations[j]!))
+        return null;
     }
-    allEntries.push(...left);
   }
   // Keep the most specific canonical representations (drop entries subsumed by a more specific one).
-  const sorted = [...new Set(allEntries)].sort(
+  const sorted = [...locations.keys()].sort(
     (a, b) =>
       canonicalLocationTokens(b).length - canonicalLocationTokens(a).length ||
       b.length - a.length ||
@@ -48,7 +47,11 @@ export function reconcileLocations(sets: string[][]): string[] | null {
   );
   const kept: string[] = [];
   for (const candidate of sorted) {
-    if (kept.some((existing) => locationSubsumes(existing, candidate))) {
+    if (
+      kept.some((existing) =>
+        locationSubsumes(locations.get(existing)!, locations.get(candidate)!),
+      )
+    ) {
       continue;
     }
     kept.push(candidate);
@@ -103,40 +106,21 @@ export function valueSignature(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function hasConflictingProviderPostingId(
-  left: JobOpportunity,
-  right: JobOpportunity,
-): boolean {
-  return left.sources.some((a) =>
-    right.sources.some(
-      (b) =>
-        a.provider === b.provider &&
-        a.postingId &&
-        b.postingId &&
-        a.postingId !== b.postingId,
-    ),
-  );
+function comparePostings(left: Identity, right: Identity) {
+  if (!left.postings || !right.postings) return "conflict";
+  let shared = false;
+  for (const [provider, id] of left.postings) {
+    const other = right.postings.get(provider);
+    if (other === undefined) continue;
+    if (other !== id) return "conflict";
+    shared = true;
+  }
+  return shared ? "shared" : "unrelated";
 }
 
-function sharesProviderPostingId(
-  left: JobOpportunity,
-  right: JobOpportunity,
-): boolean {
-  return left.sources.some(
-    (a) =>
-      a.postingId !== null &&
-      right.sources.some(
-        (b) => a.provider === b.provider && a.postingId === b.postingId,
-      ),
-  );
-}
-
-function hasLocationIncompatibility(
-  left: JobOpportunity,
-  right: JobOpportunity,
-): boolean {
-  const leftConflicting = left.fieldStates?.locations === "conflicting";
-  const rightConflicting = right.fieldStates?.locations === "conflicting";
+function hasLocationIncompatibility(left: Identity, right: Identity): boolean {
+  const leftConflicting = left.job.fieldStates?.locations === "conflicting";
+  const rightConflicting = right.job.fieldStates?.locations === "conflicting";
   if (leftConflicting && (right.locations?.length || rightConflicting)) {
     return true;
   }
@@ -146,25 +130,22 @@ function hasLocationIncompatibility(
   return Boolean(
     left.locations?.length &&
     right.locations?.length &&
-    reconcileLocations([left.locations, right.locations]) === null,
+    !areLocationSetsCompatible(left.locations, right.locations),
   );
 }
 
-export function compatible(
-  left: JobOpportunity,
-  right: JobOpportunity,
-): boolean {
-  if (
-    left.company &&
-    right.company &&
-    normalizeCompany(left.company) !== normalizeCompany(right.company)
-  ) {
+export function compatible(left: Identity, right: Identity): boolean {
+  if (left.company && right.company && left.company !== right.company)
     return false;
-  }
-  const sameId = sharesProviderPostingId(left, right);
-  if (!sameId) {
-    if (normalize(left.title) !== normalize(right.title)) return false;
-    if (hasLocationIncompatibility(left, right)) return false;
-  }
-  return !hasConflictingProviderPostingId(left, right);
+  const postings = comparePostings(left, right);
+  if (postings === "conflict") return false;
+  if (left.tokens.length > 1 || right.tokens.length > 1) return false;
+  if (
+    left.tokens.length &&
+    right.tokens.length &&
+    left.tokens[0] !== right.tokens[0]
+  )
+    return false;
+  if (postings === "shared") return true;
+  return left.title === right.title && !hasLocationIncompatibility(left, right);
 }

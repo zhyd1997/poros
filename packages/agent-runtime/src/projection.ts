@@ -9,6 +9,7 @@ import {
   type RankedOpportunity,
   type SearchResult,
 } from "@workspace/core";
+import { opportunityUrls, requisitionIdentity } from "@workspace/core/identity";
 import { z } from "zod";
 
 export const responseProjectionSchema = z.enum(["compact", "standard", "full"]);
@@ -103,35 +104,6 @@ const STANDARD_MAX_EVIDENCE_PER_SOURCE = 4;
 const STANDARD_EVIDENCE_EXCERPT_MAX_CHARS = 160;
 const COMPACT_MAX_SOURCES = 6;
 
-const TRACKING_QUERY_PARAMS = new Set([
-  "utm_source",
-  "utm_medium",
-  "utm_campaign",
-  "utm_term",
-  "utm_content",
-  "ref",
-  "gh_src",
-  "lever-source",
-]);
-
-function canonicalizeUrlForId(raw: string): string {
-  try {
-    const parsed = new URL(raw);
-    parsed.hash = "";
-    parsed.hostname = parsed.hostname.toLowerCase();
-    for (const key of Array.from(parsed.searchParams.keys())) {
-      if (TRACKING_QUERY_PARAMS.has(key.toLowerCase())) {
-        parsed.searchParams.delete(key);
-      }
-    }
-    parsed.searchParams.sort();
-    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
-    return `${parsed.protocol}//${parsed.hostname}${pathname}${parsed.search}`;
-  } catch {
-    return raw.trim().toLowerCase();
-  }
-}
-
 /**
  * Pure, runtime-portable 64-bit FNV-1a hex digest so stable opportunity IDs
  * work identically across Node.js and Cloudflare Workers with zero Node crypto.
@@ -148,21 +120,36 @@ function fnv1a64Hex(input: string): string {
   return hash.toString(16).padStart(16, "0");
 }
 
-/**
- * Compute a stable, deterministic opportunity identifier suitable for
- * cross-batch deduplication by external agents.
- */
+// Prefer a specific posting over a landing page, even when only a source
+// supplies it. Older unrecognized permalinks keep their cleaned URL hash.
+function opportunityKey(job: JobOpportunity): string {
+  const { key, tokens } = requisitionIdentity(job);
+  if (key && !job.disputedIdentities?.includes("requisition")) return key;
+
+  const urls = opportunityUrls(job);
+  if (
+    !key &&
+    tokens.length < 2 &&
+    !job.disputedIdentities?.includes("url") &&
+    urls.preferred
+  )
+    return urls.preferred;
+
+  const local = new Set(
+    job.sources.map((source) =>
+      JSON.stringify([
+        source.provider,
+        source.postingId,
+        source.postingId ? null : [urls.source(source), urls.application],
+      ]),
+    ),
+  );
+  return JSON.stringify(["local", key, tokens.sort(), [...local].sort()]);
+}
+
 export function computeOpportunityId(job: JobOpportunity): string {
-  const primaryUrl = job.applicationUrl ?? job.sources[0]?.url ?? "";
-  const canonicalUrl = primaryUrl ? canonicalizeUrlForId(primaryUrl) : "";
-  if (canonicalUrl) {
-    return `opp_${fnv1a64Hex(canonicalUrl)}`;
-  }
-  const sourceKey = [...job.sources]
-    .map((s) => `${s.provider}:${s.postingId ?? s.url}`)
-    .sort()
-    .join("|");
-  return `opp_${fnv1a64Hex(sourceKey || `${job.title}|${job.company ?? ""}`)}`;
+  if (job.id?.trim()) return job.id;
+  return `opp_${fnv1a64Hex(opportunityKey(job))}`;
 }
 
 function truncateText(text: string, maxChars: number): string {

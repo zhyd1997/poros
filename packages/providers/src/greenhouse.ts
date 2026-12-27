@@ -10,6 +10,7 @@ import { enrichOpportunityFromText } from "./extract.js";
 import {
   applyDescriptionContent,
   applyNormalizedPublishedAt,
+  cleanRequisitionId,
   cleanText,
   fail,
   newPage,
@@ -29,6 +30,7 @@ const envelope = z.object({ jobs: z.array(z.unknown()) });
 const row = z.object({
   id: z.int().positive(),
   internal_job_id: z.int().positive().nullable(),
+  requisition_id: z.unknown().optional(),
   title: z.string(),
   company_name: z.string().nullish(),
   absolute_url: z.string(),
@@ -93,9 +95,11 @@ function mapGreenhouseRow(
         },
       ]
     : [];
+  const employerRequisitionId = cleanRequisitionId(data.requisition_id);
   const job = opportunity(title, {
     provider: "greenhouse",
     postingId: board + ":" + data.id,
+    ...(employerRequisitionId ? { employerRequisitionId } : {}),
     url: url.href,
     retrievedAt,
     evidence,
