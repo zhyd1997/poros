@@ -175,3 +175,9 @@ export function runSyntheticSearch(
   const engine = new SearchEngine(registry, fixedClock);
   return engine.search({ query }, { providers: providerIds });
 }
+
+export function partition(jobs) {
+  return jobs
+    .map((job) => job.sources.map((s) => s.url).sort())
+    .sort((a, b) => a[0].localeCompare(b[0]));
+}

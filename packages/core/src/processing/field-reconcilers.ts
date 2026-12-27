@@ -129,19 +129,20 @@ export function reconcileApplicationUrl(
   records: readonly JobOpportunity[],
   job: JobOpportunity,
 ): void {
-  const urls = records
-    .map((r) => r.applicationUrl)
-    .filter((u): u is string => u !== null);
-  if (urls.length === 0) {
-    job.applicationUrl = null;
-    return;
+  let posting: string | null = null;
+  let fallback: string | null = null;
+  for (const { applicationUrl } of records) {
+    if (!applicationUrl) continue;
+    if (fallback === null || applicationUrl < fallback)
+      fallback = applicationUrl;
+    if (
+      (posting === null || applicationUrl < posting) &&
+      canonicalPostingUrl(applicationUrl)
+    ) {
+      posting = applicationUrl;
+    }
   }
-  urls.sort(
-    (a, b) =>
-      Number(canonicalPostingUrl(b) !== null) -
-        Number(canonicalPostingUrl(a) !== null) || compare(a, b),
-  );
-  job.applicationUrl = urls[0]!;
+  job.applicationUrl = posting ?? fallback;
 }
 
 export function reconcileUpdatedAt(

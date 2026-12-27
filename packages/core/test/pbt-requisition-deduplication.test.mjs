@@ -1,3 +1,4 @@
+import { makeReqJob, partition } from "./requisition-deduplication-helpers.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
@@ -98,5 +99,110 @@ test("PBT employer requisition deduplication: permutation-invariant cross-provid
       );
     }),
     { seedOffset: 204, numRuns: 80 },
+  );
+});
+
+test("PBT overlapping posting, URL and requisition groups preserve membership and isolate hard conflicts", () => {
+  const spec = fc.record({
+    provider: fc.constantFrom("a", "b", "c"),
+    postingId: fc.constantFrom("1", "2", null),
+    employerRequisitionId: fc.constantFrom("R-01", "R-1", "R.01", undefined),
+    company: fc.constantFrom("Acme", "Acme", "Globex", null),
+    state: fc.constantFrom(
+      "confirmed",
+      "confirmed",
+      "unknown",
+      "inferred",
+      "conflicting",
+    ),
+    application: fc.integer({ min: 1, max: 4 }),
+    origin: fc.integer({ min: 1, max: 4 }),
+    locations: fc.constantFrom(["London"], ["London, UK"], ["Paris"], null),
+    title: fc.constantFrom("Engineer", "Engineer", "Developer"),
+    order: fc.integer(),
+  });
+  assertSyncProperty(
+    fc.property(fc.array(spec, { minLength: 3, maxLength: 9 }), (rows) => {
+      const jobs = rows.map((r, i) =>
+        makeReqJob({
+          ...r,
+          fieldStates: { company: r.company ? r.state : "unknown" },
+          applicationUrl: "https://example.test/jobs/" + r.application,
+          url: "https://example.test/jobs/" + r.origin + "?utm_source=" + i,
+          evidence: [{ field: "original", excerpt: String(i) }],
+        }),
+      );
+      const once = deduplicateJobs(jobs, REF_MS);
+      const shuffled = rows
+        .map((r, i) => ({ order: r.order, job: jobs[i] }))
+        .sort((a, b) => a.order - b.order);
+      assert.deepEqual(
+        partition(
+          deduplicateJobs(
+            shuffled.map((r) => r.job),
+            REF_MS,
+          ),
+        ),
+        partition(once),
+      );
+      assert.ok(once.length <= jobs.length);
+      assert.deepEqual(
+        once.flatMap((j) => j.sources.map((s) => s.url)).sort(),
+        jobs.map((j) => j.sources[0].url).sort(),
+      );
+      for (const job of once) {
+        const postings = new Map();
+        const reqs = new Set();
+        for (const s of job.sources) {
+          assert.equal(
+            s.evidence[0].excerpt,
+            new URL(s.url).searchParams.get("utm_source"),
+          );
+          if (s.employerRequisitionId) reqs.add(s.employerRequisitionId);
+          if (s.postingId !== null) {
+            if (postings.has(s.provider))
+              assert.equal(postings.get(s.provider), s.postingId);
+            postings.set(s.provider, s.postingId);
+          }
+        }
+        assert.ok(reqs.size <= 1);
+      }
+      assert.deepEqual(
+        deduplicateJobs(JSON.parse(JSON.stringify(once)), REF_MS),
+        once,
+      );
+    }),
+    { seedOffset: 205, numRuns: 150 },
+  );
+});
+
+test("PBT leading zeros and punctuation distinguish otherwise compatible provider pairs", () => {
+  assertSyncProperty(
+    fc.property(
+      fc.integer({ min: 1, max: 99999 }),
+      fc.constantFrom("-", "/", ".", "_"),
+      fc.integer({ min: 1, max: 5 }),
+      (number, separator, width) => {
+        const padded = "0".repeat(width) + number;
+        const records = [
+          "R" + separator + padded,
+          "R" + separator + number,
+          "R" + padded,
+        ].map((employerRequisitionId, i) =>
+          makeReqJob({
+            provider: "feed-" + i,
+            postingId: String(i),
+            employerRequisitionId,
+            url: "https://feed.test/jobs/" + i,
+            applicationUrl: null,
+          }),
+        );
+        assert.deepEqual(
+          partition(deduplicateJobs(records, REF_MS)),
+          partition(records),
+        );
+      },
+    ),
+    { seedOffset: 206, numRuns: 50 },
   );
 });

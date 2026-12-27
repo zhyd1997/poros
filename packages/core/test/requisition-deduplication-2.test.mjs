@@ -120,6 +120,7 @@ test("ambiguous record without requisition ID never bridges conflicting explicit
     provider: "provider-a",
     postingId: "r-123",
     employerRequisitionId: "R123",
+    evidence: [{ field: "original", excerpt: "observed" }],
     url: url1,
     applicationUrl: url1,
   });
@@ -133,13 +134,29 @@ test("ambiguous record without requisition ID never bridges conflicting explicit
   const bridge = makeReqJob({
     provider: "provider-c",
     postingId: "bridge-1",
+    evidence: [{ field: "original", excerpt: "observed" }],
     url: url1,
     applicationUrl: url2,
   });
 
   for (const perm of permutations3([req123, req124, bridge])) {
     const deduped = deduplicateJobs(perm, REF_MS);
-    assert.ok(deduped.length >= 2);
+    assert.deepEqual(
+      deduped.map((job) => job.sources.map((s) => s.postingId)).sort(),
+      [["bridge-1"], ["r-123"], ["r-124"]],
+    );
+    for (const original of perm) {
+      assert.deepEqual(
+        deduped.find(
+          (job) => job.sources[0].provider === original.sources[0].provider,
+        )?.sources,
+        original.sources,
+      );
+    }
+    assert.deepEqual(
+      deduplicateJobs(JSON.parse(JSON.stringify(deduped)), REF_MS),
+      deduped,
+    );
     for (const job of deduped) {
       const reqIds = new Set(
         job.sources.map((s) => s.employerRequisitionId).filter(Boolean),

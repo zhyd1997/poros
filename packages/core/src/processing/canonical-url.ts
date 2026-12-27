@@ -152,12 +152,19 @@ function parseCleanedUrl(raw: string): URL | null {
     if (TRACKING_PARAMS.test(key)) url.searchParams.delete(key);
   }
   url.searchParams.sort();
-  url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const path = url.pathname;
+  let end = path.length;
+  while (end > 1 && path[end - 1] === "/") end--;
+  if (end !== path.length) url.pathname = path.slice(0, end);
   return url;
 }
 
-export function normalizeOriginUrl(raw: string): string | null {
-  return parseCleanedUrl(raw)?.href ?? null;
+// Only specific postings can establish a match. Other cleaned links are
+// useful for origin corroboration and legacy opportunity IDs.
+export function urlIdentity(raw: string) {
+  const url = parseCleanedUrl(raw);
+  const posting = url ? postingKey(url) : null;
+  return { posting, origin: posting ?? url?.href ?? raw };
 }
 
 /**
@@ -167,8 +174,10 @@ export function normalizeOriginUrl(raw: string): string | null {
  */
 export function canonicalPostingUrl(raw: string): string | null {
   const url = parseCleanedUrl(raw);
-  if (!url) return null;
+  return url ? postingKey(url) : null;
+}
 
+function postingKey(url: URL): string | null {
   for (const rule of KNOWN_HOST_RULES) {
     if (rule.match(url)) return rule.transform(url);
   }

@@ -168,8 +168,11 @@ export function canonicalEmployerScope(job: JobOpportunity): string | null {
   return base;
 }
 
-export function canonicalLocationToken(token: string): string {
-  return canonicalGeoToken(token).toLowerCase();
+export function canonicalLocationTokens(loc: string): string[] {
+  return normalize(loc)
+    .split(/[,/|;()·•-]+/)
+    .map((token) => canonicalGeoToken(token).toLowerCase())
+    .filter(Boolean);
 }
 
 function locationSegments(value: string): string[] {

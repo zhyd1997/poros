@@ -49,6 +49,8 @@ const sourceSchema = z.strictObject({
   url,
   postingId: text.nullable(),
   employerRequisitionId: employerRequisitionIdSchema.optional(),
+  // On merged records, only a source that confirmed its own employer can scope its ID.
+  requisitionScopeConfirmed: z.boolean().optional(),
   retrievedAt: timestamp,
   evidence: z.array(
     z.strictObject({
@@ -107,6 +109,11 @@ export const jobOpportunitySchema = z
      * Hosted projections may attach a deterministic `opp_<hash>` value.
      */
     id: text.optional(),
+    // Identity types observed on more than one incompatible or ambiguous group.
+    disputedIdentities: z
+      .array(z.enum(["posting", "url", "requisition"]))
+      .max(3)
+      .optional(),
     title: text,
     language: text.nullable().default(null),
     company: text.nullable(),
