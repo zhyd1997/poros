@@ -129,6 +129,8 @@ Core checks for conflicts before accepting a match. Different known companies, d
 
 Each stage keeps earlier groups together. If a chain of candidates includes incompatible endpoints, that stage leaves the groups separate. For example, if two conflicting postings share R123, a third provider reporting only R123 cannot choose between them. A unique shared posting URL can establish the stronger match first.
 
+A shared careers page can identify a common source for corroboration. It cannot dispute a posting link. If two retained groups dispute one canonical URL, tracking aliases of that URL carry the same dispute. Another shared, undisputed posting link can still connect compatible groups. When several application links are available, Core prefers an undisputed posting link, then a disputed posting link, then a generic page. This works across JSON round trips and independently processed batches when both retain the relevant links and compatibility evidence. Earlier merges may discard alternate application links or conflicting observations, so arbitrary batch partitions need not give the same result.
+
 Missing, inferred, unknown, conflicting or placeholder employers cannot scope a requisition. A company supplied by a different source during a URL merge cannot make that requisition reliable. Full records retain source links, evidence and the original requisition references. Greenhouse is currently the only built-in adapter that supplies verified employer requisition IDs, and its public feed may omit the company. Cross-provider requisition matches require another source that supplies both fields.
 
 Ranking is deterministic. Default mode `augment` adds caller preferences to query relevance, title relevance, evidence quality, source reliability, recency, and eligibility certainty.
@@ -150,11 +152,11 @@ An explicit `response.projection` overrides the profile default. Supported value
 
 ### Stable opportunity IDs
 
-Explicit `compact`, `standard` and `full` projections use the same `job.id` before trimming evidence or limiting compact output to six sources. A single supplied nonblank ID wins. Otherwise Poros generates `opp_` plus 16 hexadecimal digits. An undisputed employer and requisition pair gives the same ID across providers, application links and tracking variants. Without that pair Poros normally hashes the cleaned application URL, falling back to the first sorted cleaned source URL.
+Explicit `compact`, `standard` and `full` projections use the same `job.id` before trimming evidence or limiting compact output to six sources. A single supplied nonblank ID wins. Otherwise Poros generates `opp_` plus 16 hexadecimal digits. An undisputed employer and requisition pair gives the same ID across providers, application links and tracking variants. Without a scoped requisition, Poros prefers an undisputed canonical application URL, then the first sorted undisputed canonical source URL. A shared landing page cannot displace either link, even if posting IDs are missing.
 
-When separate groups retain the same requisition identity or rely on disputed URLs, Poros uses sorted provider-local posting identities (source links when IDs are absent) and available requisition evidence. Changes in that evidence can change the ID. Independent searches cannot detect a reused identifier if neither sees the conflicting posting. Identical evidence, a repeated caller-supplied ID or a hash collision can also produce the same ID. Check provenance before combining records with contradictory evidence.
+When no posting URL is recognized, an undisputed legacy permalink can retain its cleaned URL hash. Known landing pages, disputed requisitions and records with only disputed links fall back to sorted provider-local posting identities and available requisition evidence. For missing posting IDs the fallback uses the provider and cleaned source and application links. Identical evidence, repeated supplied IDs or hash collisions can still yield the same ID. Independent searches cannot detect reuse that neither observes.
 
-Previously generated URL IDs can change for scoped requisitions, disputed links, newly recognized tracking parameters or ATS aliases, and multi-source records without an application URL. Undisputed legacy links with the same canonical form retain their hash. When comparing older exports, retain the source links and posting IDs alongside `job.id`.
+Previously generated IDs can change for scoped requisitions, newly recognized tracking parameters or ATS aliases, and when a generic or disputed link previously hid better evidence. Unchanged, undisputed canonical links retain their hash. Keep source links and posting IDs alongside `job.id` when comparing older exports.
 
 ## Partial results and failures
 
