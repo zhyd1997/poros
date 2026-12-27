@@ -159,6 +159,56 @@ async function withMcpClient(runtime, fn) {
   }
 }
 
+function runtimeFor(jobpostings, jobo) {
+  return createAgentRuntime({
+    clock: fixedClock,
+    executionConfig: {
+      mode: "gateway",
+      gateway: {
+        baseUrl: "https://gateway.example.com",
+        token: "pgw_synthetic_req_dedup_token_012345",
+        timeoutMs: 5000,
+        maxResponseBytes: 2 * 1024 * 1024,
+      },
+    },
+    gatewayDeps: {
+      now: () => REF_MS,
+      fetch: async (url) => {
+        const { pathname } = new URL(String(url));
+        if (pathname === "/v1/providers/jobpostings/execute") {
+          return Response.json({
+            requestId: "gw-req-a",
+            provider: "jobpostings",
+            operation: "search",
+            data: {
+              opportunities: jobpostings,
+              nextCursor: null,
+              errors: [],
+              usage: emptyUsage,
+            },
+            metadata: { durationMs: 4, quotaUnits: 1 },
+          });
+        }
+        if (pathname === "/v1/providers/jobo/execute") {
+          return Response.json({
+            requestId: "gw-req-b",
+            provider: "jobo",
+            operation: "search",
+            data: {
+              opportunities: jobo,
+              nextCursor: null,
+              errors: [],
+              usage: emptyUsage,
+            },
+            metadata: { durationMs: 4, quotaUnits: 1 },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    },
+  });
+}
+
 async function checkSearch(scenario) {
   const { recordA, recordB, recordC } = buildSyntheticGatewayOpportunities();
   const allUrls = [recordA, recordB, recordC].flatMap((r) => [
@@ -182,54 +232,7 @@ async function checkSearch(scenario) {
     // No provider-local posting conflict should mask a scope upgrade.
     recordC.sources[0].postingId = null;
   }
-  const runtime = createAgentRuntime({
-    clock: fixedClock,
-    executionConfig: {
-      mode: "gateway",
-      gateway: {
-        baseUrl: "https://gateway.example.com",
-        token: "pgw_synthetic_req_dedup_token_012345",
-        timeoutMs: 5000,
-        maxResponseBytes: 2 * 1024 * 1024,
-      },
-    },
-    gatewayDeps: {
-      now: () => REF_MS,
-      fetch: async (url) => {
-        const { pathname } = new URL(String(url));
-        if (pathname === "/v1/providers/jobpostings/execute") {
-          return Response.json({
-            requestId: "gw-req-a",
-            provider: "jobpostings",
-            operation: "search",
-            data: {
-              opportunities: [recordA, recordC],
-              nextCursor: null,
-              errors: [],
-              usage: emptyUsage,
-            },
-            metadata: { durationMs: 4, quotaUnits: 1 },
-          });
-        }
-        if (pathname === "/v1/providers/jobo/execute") {
-          return Response.json({
-            requestId: "gw-req-b",
-            provider: "jobo",
-            operation: "search",
-            data: {
-              opportunities: [recordB],
-              nextCursor: null,
-              errors: [],
-              usage: emptyUsage,
-            },
-            metadata: { durationMs: 4, quotaUnits: 1 },
-          });
-        }
-        return new Response("Not found", { status: 404 });
-      },
-    },
-  });
-
+  const runtime = runtimeFor([recordA, recordC], [recordB]);
   await withMcpClient(runtime, async (client) => {
     let expectedMergedId = null;
     let expectedSingleId = null;
@@ -354,5 +357,76 @@ for (const scenario of [
     "poros_search preserves source membership and distinct stable IDs with " +
       scenario,
     () => checkSearch(scenario),
+  );
+}
+
+for (const genericSource of [true, false]) {
+  test(
+    "poros_search keeps null posting IDs distinct with a shared generic " +
+      (genericSource ? "source" : "application"),
+    async () => {
+      const landing = "https://acme.example/careers";
+      const rows = ["Frontend Engineer", "Backend Engineer"].map((title, i) => {
+        const { recordB: record } = buildSyntheticGatewayOpportunities();
+        const url = "https://acme.example/jobs/" + (i ? "103" : "101");
+        record.title = title;
+        record.company = "Acme";
+        record.excerpt = title;
+        record.applicationUrl = genericSource ? url : landing;
+        const [source] = record.sources;
+        delete source.employerRequisitionId;
+        source.url = genericSource ? landing : url;
+        source.postingId = null;
+        return record;
+      });
+      const ids = new Map();
+      for (const input of [[rows[0]], [rows[1]], rows, rows.toReversed()]) {
+        await withMcpClient(runtimeFor([], input), async (client) => {
+          for (const projection of ["compact", "standard", "full"]) {
+            const response = await client.callTool({
+              name: "poros_search",
+              arguments: {
+                query: "Engineer",
+                providers: ["jobo"],
+                response: { projection },
+              },
+            });
+            assert.notEqual(response.isError, true);
+            const { metadata, opportunities } =
+              projectedSearchResultSchema.parse(response.structuredContent);
+            assert.equal(metadata.status, "complete");
+            assert.equal(metadata.projection, projection);
+            const n = input.length;
+            assert.deepEqual(metadata.counts, {
+              retrieved: n,
+              valid: n,
+              unique: n,
+              filteredOut: 0,
+              returned: n,
+            });
+            assert.equal(opportunities.length, n);
+            assert.equal(new Set(opportunities.map((o) => o.job.id)).size, n);
+            for (const original of input) {
+              const { job } = opportunities.find(
+                (o) => o.job.title === original.title,
+              );
+              assert.match(job.id, /^opp_[0-9a-f]{16}$/);
+              if (!ids.has(job.title)) ids.set(job.title, job.id);
+              assert.equal(job.id, ids.get(job.title));
+              assert.equal(job.applicationUrl, original.applicationUrl);
+              assert.equal(job.sources.length, 1);
+              const [source] = job.sources;
+              assert.equal(source.provider, "jobo");
+              assert.equal(source.url, original.sources[0].url);
+              assert.equal(source.postingId ?? null, null);
+              if (projection === "compact")
+                assert.equal("evidence" in source, false);
+              else
+                assert.deepEqual(source.evidence, original.sources[0].evidence);
+            }
+          }
+        });
+      }
+    },
   );
 }

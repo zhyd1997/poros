@@ -9,7 +9,7 @@ import {
   type RankedOpportunity,
   type SearchResult,
 } from "@workspace/core";
-import { urlIdentity, requisitionIdentity } from "@workspace/core/identity";
+import { opportunityUrls, requisitionIdentity } from "@workspace/core/identity";
 import { z } from "zod";
 
 export const responseProjectionSchema = z.enum(["compact", "standard", "full"]);
@@ -120,23 +120,27 @@ function fnv1a64Hex(input: string): string {
   return hash.toString(16).padStart(16, "0");
 }
 
-// A reused requisition or URL is no longer a unique identity. Use the
-// provider-scoped evidence retained by Core, independent of result order,
-// projection limits, duplicate observations and retrieval timestamps.
+// Prefer a specific posting over a landing page, even when only a source
+// supplies it. Older unrecognized permalinks keep their cleaned URL hash.
 function opportunityKey(job: JobOpportunity): string {
   const { key, tokens } = requisitionIdentity(job);
   if (key && !job.disputedIdentities?.includes("requisition")) return key;
-  if (!key && !job.disputedIdentities?.includes("url") && tokens.length < 2) {
-    if (job.applicationUrl) return urlIdentity(job.applicationUrl).origin;
-    const urls = job.sources.map((source) => urlIdentity(source.url).origin);
-    if (urls.length) return urls.sort()[0]!;
-  }
+
+  const urls = opportunityUrls(job);
+  if (
+    !key &&
+    tokens.length < 2 &&
+    !job.disputedIdentities?.includes("url") &&
+    urls.preferred
+  )
+    return urls.preferred;
+
   const local = new Set(
     job.sources.map((source) =>
       JSON.stringify([
         source.provider,
         source.postingId,
-        source.postingId ? null : urlIdentity(source.url).origin,
+        source.postingId ? null : [urls.source(source), urls.application],
       ]),
     ),
   );
