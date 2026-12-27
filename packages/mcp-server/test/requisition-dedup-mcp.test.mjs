@@ -1,0 +1,292 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import {
+  createAgentRuntime,
+  projectedSearchResultSchema,
+} from "@workspace/agent-runtime";
+import { canonicalPostingUrl } from "@workspace/core";
+import { createPorosMcpServer } from "../dist/server.js";
+
+const REF_ISO = "2026-12-02T12:00:00Z";
+const REF_MS = Date.parse(REF_ISO);
+const PUBLISHED_ISO = "2026-12-01T09:00:00Z";
+
+const fixedClock = {
+  now: () => REF_MS,
+  monotonic: () => 0,
+  random: () => 0,
+  schedule: () => () => {},
+};
+
+const emptyUsage = {
+  requests: 1,
+  retries: 0,
+  modelInvocations: 0,
+  inputTokens: null,
+  outputTokens: null,
+  reportedCost: null,
+  estimatedCost: null,
+};
+
+function buildSyntheticGatewayOpportunities() {
+  const base = {
+    title: "Senior Systems Engineer",
+    language: "en",
+    company: "Synthetic Systems",
+    remoteEligible: false,
+    geoRestrictions: null,
+    employmentTypes: ["full-time"],
+    salary: null,
+    requiredSkills: ["TypeScript", "Distributed Systems"],
+    publishedAt: PUBLISHED_ISO,
+    updatedAt: null,
+    visaSponsorship: null,
+    timezones: null,
+    workingHourOverlap: null,
+    seniority: "senior",
+  };
+
+  const recordA = {
+    ...base,
+    excerpt: "Corporate career portal posting for R123 in London.",
+    locations: ["London"],
+    applicationUrl: "https://apply.synthetic.example/jobs/apply-pa-1001",
+    sources: [
+      {
+        provider: "jobpostings",
+        postingId: "pa-1001",
+        employerRequisitionId: "R123",
+        url: "https://careers.synthetic.example/jobs/pa-1001",
+        retrievedAt: REF_ISO,
+        evidence: [
+          {
+            field: "first_seen_at",
+            excerpt: "2026-12-01T09:05:00Z",
+            status: "confirmed",
+          },
+          { field: "location_raw", excerpt: "London", status: "confirmed" },
+        ],
+      },
+    ],
+  };
+
+  const recordB = {
+    ...base,
+    excerpt: "External ATS feed posting for R123 in City of London.",
+    locations: ["London, London, City of, United Kingdom"],
+    applicationUrl:
+      "https://apply-ats.synthetic.example/postings/apply-pb-2002",
+    sources: [
+      {
+        provider: "jobo",
+        postingId: "pb-2002",
+        employerRequisitionId: "R123",
+        url: "https://talent.synthetic-ats.example/postings/pb-2002",
+        retrievedAt: REF_ISO,
+        evidence: [
+          {
+            field: "indexed_at",
+            excerpt: "2026-12-01T10:00:00Z",
+            status: "confirmed",
+          },
+          {
+            field: "location_raw",
+            excerpt: "London, London, City of, United Kingdom",
+            status: "confirmed",
+          },
+        ],
+      },
+    ],
+  };
+
+  const recordC = {
+    ...base,
+    excerpt: "Separate requisition R124 in London.",
+    locations: ["London"],
+    applicationUrl: "https://apply.synthetic.example/jobs/apply-pa-1002",
+    sources: [
+      {
+        provider: "jobpostings",
+        postingId: "pa-1002",
+        employerRequisitionId: "R124",
+        url: "https://careers.synthetic.example/jobs/pa-1002",
+        retrievedAt: REF_ISO,
+        evidence: [
+          {
+            field: "first_seen_at",
+            excerpt: "2026-12-01T11:00:00Z",
+            status: "confirmed",
+          },
+        ],
+      },
+    ],
+  };
+
+  return { recordA, recordB, recordC };
+}
+
+async function withMcpClient(runtime, fn) {
+  const handler = createMcpHandler(() => createPorosMcpServer({ runtime }), {
+    legacy: "stateless",
+    responseMode: "auto",
+    keepAliveMs: 0,
+  });
+  const transport = new StreamableHTTPClientTransport(
+    new URL("https://mcp.local/mcp"),
+    {
+      fetch: (input, init) => {
+        const req =
+          input instanceof Request ? input : new Request(String(input), init);
+        return handler.fetch(req);
+      },
+    },
+  );
+  const client = new Client(
+    { name: "mcp-req-dedup-test", version: "0.5.5" },
+    { versionNegotiation: { mode: "auto" } },
+  );
+  try {
+    await client.connect(transport);
+    return await fn(client);
+  } finally {
+    await client.close().catch(() => {});
+    await handler.close().catch(() => {});
+  }
+}
+
+test("poros_search merges cross-provider R123, keeps C (R124) separate, and preserves both source URLs and evidence across compact, standard, and full projections", async () => {
+  const { recordA, recordB, recordC } = buildSyntheticGatewayOpportunities();
+  const allUrls = [recordA, recordB, recordC].flatMap((r) => [
+    r.sources[0].url,
+    r.applicationUrl,
+  ]);
+  assert.equal(new Set(allUrls.map(canonicalPostingUrl)).size, 6);
+
+  const runtime = createAgentRuntime({
+    clock: fixedClock,
+    executionConfig: {
+      mode: "gateway",
+      gateway: {
+        baseUrl: "https://gateway.example.com",
+        token: "pgw_synthetic_req_dedup_token_012345",
+        timeoutMs: 5000,
+        maxResponseBytes: 2 * 1024 * 1024,
+      },
+    },
+    gatewayDeps: {
+      now: () => REF_MS,
+      fetch: async (url) => {
+        const { pathname } = new URL(String(url));
+        if (pathname === "/v1/providers/jobpostings/execute") {
+          return Response.json({
+            requestId: "gw-req-a",
+            provider: "jobpostings",
+            operation: "search",
+            data: {
+              opportunities: [recordA, recordC],
+              nextCursor: null,
+              errors: [],
+              usage: emptyUsage,
+            },
+            metadata: { durationMs: 4, quotaUnits: 1 },
+          });
+        }
+        if (pathname === "/v1/providers/jobo/execute") {
+          return Response.json({
+            requestId: "gw-req-b",
+            provider: "jobo",
+            operation: "search",
+            data: {
+              opportunities: [recordB],
+              nextCursor: null,
+              errors: [],
+              usage: emptyUsage,
+            },
+            metadata: { durationMs: 4, quotaUnits: 1 },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    },
+  });
+
+  await withMcpClient(runtime, async (client) => {
+    let expectedMergedId = null;
+    for (const projection of ["compact", "standard", "full"]) {
+      for (const providers of [
+        ["jobpostings", "jobo"],
+        ["jobo", "jobpostings"],
+      ]) {
+        const res = await client.callTool({
+          name: "poros_search",
+          arguments: {
+            query: "Senior Systems Engineer",
+            providers,
+            response: { projection },
+          },
+        });
+        assert.notEqual(res.isError, true);
+        const parsed = projectedSearchResultSchema.parse(res.structuredContent);
+
+        assert.equal(parsed.metadata.status, "complete");
+        assert.equal(parsed.metadata.projection, projection);
+        assert.deepEqual(parsed.metadata.counts, {
+          retrieved: 3,
+          valid: 3,
+          unique: 2,
+          filteredOut: 0,
+          returned: 2,
+        });
+        assert.equal(parsed.opportunities.length, 2);
+
+        const merged = parsed.opportunities.find(
+          (o) => o.job.sources.length === 2,
+        );
+        const single = parsed.opportunities.find(
+          (o) => o.job.sources.length === 1,
+        );
+        assert.ok(merged, `Missing merged A+B in ${projection}`);
+        assert.ok(single, `Missing independent C in ${projection}`);
+
+        assert.deepEqual(merged.job.sources.map((s) => s.url).sort(), [
+          "https://careers.synthetic.example/jobs/pa-1001",
+          "https://talent.synthetic-ats.example/postings/pb-2002",
+        ]);
+        assert.equal(
+          single.job.sources[0].url,
+          "https://careers.synthetic.example/jobs/pa-1002",
+        );
+        assert.deepEqual(merged.job.locations, [
+          "London, London, City of, United Kingdom",
+        ]);
+
+        // Deterministic opportunity ID across projections and provider orderings
+        assert.ok(merged.job.id?.startsWith("opp_"));
+        if (expectedMergedId === null) expectedMergedId = merged.job.id;
+        else assert.equal(merged.job.id, expectedMergedId);
+
+        if (projection !== "compact") {
+          assert.deepEqual(
+            merged.job.sources.map((s) => s.employerRequisitionId),
+            ["R123", "R123"],
+          );
+          assert.equal(single.job.sources[0].employerRequisitionId, "R124");
+          const excerpts = merged.job.sources.flatMap((s) =>
+            s.evidence.map((e) => e.excerpt),
+          );
+          assert.ok(excerpts.includes("2026-12-01T09:05:00Z"));
+          assert.ok(excerpts.includes("2026-12-01T10:00:00Z"));
+          assert.ok(excerpts.includes("London"));
+          assert.ok(
+            excerpts.includes("London, London, City of, United Kingdom"),
+          );
+        }
+      }
+    }
+  });
+});
