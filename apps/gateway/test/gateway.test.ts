@@ -35,7 +35,7 @@ describe("Gateway health, authentication, and request validation", () => {
       status: "ok",
       apiVersion: "v1",
       service: "poros-gateway",
-      appVersion: "0.5.5",
+      appVersion: "0.5.6",
       contractVersion: "1.2.0",
     });
     if (healthBody.workerVersionId !== undefined) {

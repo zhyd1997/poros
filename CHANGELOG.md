@@ -2,7 +2,24 @@
 
 Poros records release notes in this file and keeps detailed engineering reports in `docs/quality/v0.5.3-quality-report.md`, `docs/release-0.5.0.md`, and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 11 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.5`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 11 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.6`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.6
+
+Patch release for work merged after `0.5.5`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`.
+
+### Added
+
+- **Cross-provider requisition deduplication**: Core merges compatible postings from different providers when both sources confirm the same employer and report the same explicit requisition ID. Matching proceeds in stages: provider-local posting IDs, canonical posting URLs, then employer-scoped `sources[].employerRequisitionId`. Different known employers, requisitions, or same-provider posting IDs veto a merge. Ambiguous bridges stay separate.
+- **Greenhouse requisition mapping**: The Greenhouse adapter maps verified optional `requisition_id` to `sources[].employerRequisitionId`. Malformed optional values are ignored without dropping the job. Greenhouse `internal_job_id` and unverified aggregator IDs remain provider-specific.
+
+### Changed
+
+- **Stable opportunity IDs**: MCP projections honor a supplied nonblank `job.id`. Generated `opp_` IDs prefer an undisputed employer-scoped requisition, then an undisputed canonical application URL, then a canonical source URL. Generic careers pages cannot establish a posting match. Previously generated IDs can change when scoped requisitions or better posting links become available.
+
+### Compatibility & Deployment
+
+- MCP tool contracts, Gateway contract `1.2.0`, and `schemaVersion: 1` remain compatible. Keep source links and posting IDs alongside `job.id` when comparing older exports. No new secrets, bindings, or upstream requests are required. Production deployment remains a separate manual operator step.
 
 ## 0.5.5
 
