@@ -1,6 +1,6 @@
 {
   "name": "poros-mcp",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "private": true,
   "bin": {
     "poros-mcp": "./bin/poros-mcp"
