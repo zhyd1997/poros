@@ -21,6 +21,7 @@
     "@workspace/agent-runtime": "workspace:*",
     "@workspace/gateway-client": "workspace:*",
     "@workspace/gateway-contracts": "workspace:*",
+    "@workspace/logger": "workspace:*",
     "@workspace/mcp-server": "workspace:*",
     "hono": "^5.0.0",
     "zod": "^4.6.7"

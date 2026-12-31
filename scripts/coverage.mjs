@@ -45,6 +45,12 @@ const WORKSPACES = [
     group: "search-engine",
   },
   {
+    name: "@workspace/logger",
+    dir: "packages/logger",
+    runner: "node",
+    group: "mcp",
+  },
+  {
     name: "@workspace/gateway-contracts",
     dir: "packages/gateway-contracts",
     runner: "node",

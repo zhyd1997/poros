@@ -1,12 +1,12 @@
 # Code Coverage & Quality Gates
 
-Poros measures test coverage across all 11 production workspaces without replacing existing test runners.
+Poros measures test coverage across all 12 production workspaces without replacing existing test runners.
 
 ## Tooling by Runtime
 
 | Workspace Group                                                                                                                                                                | Test Runner                                      | Coverage Provider                                      | Metrics Collected                                           |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------ | ----------------------------------------------------------- |
-| `@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp` | Node.js Test Runner (`node --test`)              | Node 22 native `--experimental-test-coverage` (`lcov`) | Line, Branch, Function (Statement is `N/A` in Node V8 LCOV) |
+| `@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/logger`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp` | Node.js Test Runner (`node --test`)              | Node 22 native `--experimental-test-coverage` (`lcov`) | Line, Branch, Function (Statement is `N/A` in Node V8 LCOV) |
 | `@workspace/gateway`, `@workspace/mcp-worker`                                                                                                                                  | Vitest + `@cloudflare/vitest-plugin` (`workerd`) | `@vitest/coverage-istanbul`                            | Line, Branch, Function, Statement                           |
 
 `poros-cli` subprocess tests (`spawnSync(process.execPath, [bin, ...])`) are automatically captured by Node 22's native V8 coverage propagation.
@@ -14,7 +14,7 @@ Poros measures test coverage across all 11 production workspaces without replaci
 ## Running Coverage Locally
 
 ```bash
-# Run all 11 workspaces and enforce coverage gates
+# Run all 12 workspaces and enforce coverage gates
 pnpm test:coverage
 
 # Report only without failing gates
@@ -38,6 +38,7 @@ Thresholds live in [`scripts/coverage-thresholds.json`](../../scripts/coverage-t
 | `@workspace/core`              |         95.50% |            87.35% |             96.83% |                  N/A | 88 / 80 / 90 / —        |
 | `@workspace/providers`         |         94.96% |            80.30% |             87.11% |                  N/A | 85 / 80 / 85 / —        |
 | `@workspace/llm`               |         99.54% |            98.34% |             92.31% |                  N/A | 85 / 80 / 85 / —        |
+| `@workspace/logger`            |            N/A |               N/A |                N/A |                  N/A | 85 / 80 / 85 / —        |
 | `@workspace/gateway-contracts` |         98.48% |            88.89% |            100.00% |                  N/A | 92 / 85 / 92 / —        |
 | `@workspace/gateway-client`    |         94.44% |            85.82% |             88.33% |                  N/A | 85 / 80 / 85 / —        |
 | `@workspace/agent-runtime`     |         94.37% |            87.21% |             96.57% |                  N/A | 85 / 80 / 85 / —        |
@@ -46,7 +47,7 @@ Thresholds live in [`scripts/coverage-thresholds.json`](../../scripts/coverage-t
 | `poros-mcp`                    |        100.00% |            80.00% |             90.91% |                  N/A | 85 / 72 / 85 / —        |
 | `@workspace/gateway`           |         91.97% |            80.60% |             96.58% |               91.05% | 85 / 80 / 88 / 85       |
 | `@workspace/mcp-worker`        |         91.64% |            82.22% |             93.72% |               90.16% | 85 / 80 / 85 / 85       |
-| **Total (11 workspaces)**      |     **95.10%** |        **84.79%** |         **94.24%** | **90.53%** (Workers) | —                       |
+| **Total (12 workspaces)**      |     **95.10%** |        **84.79%** |         **94.24%** | **90.53%** (Workers) | —                       |
 
 ### High-Risk Module Gates
 

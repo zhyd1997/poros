@@ -49,6 +49,7 @@ Current repository version: root [`package.json`](../package.json). Gateway cont
 - [Providers](providers.md) — capability matrix and option reference
 - [Search quality](search-quality.md) — provider-specific JobsPipe and Exa options
 - [Configuration](configuration.md) — Direct-mode environment keys and Gateway Secrets Store bindings
+- [Gateway operations](gateway/operations.md#10-structured-worker-logs-and-search-diagnostics) — Worker log levels, request correlation, and search diagnostics
 
 ## Improve search quality
 

@@ -16,6 +16,7 @@
   "dependencies": {
     "@workspace/core": "workspace:*",
     "@workspace/gateway-contracts": "workspace:*",
+    "@workspace/logger": "workspace:*",
     "@workspace/llm": "workspace:*",
     "@workspace/providers": "workspace:*",
     "hono": "^5.0.0",

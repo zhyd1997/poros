@@ -49,6 +49,7 @@ const PRODUCTION_SRC_DIRS = [
   "packages/core/src",
   "packages/providers/src",
   "packages/llm/src",
+  "packages/logger/src",
   "packages/gateway-contracts/src",
   "packages/gateway-client/src",
   "packages/agent-runtime/src",

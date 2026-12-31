@@ -5,6 +5,7 @@ import type {
 import type { GatewayRuntimeConfig } from "./config.js";
 import type { GatewayCredentialResolver } from "./credentials/resolver.js";
 import type { GatewayLogSink } from "./observability/logger.js";
+
 import type { QuotaService } from "./quota/service.js";
 
 export interface RateLimiterBinding {
@@ -43,6 +44,7 @@ export interface GatewayAppEnv {
     POROS_GIT_SHA?: string;
     POROS_BUILD_ID?: string;
     POROS_SERVICE?: string;
+    POROS_LOG_LEVEL?: string;
     CF_VERSION_METADATA?: {
       id: string;
       tag?: string;

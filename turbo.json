@@ -25,6 +25,9 @@
       "dependsOn": ["^build", "^db:generate"]
     },
     "test": {},
+    "@workspace/logger#test": {
+      "dependsOn": ["build"]
+    },
     "@workspace/core#test": {
       "dependsOn": ["build"]
     },

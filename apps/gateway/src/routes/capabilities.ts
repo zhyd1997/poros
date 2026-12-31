@@ -102,7 +102,6 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
         now: deps.now,
       });
     }
-
     const nowMs = (deps.now?.() ?? new Date()).getTime();
     emitGatewayLog(
       {
@@ -116,6 +115,7 @@ export function createCapabilitiesRoute(deps: GatewayRuntimeDeps) {
         durationMs: Math.max(0, nowMs - c.get("startedAtMs")),
       },
       deps.logSink,
+      c.env,
     );
 
     return c.json(validated.data, 200);
