@@ -2,7 +2,25 @@
 
 Poros records release notes in this file and keeps detailed engineering reports in `docs/quality/v0.5.3-quality-report.md`, `docs/release-0.5.0.md`, and `docs/release-0.4.0.md`. Versions below refer to the root `package.json` version. Publishing a git tag or a GitHub Release is a separate operator step.
 
-Root and all 11 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.6`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+Root and all 12 Poros production packages (`@workspace/core`, `@workspace/providers`, `@workspace/llm`, `@workspace/logger`, `@workspace/gateway-contracts`, `@workspace/gateway-client`, `@workspace/agent-runtime`, `@workspace/mcp-server`, `poros-cli`, `poros-mcp`, `@workspace/gateway`, `@workspace/mcp-worker`) are `0.5.7`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`. `apps/web`, `packages/db`, `packages/ui`, and `packages/typescript-config` remain `0.7.1`.
+
+## 0.5.7
+
+Patch release for work merged after `0.5.6`. Gateway contract remains `1.2.0`. Result schema remains `schemaVersion: 1`.
+
+### Added
+
+- **Shared structured logger**: `@workspace/logger` is a zero-dependency ESM logger with level filtering, immutable child context, allowlisted fields, and injectable sinks. Gateway and MCP Worker logs now go through this package.
+- **Remote search diagnostics**: Remote `poros_search` emits one allowlisted terminal `search.completed` or `search.failed` event, plus bounded provider details. HTTP 200 can still report `searchStatus=partial` or `searchStatus=failed`. MCP `requestId` correlates with Gateway `correlationId` and, when present, `executionId`.
+- **Optional `POROS_LOG_LEVEL`**: Gateway and MCP Worker accept `debug`, `info`, `warn`, `error`, or `silent`. Production defaults to `info`. Local defaults to `debug`. Unknown values fall back to `info`.
+
+### Changed
+
+- **Worker console logs**: Default Gateway and MCP Worker console output is one structured object per event. Injected HTTP test sinks keep the historical Gateway `(level, payloadString)` and MCP safe-object contracts. Application logs omit queries, credentials, tokens, request bodies, and raw URLs.
+
+### Compatibility & Deployment
+
+- MCP tool contracts, Gateway contract `1.2.0`, and `schemaVersion: 1` remain compatible. No new secrets or bindings are required. Operators who want a non-default log level can set optional `POROS_LOG_LEVEL`. Production deployment remains a separate manual operator step. Redeploy Gateway and MCP Worker together so both report `0.5.7` and share the same structured log format.
 
 ## 0.5.6
 

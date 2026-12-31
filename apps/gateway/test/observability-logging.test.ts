@@ -61,7 +61,7 @@ describe("Gateway structured logging", () => {
           GATEWAY_ENV: "production",
           POROS_LOG_LEVEL: "info",
           POROS_SERVICE: "poros-gateway",
-          POROS_VERSION: "0.5.6",
+          POROS_VERSION: "0.5.7",
         },
       );
       expect(info).toHaveBeenCalledTimes(1);

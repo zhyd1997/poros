@@ -147,7 +147,7 @@ async function withMcpClient(runtime, fn) {
     },
   );
   const client = new Client(
-    { name: "mcp-req-dedup-test", version: "0.5.6" },
+    { name: "mcp-req-dedup-test", version: "0.5.7" },
     { versionNegotiation: { mode: "auto" } },
   );
   try {

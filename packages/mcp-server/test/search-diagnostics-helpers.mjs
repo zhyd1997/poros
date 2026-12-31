@@ -80,7 +80,7 @@ export function makeRuntime({ empty = false, fail = false } = {}) {
             apiVersion: "v1",
             contractVersion: "1.2.0",
             service: "poros-gateway",
-            appVersion: "0.5.6",
+            appVersion: "0.5.7",
             principalId: "alpha",
             limits: {
               maxRequestBodyBytes: 65_536,
@@ -155,7 +155,7 @@ export async function callTool(runtime, name, args, observer) {
       },
     },
   );
-  const client = new Client({ name: "search-diag", version: "0.5.6" });
+  const client = new Client({ name: "search-diag", version: "0.5.7" });
   await client.connect(transport);
   try {
     return await client.callTool({ name, arguments: args });
