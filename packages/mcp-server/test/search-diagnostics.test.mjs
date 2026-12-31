@@ -5,7 +5,10 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { createAgentRuntime } from "@workspace/agent-runtime";
+import {
+  AgentRuntimeError,
+  createAgentRuntime,
+} from "@workspace/agent-runtime";
 import { createPorosMcpServer } from "../dist/server.js";
 
 const SENTINEL_QUERY = "SENTINEL_MCP_QUERY_71ab";
@@ -207,21 +210,71 @@ test("zero-result complete searches still emit search completion data", async ()
   assert.equal(events[0].returned, 0);
 });
 
-test("tool failures emit one failed event and keep the original error mapping", async () => {
+test("structured execution failures emit one failed diagnostic with result statistics", async () => {
   const events = [];
   const result = await callSearch(
     makeRuntime({ fail: true }),
     { query: SENTINEL_QUERY, providers: ["mock"] },
     (event) => events.push(event),
   );
+  assert.notEqual(result.isError, true);
+  assert.equal(result.structuredContent.metadata.status, "failed");
   assert.equal(events.length, 1);
   assert.equal(events[0].outcome, "failed");
-  if (result.isError) {
-    assert.equal(typeof events[0].errorCode, "string");
-  } else {
-    assert.equal(events[0].searchStatus, "failed");
-  }
+  assert.equal(events[0].searchStatus, "failed");
+  assert.equal(typeof events[0].executionId, "string");
+  assert.equal(typeof events[0].providerCount, "number");
+  assert.equal(typeof events[0].upstreamRequests, "number");
   assert.equal(JSON.stringify(events).includes("SENTINEL_ERROR_TEXT"), false);
+});
+
+test("runtime exceptions emit one failed diagnostic and keep the original error mapping", async () => {
+  const events = [];
+  const runtime = makeRuntime();
+  runtime.search = async () => {
+    throw new AgentRuntimeError({
+      code: "INVALID_INPUT",
+      message: "SENTINEL_RUNTIME_ERROR",
+      details: { query: SENTINEL_QUERY },
+    });
+  };
+  const result = await callSearch(
+    runtime,
+    { query: SENTINEL_QUERY, providers: ["mock"] },
+    (event) => events.push(event),
+  );
+  assert.equal(result.isError, true);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].outcome, "failed");
+  assert.equal(events[0].errorCode, "INVALID_INPUT");
+  assert.equal(events[0].executionId, undefined);
+  assert.equal(events[0].returned, undefined);
+  assert.equal(JSON.stringify(result).includes("INVALID_INPUT"), true);
+  assert.equal(
+    JSON.stringify(events).includes("SENTINEL_RUNTIME_ERROR"),
+    false,
+  );
+  assert.equal(JSON.stringify(events).includes(SENTINEL_QUERY), false);
+});
+
+test("a rejecting observer does not replace the original runtime error", async () => {
+  const runtime = makeRuntime();
+  runtime.search = async () => {
+    throw new AgentRuntimeError({
+      code: "INVALID_INPUT",
+      message: "SENTINEL_RUNTIME_ERROR",
+    });
+  };
+  const result = await callSearch(
+    runtime,
+    { query: "Frontend", providers: ["mock"] },
+    async () => {
+      throw new Error("observer rejected SENTINEL_OBSERVER");
+    },
+  );
+  assert.equal(result.isError, true);
+  assert.equal(JSON.stringify(result).includes("INVALID_INPUT"), true);
+  assert.equal(JSON.stringify(result).includes("SENTINEL_OBSERVER"), false);
 });
 
 test("rejecting observers do not produce unhandled rejections", async () => {
