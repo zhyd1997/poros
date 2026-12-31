@@ -47,7 +47,7 @@ Returns minimal liveness metadata with zero secrets, configuration, stack traces
   "status": "ok",
   "apiVersion": "v1",
   "service": "poros-gateway",
-  "appVersion": "0.5.6",
+  "appVersion": "0.5.7",
   "contractVersion": "1.2.0"
 }
 ```
@@ -83,7 +83,7 @@ Returns only providers and operations authorized for the authenticated principal
     "maxTimeoutMs": 10000
   },
   "contractVersion": "1.2.0",
-  "appVersion": "0.5.6",
+  "appVersion": "0.5.7",
   "service": "poros-gateway"
 }
 ```

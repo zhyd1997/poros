@@ -11,7 +11,7 @@ export function collectSink() {
 export function baseBindings(requestId = "req_logger_test_01") {
   return {
     service: "poros-logger-test",
-    version: "0.5.6",
+    version: "0.5.7",
     environment: "local",
     requestId,
   };

@@ -104,6 +104,7 @@
 - `v0.5.1`–`v0.5.4`: OAuth interoperability, maintainability, shared MCP server extraction, `apps/mcp-local`, provider timeout clamping, and version synchronization. See [CHANGELOG](../CHANGELOG.md).
 - `v0.5.5`: JobsPipe advanced filters, optional Exa discovery and enrichment, offline search evaluation, Snapshot replay, native GitHub Actions path filters, documentation reorganization, and version synchronization. See [CHANGELOG](../CHANGELOG.md).
 - `v0.5.6`: Deterministic cross-provider employer requisition deduplication, Greenhouse `requisition_id` mapping, and stable opportunity IDs. See [CHANGELOG](../CHANGELOG.md).
+- `v0.5.7`: Shared Worker structured logging, remote search diagnostics, and optional `POROS_LOG_LEVEL`. See [CHANGELOG](../CHANGELOG.md).
 
 ## Later work
 
