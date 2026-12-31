@@ -32,6 +32,6 @@
     "@types/react-dom": "^19.2.2",
     "@workspace/typescript-config": "workspace:*",
     "tailwindcss": "^4.3.5",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
