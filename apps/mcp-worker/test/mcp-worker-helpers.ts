@@ -305,6 +305,10 @@ export function createWorkerClient(params: {
   token: string;
   negotiationMode?: "legacy" | "auto";
   origin?: string;
+  captureSearchHttp?: (entry: {
+    status: number;
+    requestId: string | null;
+  }) => void;
 }) {
   const customFetch: typeof fetch = async (input, init) => {
     const req =
@@ -312,8 +316,19 @@ export function createWorkerClient(params: {
     const headers = new Headers(req.headers);
     headers.set("Authorization", `Bearer ${params.token}`);
     if (params.origin) headers.set("Origin", params.origin);
+    const cloned = params.captureSearchHttp ? req.clone() : undefined;
     const wrapped = new Request(req, { headers });
-    return params.app.fetch(wrapped, params.bindings);
+    const response = await params.app.fetch(wrapped, params.bindings);
+    if (params.captureSearchHttp && cloned) {
+      const payload = await cloned.text();
+      if (payload.includes('"poros_search"')) {
+        params.captureSearchHttp({
+          status: response.status,
+          requestId: response.headers.get("X-Request-Id"),
+        });
+      }
+    }
+    return response;
   };
 
   const transport = new StreamableHTTPClientTransport(
