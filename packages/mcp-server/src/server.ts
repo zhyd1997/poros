@@ -22,6 +22,13 @@ import {
   formatToolErrorPayload,
   formatValidateRequestText,
 } from "./format.js";
+import {
+  notifySearchCompletion,
+  projectSearchFailureEvent,
+  projectSearchSuccessEvent,
+  type SearchCompletionEvent,
+  type SearchCompletionObserver,
+} from "./search-diagnostics.js";
 
 export const MCP_WIRE_ENVELOPE_OVERHEAD_BYTES = 1024;
 const MCP_WIRE_SAFETY_MARGIN_BYTES = 160;
@@ -33,6 +40,8 @@ export interface CreatePorosMcpServerOptions {
   readonly shutdownSignal?: AbortSignal;
   readonly serverName?: string;
   readonly serverVersion?: string;
+  readonly onSearchComplete?: SearchCompletionObserver;
+  readonly now?: () => number;
 }
 
 type ToolRegistrarContext = {
@@ -40,6 +49,8 @@ type ToolRegistrarContext = {
   runtime: AgentRuntime;
   oauthEnabled: boolean;
   buildCallContext: (requestSignal?: AbortSignal) => AgentCallContext;
+  onSearchComplete?: SearchCompletionObserver;
+  now: () => number;
 };
 
 function combineSignals(
@@ -162,6 +173,13 @@ function registerSearchTool(ctx: ToolRegistrarContext): void {
       },
     },
     async (args, reqCtx) => {
+      const startedAtMs = ctx.now();
+      let terminalSent = false;
+      const emitTerminal = (event: SearchCompletionEvent) => {
+        if (terminalSent) return;
+        terminalSent = true;
+        notifySearchCompletion(ctx.onSearchComplete, event);
+      };
       const baseContext = buildCallContext(reqCtx.mcpReq.signal);
       const secrets = runtime.getRedactSecrets(baseContext);
       const budgets = computeSearchSummaryBudgets(
@@ -184,11 +202,26 @@ function registerSearchTool(ctx: ToolRegistrarContext): void {
           budgets.maxSummaryBytes,
           { compactSummary: budgets.isCompact },
         );
-        return {
+        const toolResult = {
           content: [{ type: "text" as const, text }],
           structuredContent: result,
         };
+        emitTerminal(
+          projectSearchSuccessEvent({
+            args,
+            result,
+            durationMs: Math.max(0, ctx.now() - startedAtMs),
+          }),
+        );
+        return toolResult;
       } catch (error) {
+        emitTerminal(
+          projectSearchFailureEvent({
+            args,
+            durationMs: Math.max(0, ctx.now() - startedAtMs),
+            error,
+          }),
+        );
         return toToolErrorResult(error, secrets);
       }
     },
@@ -335,6 +368,8 @@ export function createPorosMcpServer(
       ]);
       return { ...base, ...(signal ? { signal } : {}) };
     },
+    onSearchComplete: options.onSearchComplete,
+    now: options.now ?? (() => Date.now()),
   };
   registerSearchTool(ctx);
   registerListProvidersTool(ctx);
