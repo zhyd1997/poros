@@ -24,6 +24,7 @@ export {
   type LogPrimitive,
   type ReservedLogKey,
 } from "./safe.js";
+export { isolateSideEffect, type MaybePromise } from "./isolate.js";
 export {
   createLogger,
   defaultConsoleSink,

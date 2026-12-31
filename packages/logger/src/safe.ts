@@ -5,6 +5,9 @@ export const RESERVED_LOG_KEYS = [
   "version",
   "environment",
   "requestId",
+  "correlationId",
+  "gatewayRequestId",
+  "executionId",
 ] as const;
 
 export type ReservedLogKey = (typeof RESERVED_LOG_KEYS)[number];

@@ -31,12 +31,21 @@ function baseBindings(requestId = "req_logger_test_01") {
   };
 }
 
+const TEST_FIELD_KEYS = [
+  "durationMs",
+  "status",
+  "provider",
+  "searchStatus",
+  "errorCode",
+];
+
 test("filters by level before constructing expensive fields", () => {
   const { records, sink } = collectSink();
   const logger = createLogger({
     level: "info",
     sink,
     bindings: baseBindings(),
+    allowedFieldKeys: TEST_FIELD_KEYS,
   });
   let constructed = 0;
   logger.debug("search.provider.completed", () => {
@@ -82,6 +91,7 @@ test("unknown log level falls back to info without echoing the raw value", () =>
     level: "trace-everything",
     sink,
     bindings: baseBindings(),
+    allowedFieldKeys: TEST_FIELD_KEYS,
   });
   logger.debug("search.provider.completed", { provider: "mock" });
   logger.info("gateway.execute", { status: 200 });
@@ -96,6 +106,7 @@ test("child loggers isolate request context", () => {
     level: "debug",
     sink,
     bindings: baseBindings("req_parent_0001"),
+    allowedFieldKeys: TEST_FIELD_KEYS,
   });
   const childA = parent.child({ requestId: "req_child_aaaa" });
   const childB = parent.child({
@@ -118,13 +129,20 @@ test("business fields cannot override reserved keys", () => {
   const logger = createLogger({
     level: "info",
     sink,
-    bindings: baseBindings("req_reserved_0001"),
+    bindings: {
+      ...baseBindings("req_reserved_0001"),
+      correlationId: "corr_reserved_0001",
+      executionId: "exec_reserved_0001",
+    },
+    allowedFieldKeys: TEST_FIELD_KEYS,
   });
   logger.info("gateway.execute", {
     level: "error",
     event: "forged.event",
     service: "attacker",
     requestId: "forged-request",
+    correlationId: "forged-correlation",
+    executionId: "forged-execution",
     status: 200,
   });
   assert.equal(records.length, 1);
@@ -132,6 +150,8 @@ test("business fields cannot override reserved keys", () => {
   assert.equal(records[0].event, "gateway.execute");
   assert.equal(records[0].service, "poros-logger-test");
   assert.equal(records[0].requestId, "req_reserved_0001");
+  assert.equal(records[0].correlationId, "corr_reserved_0001");
+  assert.equal(records[0].executionId, "exec_reserved_0001");
   assert.equal(records[0].status, 200);
 });
 
@@ -141,6 +161,7 @@ test("concurrent child loggers do not mix request ids", async () => {
     level: "info",
     sink,
     bindings: baseBindings("req_parent_concurrent"),
+    allowedFieldKeys: TEST_FIELD_KEYS,
   });
   await Promise.all(
     Array.from({ length: 20 }, async (_, index) => {
@@ -186,6 +207,7 @@ test("duration values are finite non-negative integers", () => {
     level: "info",
     sink,
     bindings: baseBindings(),
+    allowedFieldKeys: TEST_FIELD_KEYS,
   });
   logger.info("gateway.execute", { durationMs: 9.2, status: 200 });
   logger.info("gateway.execute", { durationMs: Number.NaN, status: 200 });
@@ -199,6 +221,7 @@ test("nested objects and unknown keys are dropped", () => {
     level: "info",
     sink,
     bindings: baseBindings(),
+    allowedFieldKeys: TEST_FIELD_KEYS,
   });
   logger.info("search.completed", {
     searchStatus: "complete",
@@ -256,6 +279,7 @@ test("covers remaining sanitizers, severities, and console methods", () => {
         requestId: "short",
         correlationId: "bad id",
       },
+      allowedFieldKeys: TEST_FIELD_KEYS,
     });
     logger.debug("search.provider.completed", { provider: "mock" });
     logger.warn("search.completed", { searchStatus: "partial" });
@@ -281,6 +305,44 @@ test("covers remaining sanitizers, severities, and console methods", () => {
   }
 });
 
+test("rejecting async sinks do not produce unhandled rejections", async () => {
+  const seen = [];
+  const onUnhandled = (reason) => {
+    seen.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const logger = createLogger({
+      level: "info",
+      sink: async () => {
+        throw new Error("async sink failed SENTINEL_ASYNC_SINK");
+      },
+      bindings: baseBindings(),
+    });
+    logger.info("gateway.execute", { status: 200 });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(seen.length, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("invalid correlation values are omitted from child bindings", () => {
+  const { records, sink } = collectSink();
+  const logger = createLogger({
+    level: "info",
+    sink,
+    bindings: baseBindings("req_corr_parent"),
+    allowedFieldKeys: TEST_FIELD_KEYS,
+  }).child({
+    correlationId: "bad id",
+    gatewayRequestId: "gw_valid_0001",
+  });
+  logger.info("gateway.execute", { status: 200 });
+  assert.equal(records[0].correlationId, undefined);
+  assert.equal(records[0].gatewayRequestId, "gw_valid_0001");
+});
+
 test("default console sink writes one object per record", () => {
   const seen = [];
   const original = console.info;
@@ -291,6 +353,7 @@ test("default console sink writes one object per record", () => {
     const logger = createLogger({
       level: "info",
       bindings: baseBindings("req_console_0001"),
+      allowedFieldKeys: TEST_FIELD_KEYS,
     });
     logger.info("gateway.execute", { status: 200, durationMs: 4 });
     assert.equal(seen.length, 1);
