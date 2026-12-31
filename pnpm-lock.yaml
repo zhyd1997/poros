@@ -261,6 +261,9 @@ importers:
       '@workspace/llm':
         specifier: workspace:*
         version: link:../../packages/llm
+      '@workspace/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
       '@workspace/providers':
         specifier: workspace:*
         version: link:../../packages/providers
@@ -341,6 +344,9 @@ importers:
       '@workspace/gateway-contracts':
         specifier: workspace:*
         version: link:../../packages/gateway-contracts
+      '@workspace/logger':
+        specifier: workspace:*
+        version: link:../../packages/logger
       '@workspace/mcp-server':
         specifier: workspace:*
         version: link:../../packages/mcp-server
@@ -543,6 +549,15 @@ importers:
       '@workspace/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      '@workspace/typescript-config':
+        specifier: workspace:*
+        version: link:../typescript-config
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  packages/logger:
     devDependencies:
       '@workspace/typescript-config':
         specifier: workspace:*

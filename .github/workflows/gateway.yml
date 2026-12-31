@@ -12,6 +12,7 @@ on:
       - "packages/agent-runtime/**"
       - "packages/gateway-client/**"
       - "packages/gateway-contracts/**"
+      - "packages/logger/**"
       - "packages/typescript-config/**"
       - "scripts/coverage.mjs"
       - "scripts/coverage-thresholds.json"
@@ -63,16 +64,16 @@ jobs:
 
       - name: Build Gateway dependencies and validate Worker bundle (dry run)
         run: |
-          pnpm --filter poros-cli... --filter @workspace/gateway build
+          pnpm --filter @workspace/logger --filter poros-cli... --filter @workspace/gateway build
           pnpm --filter @workspace/gateway exec wrangler deploy --dry-run --env production --outdir dist
 
       - name: Typecheck Gateway and shared contracts
         run: |
-          pnpm --filter @workspace/gateway-client... --filter @workspace/gateway typecheck
+          pnpm --filter @workspace/logger --filter @workspace/gateway-client... --filter @workspace/gateway typecheck
 
       - name: Lint Gateway and shared contracts
         run: |
-          pnpm --filter @workspace/gateway-client... --filter @workspace/gateway lint
+          pnpm --filter @workspace/logger --filter @workspace/gateway-client... --filter @workspace/gateway lint
 
       - name: Run offline Gateway contract, client, and Workers Vitest suites with coverage gates
         run: node scripts/coverage.mjs --group gateway

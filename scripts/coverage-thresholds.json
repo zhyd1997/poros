@@ -16,6 +16,11 @@
       "branches": 80,
       "functions": 85
     },
+    "@workspace/logger": {
+      "lines": 85,
+      "branches": 80,
+      "functions": 85
+    },
     "@workspace/gateway-contracts": {
       "lines": 92,
       "branches": 85,
