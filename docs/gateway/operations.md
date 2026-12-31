@@ -198,4 +198,111 @@ When reverting a coordinated release pair, restore a **compatible** combination 
 - **Cloudflare Workers Rate Limiting**: Included with Workers plan limits; location-local counters.
 - **Cloudflare Secrets Store**: Account-level secret storage and Worker bindings.
 - **Cloudflare Workers Observability (Logs & Traces)**: Billed based on ingested log/trace volume; adjust `head_sampling_rate` in `wrangler.jsonc` for high-traffic deployments.
+
+## 10. Structured Worker logs and search diagnostics
+
+Application logs from `apps/gateway` and `apps/mcp-worker` are structured objects written through Cloudflare Workers Logs. They are distinct from Cloudflare invocation logs, which the platform generates automatically and which this application does not redact.
+
+`POROS_LOG_LEVEL` is optional. Production defaults to `info`. Local defaults to `debug` when `GATEWAY_ENV=local` or `MCP_ENV=local`. Unknown values fall back to `info` and are not echoed. No sampling-rate change is required for this first version.
+
+Gateway keeps its own `requestId`. The MCP Worker mints the MCP `requestId` and forwards it as a validated correlation header. Gateway logs record that value as `correlationId` when the header is safe.
+
+To investigate one remote search:
+
+1. Find the MCP `requestId` from the client response header `X-Request-Id` or the MCP completion log.
+2. In MCP Worker logs, read `search.completed` or `search.failed` for that `requestId`. Those events include `searchStatus`, duration, provider counts, returned counts, usage, and `resultLimited` / `responseLimited`.
+3. Use the same MCP `requestId` as Gateway `correlationId` to list the per-provider Gateway execute logs.
+4. If `executionId` is present, use it to join the search terminal event with `search.provider.completed` details.
+
+HTTP 200 does not mean the search succeeded. A tool can return `searchStatus=partial` or `searchStatus=failed`, or `isError`, while the Streamable HTTP response is still 200.
+
+Example: HTTP 200 search where one provider times out.
+
+```json
+{
+  "level": "info",
+  "event": "mcp.request.completed",
+  "service": "poros-mcp",
+  "version": "0.5.6",
+  "environment": "production",
+  "requestId": "mcp_req_7f3a21c0",
+  "gatewayRequestId": "gw_auth_91bb02de",
+  "transport": "service-binding",
+  "status": 200,
+  "durationMs": 1840
+}
+```
+
+```json
+{
+  "level": "warn",
+  "event": "search.completed",
+  "service": "poros-mcp",
+  "version": "0.5.6",
+  "environment": "production",
+  "requestId": "mcp_req_7f3a21c0",
+  "gatewayRequestId": "gw_auth_91bb02de",
+  "executionId": "exec_4c91aa10",
+  "durationMs": 1622,
+  "profile": "standard",
+  "searchStatus": "partial",
+  "providerCount": 3,
+  "completedProviders": 2,
+  "partialProviders": 0,
+  "failedProviders": 1,
+  "skippedProviders": 0,
+  "retrieved": 18,
+  "valid": 16,
+  "unique": 12,
+  "filteredOut": 4,
+  "returned": 8,
+  "upstreamRequests": 5,
+  "retryCount": 1,
+  "resultLimited": false,
+  "responseLimited": false
+}
+```
+
+```json
+{
+  "level": "warn",
+  "event": "search.provider.completed",
+  "service": "poros-mcp",
+  "version": "0.5.6",
+  "environment": "production",
+  "requestId": "mcp_req_7f3a21c0",
+  "executionId": "exec_4c91aa10",
+  "provider": "jobspipe",
+  "providerStatus": "failed",
+  "stopReason": "timeout",
+  "latencyMs": 10012,
+  "timeoutMs": 10000,
+  "attempts": 2,
+  "retrieved": 0,
+  "valid": 0,
+  "requests": 2,
+  "retries": 1
+}
+```
+
+```json
+{
+  "level": "warn",
+  "event": "gateway.execute.upstream_error",
+  "service": "poros-gateway",
+  "version": "0.5.6",
+  "environment": "production",
+  "requestId": "gw_exec_55aa9012",
+  "correlationId": "mcp_req_7f3a21c0",
+  "provider": "jobspipe",
+  "operation": "search",
+  "status": 504,
+  "errorCode": "PROVIDER_TIMEOUT",
+  "timeoutStage": "upstream_provider",
+  "retryCount": 1,
+  "durationMs": 10020
+}
+```
+
+Application logs never include queries, preferences, resumes, filters, job content, credentials, cookies, Authorization headers, OAuth codes or tokens, request or response bodies, raw paths or URLs, error messages, stacks, causes, or error details. Allowed OAuth diagnostics remain the existing bounded category and reason fields.
 - **Upstream Provider APIs**: External paid provider usage (Exa, Firecrawl, SerpApi, TheirStack, etc.) is billed directly by each provider; configure conservative `dailyQuotaUnits` and `GATEWAY_PROVIDER_DAILY_QUOTAS_JSON` ceilings before production traffic.

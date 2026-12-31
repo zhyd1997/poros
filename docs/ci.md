@@ -71,6 +71,7 @@ Unknown paths that match no application workflow do not start Search, Gateway, M
 | MCP Local source | No | No | Yes | No | No |
 | Core source | Yes | Yes | Yes | No | No |
 | Providers source | Yes | Yes | Yes | No | No |
+| Logger source | No | Yes | Yes | No | No |
 | `pnpm-lock.yaml` | Yes | Yes | Yes | Yes | Yes |
 | Skills + Web source | No | No | No | Yes | No |
 | Skills + Gateway source | No | Yes | Yes | No | No |
