@@ -43,6 +43,7 @@ export interface GatewayAppEnv {
     POROS_GIT_SHA?: string;
     POROS_BUILD_ID?: string;
     POROS_SERVICE?: string;
+    POROS_LOG_LEVEL?: string;
     CF_VERSION_METADATA?: {
       id: string;
       tag?: string;

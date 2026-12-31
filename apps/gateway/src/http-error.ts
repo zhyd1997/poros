@@ -93,8 +93,10 @@ export function jsonGatewayError(
       timeoutStage: options.timeoutStage,
       quotaUnits: options.quotaUnits,
       upstreamRequests: options.upstreamRequests,
+      retryCount: options.usage?.retries,
     },
     options.logSink,
+    c.env,
   );
 
   return c.json(envelope, status);

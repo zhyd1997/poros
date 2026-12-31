@@ -110,6 +110,7 @@ async function finalizeSearchSuccess(params: {
   readonly effectiveTimeoutMs: number;
   readonly page: SearchPageResult;
   readonly opportunityCount: number;
+  readonly errorCount: number;
 }): Promise<Response> {
   await params.quota.markOutcome("completed");
   const corr = params.c.get("correlationId");
@@ -129,8 +130,10 @@ async function finalizeSearchSuccess(params: {
       upstreamRequests: params.page.usage.requests,
       retryCount: params.page.usage.retries,
       opportunityCount: params.opportunityCount,
+      ...(params.errorCount > 0 ? { errorCount: params.errorCount } : {}),
     },
     params.deps.logSink,
+    params.c.env,
   );
   return jsonSuccessResponse(params.ctx.requestId, params.serialized);
 }
@@ -243,6 +246,7 @@ export async function translateSearchResponse(params: {
     serialized: checked.serialized,
     durationMs,
     opportunityCount: sanitized.opportunities.length,
+    errorCount: safeErrors.length,
   });
 }
 
@@ -311,6 +315,7 @@ export async function translateExpandResponse(params: {
       upstreamRequests: 1,
     },
     deps.logSink,
+    c.env,
   );
   return jsonSuccessResponse(ctx.requestId, checked.serialized);
 }
