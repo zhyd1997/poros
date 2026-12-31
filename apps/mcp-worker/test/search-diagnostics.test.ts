@@ -1,5 +1,10 @@
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 import { describe, expect, it, vi } from "vitest";
 import { createMcpWorkerApp } from "../src/app.js";
+import type { McpWorkerBindings } from "../src/types.js";
 import {
   TOKEN_A,
   TOKEN_B,
@@ -7,6 +12,48 @@ import {
   createWorkerClient,
   workerBindings,
 } from "./mcp-worker-helpers.js";
+
+type CapturedHttp = { status: number; requestId: string | null };
+
+function createCapturingClient(params: {
+  app: ReturnType<typeof createMcpWorkerApp>;
+  bindings: McpWorkerBindings;
+  token: string;
+}) {
+  const captured: CapturedHttp[] = [];
+  const transport = new StreamableHTTPClientTransport(
+    new URL("https://mcp.poros.test/mcp"),
+    {
+      fetch: async (input, init) => {
+        const req =
+          input instanceof Request ? input : new Request(String(input), init);
+        const headers = new Headers(req.headers);
+        headers.set("Authorization", `Bearer ${params.token}`);
+        const cloned = req.clone();
+        const response = await params.app.fetch(
+          new Request(req, { headers }),
+          params.bindings,
+        );
+        const payload = await cloned.text();
+        if (payload.includes('"poros_search"')) {
+          captured.push({
+            status: response.status,
+            requestId: response.headers.get("X-Request-Id"),
+          });
+        }
+        return response;
+      },
+    },
+  );
+  const client = new Client({ name: "vitest-mcp-client", version: "0.3.0" });
+  return { client, transport, captured };
+}
+
+function lastSearchHttp(captured: CapturedHttp[]): CapturedHttp {
+  const match = captured.at(-1);
+  if (!match) throw new Error("missing captured HTTP response");
+  return match;
+}
 
 const SENTINEL_QUERY = "SENTINEL_WORKER_QUERY_22cd";
 const SENTINEL_URL = "https://jobs.example.com/sentinel-path";
@@ -23,53 +70,45 @@ function searchEvents(logs: Record<string, unknown>[]) {
 describe("MCP Worker search diagnostics", () => {
   it("records one complete search terminal event under HTTP 200", async () => {
     const logs: Record<string, unknown>[] = [];
+    const httpLogs: Record<string, unknown>[] = [];
     const gateway = createFakeGateway();
     const app = createMcpWorkerApp({
       gatewayFetch: gateway.fetchImpl,
-      logSink: () => {},
+      logSink: (entry) => httpLogs.push({ ...entry }),
       searchLogSink: (entry) => logs.push({ ...entry }),
     });
     const bindings = workerBindings({ POROS_LOG_LEVEL: "info" });
-    const { client, transport } = createWorkerClient({
+    const { client, transport, captured } = createCapturingClient({
       app,
       bindings,
       token: TOKEN_A,
     });
     try {
       await client.connect(transport);
-      const probe = await app.fetch(
-        new Request("https://mcp.poros.test/mcp", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${TOKEN_A}`,
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 7,
-            method: "tools/call",
-            params: {
-              name: "poros_search",
-              arguments: { query: SENTINEL_QUERY, providers: ["mock"] },
-            },
-          }),
-        }),
-        bindings,
-      );
-      expect(probe.status).toBe(200);
-      logs.length = 0;
       const res = await client.callTool({
         name: "poros_search",
         arguments: { query: SENTINEL_QUERY, providers: ["mock"] },
       });
       expect(res.isError).not.toBe(true);
+      const http = lastSearchHttp(captured);
+      expect(http.status).toBe(200);
+      expect(http.requestId).toBeTruthy();
       const structured = res.structuredContent as {
         metadata: { executionId: string; counts: { returned: number } };
       };
       expect(
         logs.find((entry) => entry.event === "search.completed")?.executionId,
       ).toBe(structured.metadata.executionId);
+      expect(
+        logs.find((entry) => entry.event === "search.completed")?.requestId,
+      ).toBe(http.requestId);
+      expect(
+        httpLogs.some(
+          (entry) =>
+            entry.event === "mcp.request.completed" &&
+            entry.requestId === http.requestId,
+        ),
+      ).toBe(true);
       const terminals = logs.filter(
         (entry) => entry.event === "search.completed",
       );
@@ -97,13 +136,15 @@ describe("MCP Worker search diagnostics", () => {
 
   it("shows business failure on HTTP 200 and locates abnormal providers at info", async () => {
     const logs: Record<string, unknown>[] = [];
+    const httpLogs: Record<string, unknown>[] = [];
     const gateway = createFakeGateway();
     const app = createMcpWorkerApp({
       gatewayFetch: gateway.fetchImpl,
+      logSink: (entry) => httpLogs.push({ ...entry }),
       searchLogSink: (entry) => logs.push({ ...entry }),
     });
     const bindings = workerBindings({ POROS_LOG_LEVEL: "info" });
-    const { client, transport } = createWorkerClient({
+    const { client, transport, captured } = createCapturingClient({
       app,
       bindings,
       token: TOKEN_B,
@@ -115,6 +156,9 @@ describe("MCP Worker search diagnostics", () => {
         arguments: { query: "Frontend", providers: ["exa"] },
       });
       expect(res.isError).not.toBe(true);
+      const http = lastSearchHttp(captured);
+      expect(http.status).toBe(200);
+      expect(http.requestId).toBeTruthy();
       const structured = res.structuredContent as {
         metadata: { status: string; executionId: string };
       };
@@ -128,6 +172,14 @@ describe("MCP Worker search diagnostics", () => {
       expect(terminals[0]?.searchStatus).toBe("failed");
       expect(terminals[0]?.level).toBe("error");
       expect(terminals[0]?.executionId).toBe(structured.metadata.executionId);
+      expect(terminals[0]?.requestId).toBe(http.requestId);
+      expect(
+        httpLogs.some(
+          (entry) =>
+            entry.event === "mcp.request.completed" &&
+            entry.requestId === http.requestId,
+        ),
+      ).toBe(true);
       const providerLogs = logs.filter(
         (entry) => entry.event === "search.provider.completed",
       );
@@ -472,11 +524,13 @@ describe("MCP Worker search diagnostics", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
     });
+    const httpLogs: Record<string, unknown>[] = [];
     const app = createMcpWorkerApp({
       gatewayFetch: gateway.fetchImpl,
+      logSink: (entry) => httpLogs.push({ ...entry }),
       searchLogSink: (entry) => logs.push({ ...entry }),
     });
-    const { client, transport } = createWorkerClient({
+    const { client, transport, captured } = createCapturingClient({
       app,
       bindings: workerBindings({ POROS_LOG_LEVEL: "info" }),
       token: TOKEN_A,
@@ -488,8 +542,11 @@ describe("MCP Worker search diagnostics", () => {
         arguments: { query: "Frontend", providers: ["mock"] },
       });
       expect(res.isError, JSON.stringify(res)).not.toBe(true);
+      const http = lastSearchHttp(captured);
+      expect(http.status).toBe(200);
+      expect(http.requestId).toBeTruthy();
       const structured = res.structuredContent as {
-        metadata: { status: string };
+        metadata: { status: string; executionId?: string };
       };
       expect(structured.metadata.status).toBe("partial");
       const terminals = logs.filter(
@@ -499,6 +556,17 @@ describe("MCP Worker search diagnostics", () => {
       expect(terminals).toHaveLength(1);
       expect(terminals[0]?.event).toBe("search.completed");
       expect(terminals[0]?.level).toBe("warn");
+      expect(terminals[0]?.requestId).toBe(http.requestId);
+      if (structured.metadata.executionId) {
+        expect(terminals[0]?.executionId).toBe(structured.metadata.executionId);
+      }
+      expect(
+        httpLogs.some(
+          (entry) =>
+            entry.event === "mcp.request.completed" &&
+            entry.requestId === http.requestId,
+        ),
+      ).toBe(true);
       expect(
         logs.some(
           (entry) =>
@@ -507,6 +575,50 @@ describe("MCP Worker search diagnostics", () => {
         ),
       ).toBe(true);
       expect(JSON.stringify(logs)).not.toContain("SENTINEL_TIMEOUT_MESSAGE");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("records an MCP tool error on HTTP 200 with one failed diagnostic", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const httpLogs: Record<string, unknown>[] = [];
+    const gateway = createFakeGateway();
+    const app = createMcpWorkerApp({
+      gatewayFetch: gateway.fetchImpl,
+      logSink: (entry) => httpLogs.push({ ...entry }),
+      searchLogSink: (entry) => logs.push({ ...entry }),
+    });
+    const { client, transport, captured } = createCapturingClient({
+      app,
+      bindings: workerBindings({ POROS_LOG_LEVEL: "info" }),
+      token: TOKEN_A,
+    });
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({
+        name: "poros_search",
+        arguments: { query: "Frontend", providers: ["no-such-provider"] },
+      });
+      expect(res.isError).toBe(true);
+      const http = lastSearchHttp(captured);
+      expect(http.status).toBe(200);
+      const terminals = logs.filter(
+        (entry) =>
+          entry.event === "search.completed" || entry.event === "search.failed",
+      );
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]?.event).toBe("search.failed");
+      expect(terminals[0]?.requestId).toBe(http.requestId);
+      expect(typeof terminals[0]?.errorCode).toBe("string");
+      expect(terminals[0]?.executionId).toBeUndefined();
+      expect(
+        httpLogs.some(
+          (entry) =>
+            entry.event === "mcp.request.completed" &&
+            entry.requestId === http.requestId,
+        ),
+      ).toBe(true);
     } finally {
       await client.close();
     }

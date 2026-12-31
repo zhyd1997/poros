@@ -5,6 +5,7 @@ import {
   toDurationMs,
   type LogFields,
   type LogSeverity,
+  type StructuredLogRecord,
 } from "@workspace/logger";
 import { resolveMcpIdentity } from "../identity.js";
 import type { McpWorkerBindings, McpWorkerLogEntry } from "../types.js";
@@ -31,7 +32,21 @@ const SAFE_OPTIONAL_LOG_KEYS = [
 ] as const;
 
 const MCP_CONSOLE_FIELD_KEYS = [
-  ...SAFE_OPTIONAL_LOG_KEYS,
+  "transport",
+  "failureKind",
+  "upstreamStatus",
+  "method",
+  "route",
+  "principalId",
+  "errorCode",
+  "requiredScope",
+  "missingScope",
+  "refreshTokenIssued",
+  "accessTokenExpiresIn",
+  "offlineAccessGranted",
+  "oauthGrantType",
+  "oauthCategory",
+  "oauthReason",
   "status",
   "durationMs",
 ] as const;
@@ -122,7 +137,8 @@ function mcpConsoleFields(
     status: safe.status,
     durationMs: safe.durationMs,
   };
-  for (const key of SAFE_OPTIONAL_LOG_KEYS) {
+  for (const key of MCP_CONSOLE_FIELD_KEYS) {
+    if (key === "status" || key === "durationMs") continue;
     const value = safe[key];
     if (
       typeof value === "string" ||
@@ -133,6 +149,33 @@ function mcpConsoleFields(
     }
   }
   return fields;
+}
+
+function projectMcpSinkEntry(
+  structured: StructuredLogRecord,
+): McpWorkerLogEntry {
+  const projected: McpWorkerLogEntry = {
+    event: structured.event,
+    requestId: structured.requestId,
+    status: typeof structured.status === "number" ? structured.status : 0,
+    durationMs:
+      typeof structured.durationMs === "number" ? structured.durationMs : 0,
+    ...(structured.gatewayRequestId
+      ? { gatewayRequestId: structured.gatewayRequestId }
+      : {}),
+  };
+  for (const key of SAFE_OPTIONAL_LOG_KEYS) {
+    if (key === "gatewayRequestId") continue;
+    const value = structured[key];
+    if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      assignOptionalLogField(projected, key, value);
+    }
+  }
+  return projected;
 }
 
 /**
@@ -159,11 +202,14 @@ export function emitMcpLog(
         version: identity.appVersion ?? "",
         environment,
         requestId: safe.requestId,
+        ...(safe.gatewayRequestId
+          ? { gatewayRequestId: safe.gatewayRequestId }
+          : {}),
       },
       allowedFieldKeys: MCP_CONSOLE_FIELD_KEYS,
       sink: sink
-        ? () => {
-            return sink(safe);
+        ? (structured) => {
+            return sink(projectMcpSinkEntry(structured));
           }
         : undefined,
     });
