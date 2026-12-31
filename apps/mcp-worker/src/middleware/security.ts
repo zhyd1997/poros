@@ -1,11 +1,11 @@
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { loadMcpWorkerConfig } from "../config.js";
+import { emitMcpLog } from "../observability/logger.js";
 import type {
   McpFailureKind,
   McpGatewayTransportMode,
   McpWorkerAppEnv,
-  McpWorkerLogEntry,
   McpWorkerRouteLabel,
   McpWorkerRuntimeDeps,
 } from "../types.js";
@@ -56,52 +56,7 @@ export function classifyRoute(path: string): McpWorkerRouteLabel {
   return ROUTE_LABELS[path] ?? "unknown";
 }
 
-const SAFE_OPTIONAL_LOG_KEYS = [
-  "gatewayRequestId",
-  "transport",
-  "failureKind",
-  "upstreamStatus",
-  "method",
-  "route",
-  "principalId",
-  "errorCode",
-  "requiredScope",
-  "missingScope",
-  "refreshTokenIssued",
-  "accessTokenExpiresIn",
-  "offlineAccessGranted",
-  "oauthGrantType",
-  "oauthCategory",
-  "oauthReason",
-] as const;
-
-function buildSafeLogEntry(entry: McpWorkerLogEntry): McpWorkerLogEntry {
-  const safe: Record<string, unknown> = {
-    event: entry.event,
-    requestId: entry.requestId,
-    status: entry.status,
-    durationMs: Math.max(0, Math.round(entry.durationMs)),
-  };
-  for (const key of SAFE_OPTIONAL_LOG_KEYS) {
-    const value = entry[key];
-    if (value !== undefined) {
-      safe[key] = value;
-    }
-  }
-  return safe as unknown as McpWorkerLogEntry;
-}
-
-export function emitMcpLog(
-  entry: McpWorkerLogEntry,
-  sink?: (entry: McpWorkerLogEntry) => void,
-) {
-  const safe = buildSafeLogEntry(entry);
-  if (sink) {
-    sink(safe);
-    return;
-  }
-  console.log(JSON.stringify(safe));
-}
+export { emitMcpLog } from "../observability/logger.js";
 
 export interface JsonMcpErrorParams {
   readonly status:
@@ -193,6 +148,7 @@ export function jsonMcpError(
       oauthReason: params.oauthReason,
     },
     params.deps.logSink,
+    c.env,
   );
 
   return new Response(

@@ -65,6 +65,7 @@ async function enforceOAuthRateLimit(
       errorCode: "temporarily_unavailable",
     },
     deps.logSink,
+    c.env,
   );
   if (url.pathname === "/authorize" && prefersHtml(c.req.raw)) {
     return htmlErrorResponse(
@@ -141,6 +142,7 @@ async function handleTokenEndpoint(
           req.method !== "POST" ? "method_not_allowed" : "invalid_content_type",
       },
       deps.logSink,
+      c.env,
     );
     return c.json({ error: "invalid_request" }, 400);
   }
@@ -166,6 +168,7 @@ async function handleTokenEndpoint(
       ...(t.oauthReason !== undefined ? { oauthReason: t.oauthReason } : {}),
     },
     deps.logSink,
+    c.env,
   );
   return exchanged.response;
 }
@@ -193,6 +196,7 @@ async function handleOAuthCatchError(params: {
         oauthCategory: "authorization-request",
       },
       deps.logSink,
+      c.env,
     );
     if (req.method === "POST" && error.redirectTo && error.redirectUri) {
       return callbackNavigation(
@@ -234,6 +238,7 @@ async function handleOAuthCatchError(params: {
       oauthReason: "storage_or_state_error",
     },
     deps.logSink,
+    c.env,
   );
   if (url.pathname === "/authorize" && prefersHtml(req)) {
     return htmlErrorResponse(
@@ -290,6 +295,7 @@ async function handleOAuthRouteRequest(
             : {}),
         },
         deps.logSink,
+        c.env,
       ),
   });
   const maybeReq = await readBoundedOAuthRequest(c);
