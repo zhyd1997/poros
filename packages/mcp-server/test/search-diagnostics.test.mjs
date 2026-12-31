@@ -224,6 +224,28 @@ test("tool failures emit one failed event and keep the original error mapping", 
   assert.equal(JSON.stringify(events).includes("SENTINEL_ERROR_TEXT"), false);
 });
 
+test("rejecting observers do not produce unhandled rejections", async () => {
+  const seen = [];
+  const onUnhandled = (reason) => {
+    seen.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const result = await callSearch(
+      makeRuntime(),
+      { query: "Frontend", providers: ["mock"] },
+      async () => {
+        throw new Error("observer rejected SENTINEL_OBSERVER");
+      },
+    );
+    assert.notEqual(result.isError, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(seen.length, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
 test("observer failures do not change a successful tool result", async () => {
   const result = await callSearch(
     makeRuntime(),

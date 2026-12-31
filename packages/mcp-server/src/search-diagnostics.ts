@@ -46,6 +46,7 @@ export interface SearchProviderDiagnostic {
   readonly valid: number;
   readonly requests?: number;
   readonly retries?: number;
+  readonly errorCodes?: readonly string[];
 }
 
 export interface SearchCompletionEvent {
@@ -76,7 +77,38 @@ export interface SearchCompletionEvent {
   readonly providers?: readonly SearchProviderDiagnostic[];
 }
 
-export type SearchCompletionObserver = (event: SearchCompletionEvent) => void;
+export type SearchCompletionObserver = (
+  event: SearchCompletionEvent,
+) => void | PromiseLike<void>;
+
+const SEARCH_ERROR_CODES = new Set([
+  "invalid-response",
+  "unauthorized",
+  "rate-limited",
+  "timeout",
+  "cancelled",
+  "unavailable",
+  "invalid-request",
+]);
+
+const ABNORMAL_ERROR_CODES = new Set([
+  "invalid-response",
+  "unauthorized",
+  "rate-limited",
+  "timeout",
+  "unavailable",
+  "invalid-request",
+]);
+
+const ABNORMAL_STOP_REASONS = new Set([
+  "timeout",
+  "deadline",
+  "error",
+  "repeated-cursor",
+  "unauthorized",
+]);
+
+const MAX_PROVIDER_ERROR_CODES = 8;
 
 function finiteNonNegativeInt(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
@@ -143,8 +175,44 @@ export function projectSearchErrorCode(error: unknown): string {
   return "EXECUTION_FAILED";
 }
 
+function collectProviderErrorCodes(
+  errors: ProjectedSearchResult["errors"],
+): Map<string, string[]> {
+  const byProvider = new Map<string, string[]>();
+  for (const error of errors) {
+    if (
+      error.stage === "query-expansion" ||
+      error.stage === "publication-verification"
+    ) {
+      continue;
+    }
+    const providerId = safeProviderId(error.provider);
+    if (!providerId || !SEARCH_ERROR_CODES.has(error.code)) continue;
+    const current = byProvider.get(providerId) ?? [];
+    if (
+      !current.includes(error.code) &&
+      current.length < MAX_PROVIDER_ERROR_CODES
+    ) {
+      current.push(error.code);
+      byProvider.set(providerId, current);
+    }
+  }
+  return byProvider;
+}
+
+export function isAbnormalProvider(
+  provider: SearchProviderDiagnostic,
+): boolean {
+  if (provider.providerStatus === "failed") return true;
+  if (ABNORMAL_STOP_REASONS.has(provider.stopReason)) return true;
+  return (provider.errorCodes ?? []).some((code) =>
+    ABNORMAL_ERROR_CODES.has(code),
+  );
+}
+
 function projectProviderDiagnostic(
   provider: ProjectedSearchResult["metadata"]["providers"][number],
+  errorCodes: readonly string[] | undefined,
 ): SearchProviderDiagnostic | undefined {
   const id = safeProviderId(provider.provider);
   if (!id) return undefined;
@@ -179,6 +247,7 @@ function projectProviderDiagnostic(
     ...(finiteNonNegativeInt(provider.usage?.retries) !== undefined
       ? { retries: finiteNonNegativeInt(provider.usage.retries) }
       : {}),
+    ...(errorCodes && errorCodes.length > 0 ? { errorCodes } : {}),
   };
   return diagnostic;
 }
@@ -189,8 +258,14 @@ export function projectSearchSuccessEvent(params: {
   readonly durationMs: number;
 }): SearchCompletionEvent {
   const { args, result, durationMs } = params;
+  const errorCodesByProvider = collectProviderErrorCodes(result.errors);
   const providers = result.metadata.providers
-    .map(projectProviderDiagnostic)
+    .map((provider) =>
+      projectProviderDiagnostic(
+        provider,
+        errorCodesByProvider.get(provider.provider),
+      ),
+    )
     .filter((entry): entry is SearchProviderDiagnostic => entry !== undefined);
   const statusCounts = countProviderStatuses(providers);
   const searchStatus = SEARCH_STATUSES.has(result.metadata.status)
@@ -247,13 +322,24 @@ export function projectSearchFailureEvent(params: {
   };
 }
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as PromiseLike<unknown>).then === "function"
+  );
+}
+
 export function notifySearchCompletion(
   observer: SearchCompletionObserver | undefined,
   event: SearchCompletionEvent,
 ): void {
   if (!observer) return;
   try {
-    observer(event);
+    const result = observer(event);
+    if (isPromiseLike(result)) {
+      void Promise.resolve(result).then(undefined, () => {});
+    }
   } catch {
     // Observer failures must not change tool results.
   }

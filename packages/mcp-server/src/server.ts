@@ -175,10 +175,14 @@ function registerSearchTool(ctx: ToolRegistrarContext): void {
     async (args, reqCtx) => {
       const startedAtMs = ctx.now();
       let terminalSent = false;
-      const emitTerminal = (event: SearchCompletionEvent) => {
-        if (terminalSent) return;
+      const emitTerminal = (project: () => SearchCompletionEvent) => {
+        if (!ctx.onSearchComplete || terminalSent) return;
         terminalSent = true;
-        notifySearchCompletion(ctx.onSearchComplete, event);
+        try {
+          notifySearchCompletion(ctx.onSearchComplete, project());
+        } catch {
+          // Diagnostic projection must not change the tool result.
+        }
       };
       const baseContext = buildCallContext(reqCtx.mcpReq.signal);
       const secrets = runtime.getRedactSecrets(baseContext);
@@ -206,7 +210,7 @@ function registerSearchTool(ctx: ToolRegistrarContext): void {
           content: [{ type: "text" as const, text }],
           structuredContent: result,
         };
-        emitTerminal(
+        emitTerminal(() =>
           projectSearchSuccessEvent({
             args,
             result,
@@ -215,7 +219,7 @@ function registerSearchTool(ctx: ToolRegistrarContext): void {
         );
         return toolResult;
       } catch (error) {
-        emitTerminal(
+        emitTerminal(() =>
           projectSearchFailureEvent({
             args,
             durationMs: Math.max(0, ctx.now() - startedAtMs),
