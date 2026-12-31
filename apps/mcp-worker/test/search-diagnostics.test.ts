@@ -1,0 +1,356 @@
+import { describe, expect, it, vi } from "vitest";
+import { createMcpWorkerApp } from "../src/app.js";
+import {
+  TOKEN_A,
+  TOKEN_B,
+  createFakeGateway,
+  createWorkerClient,
+  workerBindings,
+} from "./mcp-worker-helpers.js";
+
+const SENTINEL_QUERY = "SENTINEL_WORKER_QUERY_22cd";
+const SENTINEL_URL = "https://jobs.example.com/sentinel-path";
+
+function searchEvents(logs: Record<string, unknown>[]) {
+  return logs.filter(
+    (entry) =>
+      entry.event === "search.completed" ||
+      entry.event === "search.failed" ||
+      entry.event === "search.provider.completed",
+  );
+}
+
+describe("MCP Worker search diagnostics", () => {
+  it("records one complete search terminal event under HTTP 200", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const gateway = createFakeGateway();
+    const app = createMcpWorkerApp({
+      gatewayFetch: gateway.fetchImpl,
+      logSink: () => {},
+      searchLogSink: (entry) => logs.push({ ...entry }),
+    });
+    const bindings = workerBindings({ POROS_LOG_LEVEL: "info" });
+    const { client, transport } = createWorkerClient({
+      app,
+      bindings,
+      token: TOKEN_A,
+    });
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({
+        name: "poros_search",
+        arguments: { query: SENTINEL_QUERY, providers: ["mock"] },
+      });
+      expect(res.isError).not.toBe(true);
+      const terminals = logs.filter(
+        (entry) => entry.event === "search.completed",
+      );
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]?.searchStatus).toBe("complete");
+      expect(terminals[0]?.selectionMode).toBe("explicit");
+      expect(terminals[0]?.profile).toBeUndefined();
+      expect(terminals[0]?.returned).toBe(1);
+      expect(terminals[0]?.requestId).toBeTruthy();
+      expect(
+        Number(terminals[0]?.completedProviders) +
+          Number(terminals[0]?.partialProviders) +
+          Number(terminals[0]?.failedProviders) +
+          Number(terminals[0]?.skippedProviders),
+      ).toBe(terminals[0]?.providerCount);
+      expect(
+        logs.filter((entry) => entry.event === "search.provider.completed"),
+      ).toHaveLength(0);
+      expect(JSON.stringify(logs)).not.toContain(SENTINEL_QUERY);
+      expect(JSON.stringify(logs)).not.toContain(TOKEN_A);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("shows business failure on HTTP 200 and locates abnormal providers at info", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const gateway = createFakeGateway();
+    const app = createMcpWorkerApp({
+      gatewayFetch: gateway.fetchImpl,
+      searchLogSink: (entry) => logs.push({ ...entry }),
+    });
+    const bindings = workerBindings({ POROS_LOG_LEVEL: "info" });
+    const { client, transport } = createWorkerClient({
+      app,
+      bindings,
+      token: TOKEN_B,
+    });
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({
+        name: "poros_search",
+        arguments: { query: "Frontend", providers: ["exa"] },
+      });
+      expect(res.isError).not.toBe(true);
+      const structured = res.structuredContent as {
+        metadata: { status: string };
+      };
+      const terminals = logs.filter(
+        (entry) =>
+          entry.event === "search.completed" || entry.event === "search.failed",
+      );
+      expect(terminals).toHaveLength(1);
+      if (structured.metadata.status === "failed") {
+        expect(terminals[0]?.event).toBe("search.failed");
+        expect(terminals[0]?.searchStatus).toBe("failed");
+      }
+      const providerLogs = logs.filter(
+        (entry) => entry.event === "search.provider.completed",
+      );
+      expect(providerLogs.length).toBeGreaterThan(0);
+      expect(providerLogs[0]?.provider).toBe("exa");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("does not emit search events for auth rejection or non-search tools", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const gateway = createFakeGateway();
+    const app = createMcpWorkerApp({
+      gatewayFetch: gateway.fetchImpl,
+      searchLogSink: (entry) => logs.push({ ...entry }),
+    });
+    const bindings = workerBindings();
+    const unauthorized = await app.fetch(
+      new Request("https://mcp.poros.test/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "poros_search",
+            arguments: { query: SENTINEL_QUERY, providers: ["mock"] },
+          },
+        }),
+      }),
+      bindings,
+    );
+    expect(unauthorized.status).toBe(401);
+    expect(searchEvents(logs)).toHaveLength(0);
+
+    const { client, transport } = createWorkerClient({
+      app,
+      bindings,
+      token: TOKEN_A,
+    });
+    try {
+      await client.connect(transport);
+      const listed = await client.callTool({
+        name: "poros_list_providers",
+        arguments: {},
+      });
+      expect(listed.isError).not.toBe(true);
+      expect(searchEvents(logs)).toHaveLength(0);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("records result and response limits separately and keeps a single terminal event", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const gateway = createFakeGateway({
+      onExecute: () =>
+        new Response(
+          JSON.stringify({
+            requestId: "gw-many-1",
+            provider: "mock",
+            operation: "search",
+            data: {
+              opportunities: Array.from({ length: 6 }, (_, index) => ({
+                title: `Role ${index} ${SENTINEL_QUERY}`,
+                language: "en",
+                company: "Synthetic Labs",
+                excerpt: "Remote TypeScript role.",
+                locations: ["Remote"],
+                remoteEligible: true,
+                geoRestrictions: null,
+                employmentTypes: ["full-time"],
+                salary: null,
+                requiredSkills: ["TypeScript"],
+                publishedAt: "2026-12-05T12:00:00Z",
+                updatedAt: null,
+                applicationUrl: `${SENTINEL_URL}/${index}`,
+                visaSponsorship: null,
+                timezones: ["UTC+0"],
+                workingHourOverlap: null,
+                seniority: "senior",
+                fieldStates: {
+                  remoteEligible: "confirmed",
+                  candidateClassification: "confirmed",
+                },
+                sources: [
+                  {
+                    provider: "mock",
+                    url: `${SENTINEL_URL}/${index}`,
+                    postingId: `mock-${index}`,
+                    retrievedAt: "2026-12-06T00:00:00Z",
+                    evidence: [
+                      {
+                        field: "remoteEligible",
+                        excerpt: "Remote",
+                        status: "confirmed",
+                      },
+                    ],
+                  },
+                ],
+              })),
+              nextCursor: null,
+              errors: [],
+              usage: {
+                requests: 1,
+                retries: 0,
+                modelInvocations: 0,
+                inputTokens: null,
+                outputTokens: null,
+                reportedCost: null,
+                estimatedCost: null,
+              },
+            },
+            metadata: { durationMs: 8, quotaUnits: 1 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    const app = createMcpWorkerApp({
+      gatewayFetch: gateway.fetchImpl,
+      searchLogSink: (entry) => logs.push({ ...entry }),
+    });
+    const { client, transport } = createWorkerClient({
+      app,
+      bindings: workerBindings({ POROS_LOG_LEVEL: "debug" }),
+      token: TOKEN_A,
+    });
+    try {
+      await client.connect(transport);
+      const limited = await client.callTool({
+        name: "poros_search",
+        arguments: {
+          query: "Frontend",
+          providers: ["mock"],
+          execution: { maxResults: 2 },
+        },
+      });
+      expect(limited.isError, JSON.stringify(limited)).not.toBe(true);
+      const terminals = logs.filter(
+        (entry) => entry.event === "search.completed",
+      );
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]?.resultLimited).toBe(true);
+      expect(terminals[0]?.responseLimited).toBe(false);
+      const structured = limited.structuredContent as {
+        metadata: { counts: { returned: number } };
+        opportunities: unknown[];
+      };
+      expect(terminals[0]?.returned).toBe(structured.metadata.counts.returned);
+      expect(structured.opportunities.length).toBe(
+        structured.metadata.counts.returned,
+      );
+      expect(JSON.stringify(logs)).not.toContain(SENTINEL_QUERY);
+      expect(JSON.stringify(logs)).not.toContain(SENTINEL_URL);
+
+      logs.length = 0;
+      const byteLimited = await client.callTool({
+        name: "poros_search",
+        arguments: {
+          query: "Frontend",
+          providers: ["mock"],
+          response: { maxResponseBytes: 4096, projection: "compact" },
+        },
+      });
+      expect(byteLimited.isError, JSON.stringify(byteLimited)).not.toBe(true);
+      const byteTerminals = logs.filter(
+        (entry) => entry.event === "search.completed",
+      );
+      expect(byteTerminals).toHaveLength(1);
+      expect(byteTerminals[0]?.responseLimited).toBe(true);
+
+      logs.length = 0;
+      const bothLimited = await client.callTool({
+        name: "poros_search",
+        arguments: {
+          query: "Frontend",
+          providers: ["mock"],
+          execution: { maxResults: 4 },
+          response: { maxResponseBytes: 4096, projection: "compact" },
+        },
+      });
+      expect(bothLimited.isError, JSON.stringify(bothLimited)).not.toBe(true);
+      const bothTerminals = logs.filter(
+        (entry) => entry.event === "search.completed",
+      );
+      expect(bothTerminals).toHaveLength(1);
+      expect(bothTerminals[0]?.resultLimited).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("keeps tool results when the search sink throws", async () => {
+    const gateway = createFakeGateway();
+    const app = createMcpWorkerApp({
+      gatewayFetch: gateway.fetchImpl,
+      searchLogSink: () => {
+        throw new Error("search sink failed");
+      },
+    });
+    const { client, transport } = createWorkerClient({
+      app,
+      bindings: workerBindings(),
+      token: TOKEN_A,
+    });
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({
+        name: "poros_search",
+        arguments: { query: "Frontend", providers: ["mock"] },
+      });
+      expect(res.isError).not.toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("writes structured search objects to the default console sink", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const gateway = createFakeGateway();
+    const app = createMcpWorkerApp({
+      gatewayFetch: gateway.fetchImpl,
+    });
+    const { client, transport } = createWorkerClient({
+      app,
+      bindings: workerBindings({ POROS_LOG_LEVEL: "info" }),
+      token: TOKEN_A,
+    });
+    try {
+      await client.connect(transport);
+      await client.callTool({
+        name: "poros_search",
+        arguments: { query: SENTINEL_QUERY, providers: ["mock"] },
+      });
+      const records = info.mock.calls
+        .map((call) => call[0])
+        .filter(
+          (record) =>
+            record &&
+            typeof record === "object" &&
+            (record as { event?: string }).event === "search.completed",
+        );
+      expect(records).toHaveLength(1);
+      expect(JSON.stringify(info.mock.calls)).not.toContain(SENTINEL_QUERY);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain(SENTINEL_QUERY);
+    } finally {
+      info.mockRestore();
+      debug.mockRestore();
+      await client.close();
+    }
+  });
+});

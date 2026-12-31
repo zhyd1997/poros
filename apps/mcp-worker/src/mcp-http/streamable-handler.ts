@@ -35,6 +35,7 @@ import {
   renderAuthFailure,
   runBoundedAuth,
 } from "./auth-guard.js";
+import { emitSearchDiagnostics } from "../observability/search-diagnostics.js";
 import { buildPerRequestAgentRuntime } from "./runtime-factory.js";
 
 function createPerRequestTransportResolver(
@@ -168,6 +169,7 @@ function finalizeMcpSuccessResponse(params: {
       durationMs: Math.max(0, nowMs - c.get("startedAtMs")),
     },
     options.logSink,
+    c.env,
   );
   const body =
     params.bodyBytes === null || NULL_BODY_STATUSES.has(mcpResponse.status)
@@ -203,6 +205,7 @@ function createBoundedMcpHandler(params: {
   readonly makeMcpHandler: typeof createMcpHandler;
   readonly responseMode: "auto" | "json" | "sse";
   readonly options: McpWorkerRuntimeDeps;
+  readonly authGatewayRequestId?: string;
 }) {
   const { c, caller, gatewayTransport, lifecycle, options } = params;
   const config = c.get("config");
@@ -218,6 +221,17 @@ function createBoundedMcpHandler(params: {
       createPorosMcpServer({
         oauthEnabled: !!caller.scopes,
         runtime,
+        now: () => (options.now?.() ?? new Date()).getTime(),
+        onSearchComplete: (event) => {
+          emitSearchDiagnostics(event, {
+            requestId: c.get("requestId"),
+            gatewayRequestId: params.authGatewayRequestId,
+            transport: gatewayTransport.mode,
+            runtime: c.env,
+            logSink: options.logSink,
+            searchLogSink: options.searchLogSink,
+          });
+        },
         getCallContext: () => ({
           gatewayToken: caller.token,
           gatewayCapabilities: caller.capabilities,
