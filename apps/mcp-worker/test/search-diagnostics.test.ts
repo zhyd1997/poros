@@ -37,11 +37,39 @@ describe("MCP Worker search diagnostics", () => {
     });
     try {
       await client.connect(transport);
+      const probe = await app.fetch(
+        new Request("https://mcp.poros.test/mcp", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${TOKEN_A}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 7,
+            method: "tools/call",
+            params: {
+              name: "poros_search",
+              arguments: { query: SENTINEL_QUERY, providers: ["mock"] },
+            },
+          }),
+        }),
+        bindings,
+      );
+      expect(probe.status).toBe(200);
+      logs.length = 0;
       const res = await client.callTool({
         name: "poros_search",
         arguments: { query: SENTINEL_QUERY, providers: ["mock"] },
       });
       expect(res.isError).not.toBe(true);
+      const structured = res.structuredContent as {
+        metadata: { executionId: string; counts: { returned: number } };
+      };
+      expect(
+        logs.find((entry) => entry.event === "search.completed")?.executionId,
+      ).toBe(structured.metadata.executionId);
       const terminals = logs.filter(
         (entry) => entry.event === "search.completed",
       );
@@ -88,22 +116,27 @@ describe("MCP Worker search diagnostics", () => {
       });
       expect(res.isError).not.toBe(true);
       const structured = res.structuredContent as {
-        metadata: { status: string };
+        metadata: { status: string; executionId: string };
       };
+      expect(structured.metadata.status).toBe("failed");
       const terminals = logs.filter(
         (entry) =>
           entry.event === "search.completed" || entry.event === "search.failed",
       );
       expect(terminals).toHaveLength(1);
-      if (structured.metadata.status === "failed") {
-        expect(terminals[0]?.event).toBe("search.failed");
-        expect(terminals[0]?.searchStatus).toBe("failed");
-      }
+      expect(terminals[0]?.event).toBe("search.failed");
+      expect(terminals[0]?.searchStatus).toBe("failed");
+      expect(terminals[0]?.level).toBe("error");
+      expect(terminals[0]?.executionId).toBe(structured.metadata.executionId);
       const providerLogs = logs.filter(
         (entry) => entry.event === "search.provider.completed",
       );
-      expect(providerLogs.length).toBeGreaterThan(0);
+      expect(providerLogs).toHaveLength(1);
       expect(providerLogs[0]?.provider).toBe("exa");
+      expect(providerLogs[0]?.level).toBe("warn");
+      expect(providerLogs[0]?.executionId).toBe(
+        structured.metadata.executionId,
+      );
     } finally {
       await client.close();
     }
@@ -279,7 +312,7 @@ describe("MCP Worker search diagnostics", () => {
           query: "Frontend",
           providers: ["mock"],
           execution: { maxResults: 4 },
-          response: { maxResponseBytes: 4096, projection: "compact" },
+          response: { maxResponseBytes: 2800, projection: "compact" },
         },
       });
       expect(bothLimited.isError, JSON.stringify(bothLimited)).not.toBe(true);
@@ -288,6 +321,7 @@ describe("MCP Worker search diagnostics", () => {
       );
       expect(bothTerminals).toHaveLength(1);
       expect(bothTerminals[0]?.resultLimited).toBe(true);
+      expect(bothTerminals[0]?.responseLimited).toBe(true);
     } finally {
       await client.close();
     }
@@ -313,6 +347,166 @@ describe("MCP Worker search diagnostics", () => {
         arguments: { query: "Frontend", providers: ["mock"] },
       });
       expect(res.isError).not.toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("records a named profile and keeps HTTP logs on the same request id", async () => {
+    const searchLogs: Record<string, unknown>[] = [];
+    const httpLogs: Record<string, unknown>[] = [];
+    const gateway = createFakeGateway();
+    const app = createMcpWorkerApp({
+      gatewayFetch: async (input, init) => {
+        const response = await gateway.fetchImpl(input, init);
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+        );
+        if (url.pathname !== "/v1/capabilities") return response;
+        const payload = (await response.json()) as Record<string, unknown>;
+        return Response.json({
+          ...payload,
+          allowedProfiles: ["quick", "standard", "deep"],
+        });
+      },
+      logSink: (entry) => httpLogs.push({ ...entry }),
+      searchLogSink: (entry) => searchLogs.push({ ...entry }),
+    });
+    const { client, transport } = createWorkerClient({
+      app,
+      bindings: workerBindings({ POROS_LOG_LEVEL: "info" }),
+      token: TOKEN_A,
+    });
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({
+        name: "poros_search",
+        arguments: { query: "Frontend", profile: "quick" },
+      });
+      expect(res.isError, JSON.stringify(res)).not.toBe(true);
+      const terminals = searchLogs.filter(
+        (entry) => entry.event === "search.completed",
+      );
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]?.profile).toBe("quick");
+      expect(terminals[0]?.selectionMode).toBeUndefined();
+      expect(
+        httpLogs.some((entry) => entry.requestId === terminals[0]?.requestId),
+      ).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("records a provider timeout partial search as warn", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const gateway = createFakeGateway({
+      onExecute: () =>
+        new Response(
+          JSON.stringify({
+            requestId: "gw-timeout-1",
+            provider: "mock",
+            operation: "search",
+            data: {
+              opportunities: [
+                {
+                  title: "Timeout Partial Role",
+                  language: "en",
+                  company: "Synthetic Labs",
+                  excerpt: "Remote TypeScript role.",
+                  locations: ["Remote"],
+                  remoteEligible: true,
+                  geoRestrictions: null,
+                  employmentTypes: ["full-time"],
+                  salary: null,
+                  requiredSkills: ["TypeScript"],
+                  publishedAt: "2026-12-05T12:00:00Z",
+                  updatedAt: null,
+                  applicationUrl: "https://jobs.example.com/timeout-partial",
+                  visaSponsorship: null,
+                  timezones: ["UTC+0"],
+                  workingHourOverlap: null,
+                  seniority: "senior",
+                  fieldStates: {
+                    remoteEligible: "confirmed",
+                    candidateClassification: "confirmed",
+                  },
+                  sources: [
+                    {
+                      provider: "mock",
+                      url: "https://jobs.example.com/timeout-partial",
+                      postingId: "mock-timeout",
+                      retrievedAt: "2026-12-06T00:00:00Z",
+                      evidence: [
+                        {
+                          field: "remoteEligible",
+                          excerpt: "Remote",
+                          status: "confirmed",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+              nextCursor: "page-2",
+              errors: [
+                {
+                  provider: "mock",
+                  code: "timeout",
+                  message: "SENTINEL_TIMEOUT_MESSAGE",
+                  retryable: true,
+                },
+              ],
+              usage: {
+                requests: 1,
+                retries: 0,
+                modelInvocations: 0,
+                inputTokens: null,
+                outputTokens: null,
+                reportedCost: null,
+                estimatedCost: null,
+              },
+            },
+            metadata: { durationMs: 12, quotaUnits: 1 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    const app = createMcpWorkerApp({
+      gatewayFetch: gateway.fetchImpl,
+      searchLogSink: (entry) => logs.push({ ...entry }),
+    });
+    const { client, transport } = createWorkerClient({
+      app,
+      bindings: workerBindings({ POROS_LOG_LEVEL: "info" }),
+      token: TOKEN_A,
+    });
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({
+        name: "poros_search",
+        arguments: { query: "Frontend", providers: ["mock"] },
+      });
+      expect(res.isError, JSON.stringify(res)).not.toBe(true);
+      const structured = res.structuredContent as {
+        metadata: { status: string };
+      };
+      expect(structured.metadata.status).toBe("partial");
+      const terminals = logs.filter(
+        (entry) =>
+          entry.event === "search.completed" || entry.event === "search.failed",
+      );
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]?.event).toBe("search.completed");
+      expect(terminals[0]?.level).toBe("warn");
+      expect(
+        logs.some(
+          (entry) =>
+            entry.event === "search.provider.completed" &&
+            entry.level === "warn",
+        ),
+      ).toBe(true);
+      expect(JSON.stringify(logs)).not.toContain("SENTINEL_TIMEOUT_MESSAGE");
     } finally {
       await client.close();
     }

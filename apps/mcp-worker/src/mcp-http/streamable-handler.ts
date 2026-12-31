@@ -228,7 +228,6 @@ function createBoundedMcpHandler(params: {
             gatewayRequestId: params.authGatewayRequestId,
             transport: gatewayTransport.mode,
             runtime: c.env,
-            logSink: options.logSink,
             searchLogSink: options.searchLogSink,
           });
         },

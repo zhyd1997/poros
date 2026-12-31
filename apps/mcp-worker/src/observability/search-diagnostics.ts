@@ -1,19 +1,24 @@
 import {
   createLogger,
+  isolateSideEffect,
   resolveWorkerLogLevel,
   type LogFields,
   type LogSeverity,
   type Logger,
 } from "@workspace/logger";
-import type {
-  SearchCompletionEvent,
-  SearchProviderDiagnostic,
+import {
+  isAbnormalProvider,
+  type SearchCompletionEvent,
+  type SearchProviderDiagnostic,
 } from "@workspace/mcp-server";
 import { resolveMcpIdentity } from "../identity.js";
-import type { McpWorkerBindings, McpWorkerLogEntry } from "../types.js";
+import type { McpWorkerBindings } from "../types.js";
+
+export type SearchLogSink = (
+  entry: Readonly<Record<string, unknown>>,
+) => void;
 
 const SEARCH_FIELD_KEYS = [
-  "executionId",
   "durationMs",
   "profile",
   "selectionMode",
@@ -36,7 +41,6 @@ const SEARCH_FIELD_KEYS = [
   "responseLimited",
   "resultOmittedCount",
   "responseOmittedCount",
-  "gatewayRequestId",
   "transport",
   "provider",
   "providerStatus",
@@ -46,6 +50,7 @@ const SEARCH_FIELD_KEYS = [
   "attempts",
   "requests",
   "retries",
+  "errorCodes",
 ] as const;
 
 const EXPECTED_ERROR_CODES = new Set([
@@ -64,21 +69,13 @@ const WARN_ERROR_CODES = new Set([
   "RESPONSE_TOO_LARGE",
 ]);
 
-const ABNORMAL_STOP_REASONS = new Set([
-  "timeout",
-  "deadline",
-  "error",
-  "cancelled",
-]);
-
 export interface SearchLogContext {
   readonly requestId: string;
   readonly gatewayRequestId?: string;
   readonly executionId?: string;
   readonly transport?: "http" | "service-binding";
   readonly runtime?: McpWorkerBindings;
-  readonly logSink?: (entry: McpWorkerLogEntry) => void;
-  readonly searchLogSink?: (entry: Readonly<Record<string, unknown>>) => void;
+  readonly searchLogSink?: SearchLogSink;
 }
 
 function environmentOf(runtime: McpWorkerBindings | undefined): string {
@@ -94,8 +91,8 @@ function createSearchLogger(context: SearchLogContext): Logger {
       environment,
     }),
     bindings: {
-      service: identity.service ?? "poros-mcp",
-      version: identity.appVersion ?? "0.5.6",
+      service: identity.service ?? "",
+      version: identity.appVersion ?? "",
       environment,
       requestId: context.requestId,
       ...(context.gatewayRequestId
@@ -105,21 +102,9 @@ function createSearchLogger(context: SearchLogContext): Logger {
     },
     allowedFieldKeys: SEARCH_FIELD_KEYS,
     sink: context.searchLogSink
-      ? (record) => {
-          context.searchLogSink?.(record);
-        }
-      : context.logSink
-        ? (record) => {
-            context.logSink?.(record as unknown as McpWorkerLogEntry);
-          }
-        : undefined,
+      ? (record) => context.searchLogSink?.(record)
+      : undefined,
   });
-}
-
-function isAbnormalProvider(provider: SearchProviderDiagnostic): boolean {
-  if (provider.providerStatus === "failed") return true;
-  if (ABNORMAL_STOP_REASONS.has(provider.stopReason)) return true;
-  return false;
 }
 
 function classifySearchLevel(event: SearchCompletionEvent): LogSeverity {
@@ -140,46 +125,50 @@ function summaryFields(event: SearchCompletionEvent): LogFields {
   const fields: Record<string, string | number | boolean> = {
     durationMs: event.durationMs,
   };
-  const optionalKeys = [
-    "executionId",
-    "profile",
-    "selectionMode",
-    "searchStatus",
-    "providerCount",
-    "completedProviders",
-    "partialProviders",
-    "failedProviders",
-    "skippedProviders",
-    "retrieved",
-    "valid",
-    "unique",
-    "filteredOut",
-    "returned",
-    "upstreamRequests",
-    "retryCount",
-    "errorCount",
-    "errorCode",
-    "resultLimited",
-    "responseLimited",
-    "resultOmittedCount",
-    "responseOmittedCount",
-  ] as const;
-  for (const key of optionalKeys) {
-    const value = event[key];
-    if (value !== undefined) fields[key] = value;
+  for (const key of SEARCH_FIELD_KEYS) {
+    if (key === "durationMs" || key === "transport") continue;
+    const value = event[key as keyof SearchCompletionEvent];
+    if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      fields[key] = value;
+    }
   }
   return fields;
 }
 
-function providerLevel(provider: SearchProviderDiagnostic): LogSeverity {
-  return isAbnormalProvider(provider) ? "warn" : "debug";
+function providerFields(
+  provider: SearchProviderDiagnostic,
+  event: SearchCompletionEvent,
+): LogFields {
+  return {
+    provider: provider.provider,
+    providerStatus: provider.providerStatus,
+    stopReason: provider.stopReason,
+    latencyMs: provider.latencyMs,
+    attempts: provider.attempts,
+    retrieved: provider.retrieved,
+    valid: provider.valid,
+    durationMs: provider.latencyMs,
+    ...(provider.timeoutMs !== undefined
+      ? { timeoutMs: provider.timeoutMs }
+      : {}),
+    ...(provider.requests !== undefined ? { requests: provider.requests } : {}),
+    ...(provider.retries !== undefined ? { retries: provider.retries } : {}),
+    ...(provider.errorCodes && provider.errorCodes.length > 0
+      ? { errorCodes: provider.errorCodes.join(",") }
+      : {}),
+    ...(event.executionId ? { executionId: event.executionId } : {}),
+  };
 }
 
 export function emitSearchDiagnostics(
   event: SearchCompletionEvent,
   context: SearchLogContext,
 ): void {
-  try {
+  isolateSideEffect(() => {
     const logger = createSearchLogger({
       ...context,
       executionId: event.executionId,
@@ -191,30 +180,12 @@ export function emitSearchDiagnostics(
     logger[classifySearchLevel(event)](terminalEvent, summaryFields(event));
     if (!event.providers) return;
     for (const provider of event.providers) {
-      const level = providerLevel(provider);
+      const level = isAbnormalProvider(provider) ? "warn" : "debug";
       if (!logger.enabled(level)) continue;
-      logger[level]("search.provider.completed", {
-        provider: provider.provider,
-        providerStatus: provider.providerStatus,
-        stopReason: provider.stopReason,
-        latencyMs: provider.latencyMs,
-        ...(provider.timeoutMs !== undefined
-          ? { timeoutMs: provider.timeoutMs }
-          : {}),
-        attempts: provider.attempts,
-        retrieved: provider.retrieved,
-        valid: provider.valid,
-        ...(provider.requests !== undefined
-          ? { requests: provider.requests }
-          : {}),
-        ...(provider.retries !== undefined
-          ? { retries: provider.retries }
-          : {}),
-        ...(event.executionId ? { executionId: event.executionId } : {}),
-        durationMs: provider.latencyMs,
-      });
+      logger[level](
+        "search.provider.completed",
+        providerFields(provider, event),
+      );
     }
-  } catch {
-    // Search diagnostics must not change tool results.
-  }
+  });
 }
