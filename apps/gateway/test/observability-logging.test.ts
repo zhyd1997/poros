@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import { gatewayErrorHttpStatus } from "@workspace/gateway-contracts";
 import { createGatewayApp } from "../src/app.js";
 import { emitGatewayLog } from "../src/observability/logger.js";
 import {
@@ -254,6 +255,138 @@ describe("Gateway structured logging", () => {
       expect(seen).toHaveLength(0);
     } finally {
       proc.process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it.each([
+    ["RATE_LIMIT_EXCEEDED", "warn", "warn"],
+    ["QUOTA_EXCEEDED", "warn", "warn"],
+    ["UPSTREAM_RATE_LIMITED", "warn", "warn"],
+    ["PROVIDER_TIMEOUT", "warn", "warn"],
+    ["UPSTREAM_CREDIT_EXHAUSTED", "error", "error"],
+    ["UPSTREAM_INVALID_RESPONSE", "error", "error"],
+    ["UPSTREAM_FAILURE", "error", "error"],
+    ["PROVIDER_UNAVAILABLE", "error", "error"],
+    ["INTERNAL_ERROR", "error", "error"],
+  ] as const)(
+    "classifies %s using the contract HTTP status",
+    (errorCode, severity, consoleMethod) => {
+      const status = gatewayErrorHttpStatus(errorCode);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      const seen: Array<{ level: string; payload: Record<string, unknown> }> =
+        [];
+      try {
+        emitGatewayLog(
+          {
+            event: "gateway.execute.upstream_error",
+            requestId: "gw_class_0001",
+            status,
+            errorCode,
+            durationMs: 5,
+          },
+          undefined,
+          { GATEWAY_ENV: "production", POROS_LOG_LEVEL: "info" },
+        );
+        const spy =
+          consoleMethod === "warn"
+            ? warn
+            : consoleMethod === "error"
+              ? error
+              : info;
+        expect(spy).toHaveBeenCalledTimes(1);
+        const record = spy.mock.calls[0]?.[0] as Record<string, unknown>;
+        expect(record.level).toBe(severity);
+        expect(record.status).toBe(status);
+        if (errorCode === "UPSTREAM_RATE_LIMITED") {
+          expect(status).toBe(502);
+          expect(error).not.toHaveBeenCalled();
+        }
+        emitGatewayLog(
+          {
+            event: "gateway.execute.upstream_error",
+            requestId: "gw_class_0001",
+            status,
+            errorCode,
+            durationMs: 5,
+          },
+          (level, line) =>
+            seen.push({
+              level,
+              payload: JSON.parse(line) as Record<string, unknown>,
+            }),
+          { GATEWAY_ENV: "production", POROS_LOG_LEVEL: "info" },
+        );
+        expect(seen[0]?.level).toBe(severity === "error" ? "error" : "info");
+        expect(seen[0]?.payload.level).toBe(severity);
+        expect(seen[0]?.payload.status).toBe(status);
+      } finally {
+        warn.mockRestore();
+        error.mockRestore();
+        info.mockRestore();
+      }
+    },
+  );
+
+  it("suppresses UPSTREAM_RATE_LIMITED when POROS_LOG_LEVEL=error", () => {
+    const seen: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      emitGatewayLog(
+        {
+          event: "gateway.execute.upstream_error",
+          requestId: "gw_rate_suppress_0001",
+          status: gatewayErrorHttpStatus("UPSTREAM_RATE_LIMITED"),
+          errorCode: "UPSTREAM_RATE_LIMITED",
+          durationMs: 4,
+        },
+        (_level, line) => seen.push(line),
+        { GATEWAY_ENV: "production", POROS_LOG_LEVEL: "error" },
+      );
+      expect(seen).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("omits invalid correlation IDs from console and injected sinks", () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const seen: Record<string, unknown>[] = [];
+    try {
+      emitGatewayLog(
+        {
+          event: "gateway.execute",
+          requestId: "gw_corr_invalid_0001",
+          correlationId: "bad id",
+          status: 200,
+          durationMs: 3.6,
+        },
+        undefined,
+        { GATEWAY_ENV: "production", POROS_LOG_LEVEL: "info" },
+      );
+      const consoleRecord = info.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(consoleRecord.correlationId).toBeUndefined();
+      expect(consoleRecord.durationMs).toBe(4);
+      emitGatewayLog(
+        {
+          event: "Bad Event",
+          requestId: "gw_corr_invalid_0001",
+          correlationId: "bad id",
+          status: 200,
+          durationMs: -4,
+        },
+        (_level, line) =>
+          seen.push(JSON.parse(line) as Record<string, unknown>),
+        { GATEWAY_ENV: "production", POROS_LOG_LEVEL: "info" },
+      );
+      expect(seen[0]?.correlationId).toBeUndefined();
+      expect(seen[0]?.event).toBe("log.invalid_event");
+      expect(seen[0]?.durationMs).toBe(0);
+      expect(seen[0]?.query).toBeUndefined();
+    } finally {
+      info.mockRestore();
     }
   });
 

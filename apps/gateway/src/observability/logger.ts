@@ -43,7 +43,6 @@ export interface GatewayLogRuntime {
 }
 
 const GATEWAY_LOG_FIELD_KEYS = [
-  "correlationId",
   "principalId",
   "provider",
   "operation",
@@ -68,14 +67,15 @@ function classifyGatewayLogLevel(record: GatewayLogRecord): LogSeverity {
   ) {
     return "warn";
   }
-  if (record.status >= 500) return "error";
   if (
     record.status === 429 ||
     record.errorCode === "RATE_LIMIT_EXCEEDED" ||
+    record.errorCode === "QUOTA_EXCEEDED" ||
     record.errorCode === "UPSTREAM_RATE_LIMITED"
   ) {
     return "warn";
   }
+  if (record.status >= 500) return "error";
   return "info";
 }
 
@@ -130,7 +130,9 @@ function gatewayLogFields(
 ): Record<string, string | number | boolean> {
   const fields: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(safePayload)) {
-    if (key === "event" || key === "requestId") continue;
+    if (key === "event" || key === "requestId" || key === "correlationId") {
+      continue;
+    }
     if (
       typeof value === "string" ||
       typeof value === "number" ||
@@ -177,21 +179,11 @@ export function emitGatewayLog(
       },
       allowedFieldKeys: GATEWAY_LOG_FIELD_KEYS,
       sink: sink
-        ? (structured) => {
-            const payload = {
-              ...safePayload,
-              level: structured.level,
-              service: structured.service,
-              version: structured.version,
-              environment: structured.environment,
-              requestId: structured.requestId,
-              durationMs: structured.durationMs ?? safePayload.durationMs,
-            };
-            return sink(
+        ? (structured) =>
+            sink(
               compatibilitySinkLevel(structured.level),
-              JSON.stringify(payload),
-            );
-          }
+              JSON.stringify(structured),
+            )
         : undefined,
     });
     logger[severity](record.event, gatewayLogFields(safePayload) as LogFields);
