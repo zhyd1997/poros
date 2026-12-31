@@ -5,6 +5,7 @@ import type {
 } from "@workspace/gateway-contracts";
 import {
   createLogger,
+  isolateSideEffect,
   resolveWorkerLogLevel,
   toDurationMs,
   type LogFields,
@@ -67,6 +68,7 @@ function classifyGatewayLogLevel(record: GatewayLogRecord): LogSeverity {
   ) {
     return "warn";
   }
+  if (record.status >= 500) return "error";
   if (
     record.status === 429 ||
     record.errorCode === "RATE_LIMIT_EXCEEDED" ||
@@ -74,7 +76,6 @@ function classifyGatewayLogLevel(record: GatewayLogRecord): LogSeverity {
   ) {
     return "warn";
   }
-  if (record.status >= 500) return "error";
   return "info";
 }
 
@@ -118,19 +119,27 @@ function buildSafeGatewayPayload(
   return safePayload;
 }
 
-function resolveGatewayLogBindings(
-  record: GatewayLogRecord,
+function resolveGatewayEnvironment(
   runtime: GatewayLogRuntime | undefined,
-) {
-  const identity = resolveGatewayIdentity(runtime ?? {});
-  const environment = runtime?.GATEWAY_ENV === "local" ? "local" : "production";
-  return {
-    service: identity.service ?? "poros-gateway",
-    version: identity.appVersion ?? "0.5.6",
-    environment,
-    requestId: record.requestId,
-    ...(record.correlationId ? { correlationId: record.correlationId } : {}),
-  };
+): string {
+  return runtime?.GATEWAY_ENV === "local" ? "local" : "production";
+}
+
+function gatewayLogFields(
+  safePayload: Record<string, unknown>,
+): Record<string, string | number | boolean> {
+  const fields: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(safePayload)) {
+    if (key === "event" || key === "requestId") continue;
+    if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      fields[key] = value;
+    }
+  }
+  return fields;
 }
 
 /**
@@ -138,44 +147,53 @@ function resolveGatewayLogBindings(
  * operational metadata. Never emits tokens, API keys, Authorization headers,
  * search queries, or raw request/response bodies.
  *
- * Injected sinks keep the historical `(level, payloadString)` contract.
- * The default console sink writes one structured object.
+ * Injected sinks keep the historical `(level, payloadString)` contract and
+ * honor the configured log level. The default console sink writes one
+ * structured object. Custom sinks never also write to console.
  */
 export function emitGatewayLog(
   record: GatewayLogRecord,
   sink?: GatewayLogSink,
   runtime?: GatewayLogRuntime,
 ): void {
-  try {
+  isolateSideEffect(() => {
     const safePayload = buildSafeGatewayPayload(record);
     const severity = classifyGatewayLogLevel(record);
-    if (sink) {
-      sink(compatibilitySinkLevel(severity), JSON.stringify(safePayload));
-      return;
-    }
-    const environment =
-      runtime?.GATEWAY_ENV === "local" ? "local" : "production";
+    const environment = resolveGatewayEnvironment(runtime);
+    const identity = resolveGatewayIdentity(runtime ?? {});
     const logger = createLogger({
       level: resolveWorkerLogLevel({
         configured: runtime?.POROS_LOG_LEVEL,
         environment,
       }),
-      bindings: resolveGatewayLogBindings(record, runtime),
+      bindings: {
+        service: identity.service ?? "",
+        version: identity.appVersion ?? "",
+        environment,
+        requestId: record.requestId,
+        ...(record.correlationId
+          ? { correlationId: record.correlationId }
+          : {}),
+      },
       allowedFieldKeys: GATEWAY_LOG_FIELD_KEYS,
+      sink: sink
+        ? (structured) => {
+            const payload = {
+              ...safePayload,
+              level: structured.level,
+              service: structured.service,
+              version: structured.version,
+              environment: structured.environment,
+              requestId: structured.requestId,
+              durationMs: structured.durationMs ?? safePayload.durationMs,
+            };
+            return sink(
+              compatibilitySinkLevel(structured.level),
+              JSON.stringify(payload),
+            );
+          }
+        : undefined,
     });
-    const fields: Record<string, string | number | boolean> = {};
-    for (const [key, value] of Object.entries(safePayload)) {
-      if (key === "event" || key === "requestId") continue;
-      if (
-        typeof value === "string" ||
-        typeof value === "number" ||
-        typeof value === "boolean"
-      ) {
-        fields[key] = value;
-      }
-    }
-    logger[severity](record.event, fields as LogFields);
-  } catch {
-    // Logging must not change Gateway responses or hide business errors.
-  }
+    logger[severity](record.event, gatewayLogFields(safePayload) as LogFields);
+  });
 }

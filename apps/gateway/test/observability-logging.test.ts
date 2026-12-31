@@ -169,6 +169,94 @@ describe("Gateway structured logging", () => {
     }
   });
 
+  it.each([
+    ["silent", 504, 0],
+    ["error", 504, 0],
+    ["warn", 504, 1],
+    ["info", 200, 1],
+    ["debug", 200, 1],
+    ["not-a-level", 200, 1],
+  ] as const)(
+    "honors POROS_LOG_LEVEL=%s for injected sinks",
+    (level, status, expected) => {
+      const seen: string[] = [];
+      emitGatewayLog(
+        {
+          event:
+            status === 504
+              ? "gateway.execute.upstream_error"
+              : "gateway.execute",
+          requestId: "gw_level_0001",
+          status,
+          durationMs: 4,
+          ...(status === 504
+            ? {
+                errorCode: "PROVIDER_TIMEOUT",
+                timeoutStage: "upstream_provider",
+              }
+            : {}),
+        },
+        (_sinkLevel, line) => seen.push(line),
+        {
+          GATEWAY_ENV: "production",
+          POROS_LOG_LEVEL: level,
+        },
+      );
+      expect(seen).toHaveLength(expected);
+    },
+  );
+
+  it("does not write console output when an injected sink is used", () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      emitGatewayLog(
+        {
+          event: "gateway.execute",
+          requestId: "gw_sink_only_0001",
+          status: 200,
+          durationMs: 2,
+        },
+        () => {},
+        { GATEWAY_ENV: "production", POROS_LOG_LEVEL: "info" },
+      );
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("does not produce an unhandled rejection when an async sink rejects", async () => {
+    const seen: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      seen.push(reason);
+    };
+    const proc = globalThis as typeof globalThis & {
+      process: {
+        on: (event: string, listener: (reason: unknown) => void) => void;
+        off: (event: string, listener: (reason: unknown) => void) => void;
+      };
+    };
+    proc.process.on("unhandledRejection", onUnhandled);
+    try {
+      emitGatewayLog(
+        {
+          event: "gateway.execute",
+          requestId: "gw_async_0001",
+          status: 200,
+          durationMs: 2,
+        },
+        async () => {
+          throw new Error("async gateway sink failed");
+        },
+        { GATEWAY_ENV: "production", POROS_LOG_LEVEL: "info" },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(seen).toHaveLength(0);
+    } finally {
+      proc.process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("does not change a successful response when the sink throws", async () => {
     const app = createGatewayApp({
       now: FIXED_NOW,

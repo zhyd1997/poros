@@ -5,6 +5,7 @@ import type {
 import type { GatewayRuntimeConfig } from "./config.js";
 import type { GatewayCredentialResolver } from "./credentials/resolver.js";
 import type { GatewayLogSink } from "./observability/logger.js";
+
 import type { QuotaService } from "./quota/service.js";
 
 export interface RateLimiterBinding {
