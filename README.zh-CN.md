@@ -39,6 +39,9 @@ Poros 在 CLI、本地 stdio MCP 与远程 Streamable HTTP MCP 之间共用同�
 
 ![Poros 架构概览：CLI、本地 MCP 与远程 MCP 共用搜索引擎，再通过 Direct 执行或 Trusted Provider Gateway 访问 Provider 适配器](docs/images/architecture.jpg)
 
+<details>
+<summary>详细架构图</summary>
+
 下图描述各宿主内的运行时调用路径。共享库在调用方进程内执行，并非独立部署的网络服务。Core 通过宿主注册的 `SearchProvider` 契约调用适配器，并不直接导入具体 Provider 包。本地与托管适配器是 `@workspace/providers` 的不同运行时实例。Cloudflare Service Binding 不会绕过 Gateway 的认证、授权、限流或配额。
 
 ```mermaid
@@ -62,6 +65,8 @@ flowchart TD
 ```
 
 各宿主可用的执行模式见[执行模式](#执行模式)。工程细节见[架构](docs/architecture.md)与 [Gateway 架构](docs/gateway/architecture.md)。
+
+</details>
 
 ### Monorepo 结构
 
