@@ -37,6 +37,8 @@ Poros **不保证**每条返回结果仍在招、足够新或完全准确。上�
 
 Poros 在 CLI、本地 stdio MCP 与远程 Streamable HTTP MCP 之间共用同一套与运行时无关的搜索引擎。本地执行不依赖数据库、Web 服务或 LLM。Direct 模式在调用方进程内运行 Provider 适配器；可选的 Trusted Provider Gateway 用于托管执行时隔离上游凭证。
 
+![Poros 架构概览：CLI、本地 MCP 与远程 MCP 共用搜索引擎，再通过 Direct 执行或 Trusted Provider Gateway 访问 Provider 适配器](docs/images/architecture.jpg)
+
 下图描述各宿主内的运行时调用路径。共享库在调用方进程内执行，并非独立部署的网络服务。Core 通过宿主注册的 `SearchProvider` 契约调用适配器，并不直接导入具体 Provider 包。本地与托管适配器是 `@workspace/providers` 的不同运行时实例。Cloudflare Service Binding 不会绕过 Gateway 的认证、授权、限流或配额。
 
 ```mermaid

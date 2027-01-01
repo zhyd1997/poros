@@ -37,6 +37,8 @@ Details: [search guide](docs/search.md), [architecture](docs/architecture.md).
 
 Poros shares one runtime-agnostic search engine across the CLI, local stdio MCP, and remote Streamable HTTP MCP. Local execution needs no database, web server, or LLM. Direct mode runs Provider adapters in the invoking process; an optional Trusted Provider Gateway isolates upstream credentials for hosted execution.
 
+![Poros architecture overview: CLI, local MCP, and remote MCP share the search engine, which uses direct execution or the Trusted Provider Gateway to reach Provider adapters](docs/images/architecture.jpg)
+
 The diagram below shows runtime invocation inside each host. Shared libraries execute in that host; they are not separately deployed services. Core calls adapters registered by the host through the `SearchProvider` contract and does not import concrete Provider packages. Local and hosted adapters are separate runtime instances of `@workspace/providers`. A Cloudflare Service Binding does not bypass Gateway authentication, authorization, rate limits, or quotas.
 
 ```mermaid
