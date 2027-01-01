@@ -33,6 +33,79 @@ Poros **不保证**每条返回结果仍在招、足够新或完全准确。上�
 
 详情见[搜索指南](docs/search.md)与[架构](docs/architecture.md)。运维文档目前为英文。
 
+## 项目架构
+
+Poros 在 CLI、本地 stdio MCP 与远程 Streamable HTTP MCP 之间共用同一套与运行时无关的搜索引擎。本地执行不依赖数据库、Web 服务或 LLM。Direct 模式在调用方进程内运行 Provider 适配器；可选的 Trusted Provider Gateway 用于托管执行时隔离上游凭证。
+
+下图描述各宿主内的运行时调用路径。共享库在调用方进程内执行，并非独立部署的网络服务。Core 通过宿主注册的 `SearchProvider` 契约调用适配器，并不直接导入具体 Provider 包。本地与托管适配器是 `@workspace/providers` 的不同运行时实例。Cloudflare Service Binding 不会绕过 Gateway 的认证、授权、限流或配额。
+
+```mermaid
+flowchart TD
+    CLI["CLI"]
+    LOCAL["本地 MCP stdio"]
+    REMOTE["远程 MCP HTTP"]
+    LOCAL --> MCP["共享 MCP Server"]
+    REMOTE --> MCP
+    CLI --> RUNTIME["共享 Agent Runtime"]
+    MCP --> RUNTIME
+    RUNTIME --> CORE["Core 搜索引擎"]
+    CORE -->|"Direct"| LOCAL_ADAPTERS["本地 Provider 适配器"]
+    CORE -->|"Gateway"| CLIENT["Gateway Client"]
+    CORE -->|"Fixture"| MOCK["Mock Provider"]
+    CLIENT --> GW["Trusted Provider Gateway"]
+    GW --> HOSTED_ADAPTERS["托管 Provider 适配器"]
+    GW --- SECURITY["认证、限流、配额、密钥"]
+    LOCAL_ADAPTERS --> API["上游 Provider API"]
+    HOSTED_ADAPTERS --> API
+```
+
+各宿主可用的执行模式见[执行模式](#执行模式)。工程细节见[架构](docs/architecture.md)与 [Gateway 架构](docs/gateway/architecture.md)。
+
+### Monorepo 结构
+
+Poros 是由 Turborepo 管理的 pnpm workspace。
+
+| 目录 | 职责 |
+| --- | --- |
+| [`apps/cli`](apps/cli) | CLI 入口 |
+| [`apps/mcp-local`](apps/mcp-local) | 本地 stdio MCP 传输 |
+| [`apps/mcp-worker`](apps/mcp-worker) | 远程 Streamable HTTP MCP 传输与认证 |
+| [`apps/gateway`](apps/gateway) | Trusted Provider Gateway |
+| [`apps/web`](apps/web) | Poros 网站与落地页；不在搜索路径上 |
+| [`packages/core`](packages/core) | 搜索引擎与领域契约 |
+| [`packages/agent-runtime`](packages/agent-runtime) | 共享运行时组装、宿主边界与执行原语 |
+| [`packages/mcp-server`](packages/mcp-server) | 与传输无关的 MCP 工具与响应封装 |
+| [`packages/providers`](packages/providers) | 上游 Provider 适配器 |
+| [`packages/gateway-client`](packages/gateway-client) | Gateway 传输与基于 executor 的 Provider |
+| [`packages/gateway-contracts`](packages/gateway-contracts) | 共享 Gateway 协议 Schema |
+| [`packages/llm`](packages/llm) | 可选查询扩展 |
+| [`packages/logger`](packages/logger) | Gateway 与远程 MCP Worker 使用的结构化日志原语 |
+| [`packages/db`](packages/db)、[`packages/ui`](packages/ui)、[`packages/typescript-config`](packages/typescript-config) | 网站、UI 与编译器等支撑 workspace |
+| [`skills/poros`](skills/poros) | 可移植 Agent Skill |
+| [`docs`](docs) | 技术文档 |
+
+网站与数据库包不是 CLI 或独立 MCP 搜索的必需依赖。`@workspace/logger` 是横切的 Worker 基础设施，并非搜索流水线中的顺序阶段。运维日志不是权威计费账本。
+
+### 执行模式
+
+| 执行模式 | CLI | 本地 MCP | 远程 MCP |
+| --- | --- | --- | --- |
+| `direct` | 默认 | 支持 | 不支持 |
+| `gateway` | 支持 | 默认 | 唯一支持的模式 |
+| `fixture` | 不支持 | 支持 | 不支持 |
+
+- **`direct`**：Provider 适配器在本地进程中执行；需要凭证的 Provider 使用本地可用凭证。Greenhouse 公开 Board 与 Mock 等 Provider 不需要 API Key。
+- **`gateway`**：Provider 操作在 Trusted Provider Gateway 内执行。搜索编排仍留在调用方宿主。Gateway 模式不会回退到本地 Provider 凭证。
+- **`fixture`**：面向受支持 MCP 开发与测试场景的离线确定性 Mock Provider 执行。
+
+`mock` 是一个 Provider。`fixture` 是一种执行模式。CLI 的离线 Mock 示例在默认 `direct` 模式下使用 `--providers mock`。CLI 配置解析器禁用 `fixture`。生产 Gateway 主体禁用 Mock Provider。
+
+这些模式不同于搜索配置档（`quick`、`standard`、`deep`）、MCP 认证方式（Bearer、OAuth、混合）、MCP 传输（stdio 与 Streamable HTTP），以及响应投影（`compact`、`standard`、`full`）。
+
+可选 LLM 查询扩展仅在宿主显式配置后启用。Gateway 路径上的扩展还须通过 Gateway 授权与策略。普通职位搜索不需要 LLM API Key。
+
+配置见 [docs/configuration.md](docs/configuration.md)。部署见 [docs/deployment.md](docs/deployment.md)。CLI 参数见 [docs/cli.md](docs/cli.md)。
+
 ## 快速开始
 
 **运行要求：** Node.js `>=22.21.1`，pnpm `12.26.0`（见根目录 [`package.json`](package.json)）。
