@@ -33,6 +33,88 @@ Poros does **not** guarantee that every returned listing is still open, recent, 
 
 Details: [search guide](docs/search.md), [architecture](docs/architecture.md).
 
+## Architecture
+
+Poros shares one runtime-agnostic search engine across the CLI, local stdio MCP, and remote Streamable HTTP MCP. Local execution needs no database, web server, or LLM. Direct mode runs Provider adapters in the invoking process; an optional Trusted Provider Gateway isolates upstream credentials for hosted execution.
+
+![Poros architecture overview: CLI, local MCP, and remote MCP share the search engine, which uses direct execution or the Trusted Provider Gateway to reach Provider adapters](docs/images/architecture.jpg)
+
+<details>
+<summary>Detailed architecture diagram</summary>
+
+The diagram below shows runtime invocation inside each host. Shared libraries execute in that host; they are not separately deployed services. Core calls adapters registered by the host through the `SearchProvider` contract and does not import concrete Provider packages. Local and hosted adapters are separate runtime instances of `@workspace/providers`. A Cloudflare Service Binding does not bypass Gateway authentication, authorization, rate limits, or quotas.
+
+```mermaid
+flowchart TD
+    CLI["CLI"]
+    LOCAL["Local MCP stdio"]
+    REMOTE["Remote MCP HTTP"]
+    LOCAL --> MCP["Shared MCP Server"]
+    REMOTE --> MCP
+    CLI --> RUNTIME["Shared Agent Runtime"]
+    MCP --> RUNTIME
+    RUNTIME --> CORE["Core Search Engine"]
+    CORE -->|"Direct"| LOCAL_ADAPTERS["Local Provider Adapters"]
+    CORE -->|"Gateway"| CLIENT["Gateway Client"]
+    CORE -->|"Fixture"| MOCK["Mock Provider"]
+    CLIENT --> GW["Trusted Provider Gateway"]
+    GW --> HOSTED_ADAPTERS["Hosted Provider Adapters"]
+    GW --- SECURITY["Auth, rate limits, quotas, secrets"]
+    LOCAL_ADAPTERS --> API["Upstream Provider APIs"]
+    HOSTED_ADAPTERS --> API
+```
+
+Host-specific mode restrictions are listed in [Execution modes](#execution-modes). Engineering detail lives in [architecture](docs/architecture.md) and [Gateway architecture](docs/gateway/architecture.md).
+
+</details>
+
+### Monorepo structure
+
+Poros is a pnpm workspace managed by Turborepo.
+
+| Directory | Responsibility |
+| --- | --- |
+| [`apps/cli`](apps/cli) | CLI entry point |
+| [`apps/mcp-local`](apps/mcp-local) | Local stdio MCP transport |
+| [`apps/mcp-worker`](apps/mcp-worker) | Remote Streamable HTTP MCP transport and authentication |
+| [`apps/gateway`](apps/gateway) | Trusted Provider Gateway |
+| [`apps/web`](apps/web) | Poros website and landing page; not on the search path |
+| [`packages/core`](packages/core) | Search engine and domain contracts |
+| [`packages/agent-runtime`](packages/agent-runtime) | Shared runtime assembly, host bounds, and execution primitives |
+| [`packages/mcp-server`](packages/mcp-server) | Transport-independent MCP tools and response packaging |
+| [`packages/providers`](packages/providers) | Upstream Provider adapters |
+| [`packages/gateway-client`](packages/gateway-client) | Gateway transport and executor-backed Providers |
+| [`packages/gateway-contracts`](packages/gateway-contracts) | Shared Gateway protocol schemas |
+| [`packages/llm`](packages/llm) | Optional query expansion |
+| [`packages/logger`](packages/logger) | Structured logging primitives used by the Gateway and remote MCP Worker |
+| [`packages/db`](packages/db) | Database infrastructure supporting the web workspace |
+| [`packages/ui`](packages/ui) | Shared UI components |
+| [`packages/typescript-config`](packages/typescript-config) | Shared compiler configuration across the monorepo |
+| [`skills/poros`](skills/poros) | Portable Agent Skill |
+| [`docs`](docs) | Technical documentation |
+
+The website and database packages are not required for CLI or standalone MCP searches. `@workspace/typescript-config` is a build-time compiler dependency used across the monorepo, not a runtime search service. `@workspace/logger` is cross-cutting Worker infrastructure, not a sequential search stage. Operational logs are not an authoritative billing ledger.
+
+### Execution modes
+
+| Execution mode | CLI | Local MCP | Remote MCP |
+| --- | --- | --- | --- |
+| `direct` | Default | Supported | Unsupported |
+| `gateway` | Supported | Default | Only supported mode |
+| `fixture` | Unsupported | Supported | Unsupported |
+
+- **`direct`**: Provider adapters execute in the local process and use locally available credentials when a Provider requires them. Some Providers, such as Greenhouse public boards and Mock, need no API key.
+- **`gateway`**: Provider operations execute inside the Trusted Provider Gateway. Search orchestration stays in the invoking host. Gateway mode never falls back to local Provider credentials.
+- **`fixture`**: Offline deterministic Mock Provider execution for supported MCP development and testing.
+
+`mock` is a Provider. `fixture` is an execution mode. The CLI offline mock example runs in default `direct` mode with `--providers mock`. The CLI configuration resolver disables `fixture`. Production Gateway principals disable the Mock Provider.
+
+These modes are separate from search profiles (`quick`, `standard`, `deep`), MCP authentication modes (Bearer, OAuth, hybrid), MCP transports (stdio and Streamable HTTP), and response projections (`compact`, `standard`, `full`).
+
+Optional LLM query expansion stays off unless a host configures it. Gateway-backed expansion also requires Gateway authorization and policy. Ordinary job search needs no LLM API key.
+
+Configuration: [docs/configuration.md](docs/configuration.md). Deployment: [docs/deployment.md](docs/deployment.md). CLI flags: [docs/cli.md](docs/cli.md).
+
 ## Quick Start
 
 **Requirements:** Node.js `>=22.21.1`, pnpm `12.26.0` (see root [`package.json`](package.json)).

@@ -4,68 +4,96 @@ This page describes the system implemented in the current tree and the search-en
 
 ## System architecture (implemented)
 
+Three views stay distinct:
+
+- **Runtime invocation**: which host process runs search, and which execution path that host takes.
+- **Package dependencies**: which workspace packages import which others. Shared libraries are bundled into the invoking host.
+- **Deployment boundaries**: which Cloudflare Workers, bindings, and secret stores exist when remote MCP or the Gateway is hosted.
+
+`@workspace/core` and `@workspace/agent-runtime` are libraries. They are not network services.
+
+### Runtime invocation
+
 ```mermaid
-flowchart TB
-  subgraph clients [Clients]
-    CLI[CLI]
-    Stdio[stdio MCP]
-    Remote[Remote MCP clients]
-  end
-  subgraph edge [Cloudflare]
-    MCP[MCP Worker]
-    GW[Gateway Worker]
-    KV[OAUTH_KV]
-    State[OAuthState Durable Object]
-    Quota[QuotaCoordinator Durable Object]
-    Secrets[Secrets Store]
-  end
-  Core[Core orchestration]
-  Providers[Provider adapters]
-  Upstream[Upstream APIs]
-  Runtime[Agent runtime]
-  MCPServer[Shared MCP server]
-  CLI --> Runtime
-  Stdio --> MCPServer
-  MCPServer --> Runtime
-  Remote --> MCP
-  MCP --> MCPServer
-  Runtime --> Core
-  MCP --> KV
-  MCP --> State
-  MCP --> GW
-  CLI --> GW
-  Runtime --> GW
-  GW --> Quota
-  GW --> Secrets
-  Core --> Providers
-  GW --> Providers
-  Providers --> Upstream
+flowchart TD
+    CLI["CLI host"]
+    LOCAL["Local MCP host"]
+    REMOTE["Remote MCP Worker host"]
+    LOCAL --> MCP["Shared MCP Server"]
+    REMOTE --> MCP
+    CLI --> RUNTIME["Shared Agent Runtime primitives"]
+    MCP --> RUNTIME
+    RUNTIME --> CORE["Core Search Engine"]
+    CORE -->|"Direct"| LOCAL_ADAPTERS["Host-registered local adapters"]
+    CORE -->|"Gateway"| EXEC_PROVIDER["Executor-backed SearchProvider"]
+    CORE -->|"Fixture"| MOCK["Mock Provider"]
+    EXEC_PROVIDER --> GW_EXECUTOR["Gateway Provider Executor"]
+    GW_EXECUTOR --> CLIENT["Gateway Client"]
+    CLIENT --> GW["Trusted Provider Gateway"]
+    GW --> HOSTED_ADAPTERS["Gateway-registered adapters"]
+    LOCAL_ADAPTERS --> API["Upstream Provider APIs"]
+    HOSTED_ADAPTERS --> API
 ```
+
+These arrows are runtime invocation inside the host. They are not static package-dependency edges. Core depends on the `SearchProvider` and `ProviderExecutor` contracts in `@workspace/core`. It does not import `@workspace/gateway-client` or `@workspace/providers`.
+
+The CLI uses `assembleSearchRuntime` and `executeAssembledSearch` from `@workspace/agent-runtime`. It does not instantiate the `AgentRuntime` class and does not inherit hosted MCP response-byte fitting. Local stdio MCP and the remote MCP Worker construct `AgentRuntime`, then register tools through `@workspace/mcp-server`.
+
+Core receives a `ProviderRegistry` of `SearchProvider` implementations. Direct mode registers local adapters. Gateway mode registers executor-backed Providers from `@workspace/gateway-client`; each of those Providers calls a Gateway Provider Executor, which uses Gateway Client to reach the Trusted Provider Gateway. Fixture mode registers only the Mock Provider. Local and hosted adapters are separate process instances of the same reusable package.
+
+Remote MCP constructs its runtime in Gateway mode only. The CLI disables fixture mode. Gateway mode never falls back to local Provider credentials.
+
+### Deployment boundaries
+
+```mermaid
+flowchart TD
+    CLI["CLI process"]
+    STDIO["stdio MCP process"]
+    MCPW["MCP Worker"]
+    GW["Gateway Worker"]
+    QUOTA["QuotaCoordinator Durable Object"]
+    SECRETS["Secrets Store"]
+    OAUTH["OAUTH_KV and OAuthState, OAuth or hybrid only"]
+    CLI -->|"Gateway mode HTTPS"| GW
+    STDIO -->|"Gateway mode HTTPS"| GW
+    MCPW -->|"Service Binding or HTTPS"| GW
+    MCPW -.-> OAUTH
+    GW --> QUOTA
+    GW --> SECRETS
+```
+
+Direct and fixture searches stay inside the local CLI or stdio process. The Gateway authenticates protected API requests, including those sent through Cloudflare Service Bindings. `/health` remains publicly accessible. Service Bindings do not bypass authentication, authorization, rate limiting, or applicable execution quotas. The MCP Worker holds no upstream Provider API keys and does not load `GATEWAY_PRINCIPALS_JSON`. OAuth access tokens stay on the MCP Worker; Gateway calls then use short-lived signed delegation.
 
 | Piece | Role in the current tree |
 | --- | --- |
-| CLI (`apps/cli`) | Direct mode with local provider keys, or Gateway mode with `POROS_GATEWAY_URL` and `POROS_GATEWAY_TOKEN`. No remote OAuth dance |
+| CLI (`apps/cli`) | Direct mode with local provider keys, or Gateway mode with `POROS_GATEWAY_URL` and `POROS_GATEWAY_TOKEN`. Uses shared assembly and `executeAssembledSearch`. Fixture mode is disabled. No remote OAuth dance |
 | stdio MCP (`apps/mcp-local`) | Same tools as the remote Worker. Defaults to Gateway mode. `fixture` and `direct` are explicit |
-| MCP server (`@workspace/mcp-server`) | Transport-independent tool registration and `createPorosMcpServer`, reused by local stdio and the remote Worker |
+| MCP server (`@workspace/mcp-server`) | Transport-independent tool registration, MCP response packaging, and wire-envelope measurement, reused by local stdio and the remote Worker |
 | MCP server tools | `poros_search`, `poros_list_providers`, `poros_validate_request`, `poros_get_capabilities` |
-| MCP Worker (`apps/mcp-worker`) | Public Streamable HTTP front door. Bearer, OAuth, or hybrid. Signs Gateway calls in OAuth mode |
-| Gateway Worker (`apps/gateway`) | Principal policy, rate limits, daily quota, Secrets Store, provider execution |
-| Core (`@workspace/core`) | Validation, scheduling, deduplication, filtering, ranking, response fitting |
+| Agent runtime (`@workspace/agent-runtime`) | Shared execution configuration, runtime assembly, agent-facing validation, host bounds, response projection, and response-size fitting |
+| MCP Worker (`apps/mcp-worker`) | Public Streamable HTTP front door. Bearer, OAuth, or hybrid. Runs Core orchestration in the Worker. Signs Gateway calls in OAuth mode |
+| Gateway Worker (`apps/gateway`) | Principal policy, rate limits, daily quota, Secrets Store, and bounded single-provider execution. Does not run multi-provider search orchestration |
+| Core (`@workspace/core`) | Domain contracts, scheduling, retries, deadlines, cancellation, deduplication, filtering, ranking, and usage accounting |
 | Provider adapters (`@workspace/providers`) | Ten offline-verified adapters. HiringCafe is not implemented |
-| LLM (`@workspace/llm`) | Optional expansion. Off unless Gateway policy enables it |
+| LLM (`@workspace/llm`) | Optional expansion. Off unless a host selects it. Gateway expansion also requires Gateway policy |
+| Logger (`@workspace/logger`) | Structured logging primitives reused by Gateway and MCP Worker observability modules. Not a search-pipeline stage |
 | Normalization | Adapters emit one opportunity shape. Core deduplicates by canonical URL or employer-scoped requisition ID and merges evidence |
 | Authentication | Gateway SHA-256 Bearer digests. MCP OAuth access tokens stay on the MCP Worker. Delegation is ECDSA P-256 |
 | Secrets | Upstream keys in Direct env or Gateway Secrets Store. Principal JSON and the private signing JWK are Worker secrets |
-| Cloudflare | Workers, KV `OAUTH_KV`, Durable Objects `OAuthState` and `QuotaCoordinator`, Secrets Store, Service Bindings, rate-limit bindings |
+| Cloudflare | Gateway and MCP Workers, Secrets Store, Service Bindings, rate-limit bindings, and Gateway `QuotaCoordinator`. MCP `OAUTH_KV` and `OAuthState` are required only for `oauth` or `hybrid` |
+| Website (`apps/web`) | Poros website and landing page. Not on the job-search execution path |
+| Database (`packages/db`) | Database infrastructure supporting the web workspace |
+| UI (`packages/ui`) | Shared UI components for the website |
+| TypeScript config (`packages/typescript-config`) | Shared compiler configuration used across the monorepo at build time |
 
 ### Request lifecycle
 
 1. A remote client calls `POST /mcp`. Browser clients may send `Origin`. Missing `Origin` is allowed.
 2. The MCP Worker authenticates the caller. Bearer mode forwards the principal token. OAuth mode checks the access token, then signs a delegation.
 3. The Gateway loads `GATEWAY_PRINCIPALS_JSON`, checks the digest or the delegation, and returns capabilities.
-4. Tool calls stay inside hosted bounds. Search runs in Core through the provider adapters. The Gateway resolves one provider secret per upstream call.
+4. Tool calls stay inside hosted bounds. Search orchestration runs in Core inside the MCP Worker. Each Gateway-backed Provider call is executed by the Gateway. The Gateway resolves the required Provider credentials, if any, before dispatching each authorized execution request. Providers may need no credentials, one API key, or a multi-secret mapping; unsupported authentication mechanisms fail closed.
 5. Optional Exa discovery or enrichment runs only when those provider options are enabled. Follow-ups consume remaining request budget.
-6. Results are deduplicated, filtered, ranked, and fitted to the response budget. The MCP Worker returns one JSON-RPC body.
+6. Core deduplicates, filters, and ranks. `@workspace/agent-runtime` projects the result and fits it to the hosted response budget. `@workspace/mcp-server` packages the MCP tool result. The MCP Worker returns one JSON-RPC body.
 
 Local CLI and stdio skip the MCP Worker. Direct mode also skips the Gateway and uses process environment keys. Gateway mode from the CLI talks to the Gateway HTTPS API and does not use MCP OAuth.
 
@@ -82,7 +110,7 @@ Profiles `quick`, `standard`, and `deep` are implemented. `allowedProfiles` is p
 
 ### Not implemented
 
-Client ID Metadata Documents, OIDC, a separate authorization Worker, public plugin distribution, automated production deploy, upstream-provider OAuth refresh, a search history database, and a product web UI. `apps/web` and `packages/db` are starter-kit packages and are not on the search path.
+Client ID Metadata Documents, OIDC, a separate authorization Worker, public plugin distribution, automated production deploy, upstream-provider OAuth refresh, a search history database, and a product search dashboard. `apps/web` is the Poros website and landing page. `packages/db` supports that website. `packages/ui` provides shared UI components. The website and database are not required for standalone search execution. `packages/typescript-config` is shared compiler configuration used by CLI, MCP, Gateway, Core, Agent Runtime, and other workspaces during development and compilation. It is a build-time dependency, not a runtime service.
 
 [OAuth flows](oauth.md) · [Gateway architecture](gateway/architecture.md) · [Configuration](configuration.md) · [Security](security.md)
 
@@ -96,13 +124,14 @@ Client ID Metadata Documents, OIDC, a separate authorization Worker, public plug
 ```text
 apps/cli         → @workspace/agent-runtime, @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
 apps/mcp-local   → @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-contracts, @modelcontextprotocol/server
-apps/mcp-worker  → @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server, @cloudflare/workers-oauth-provider, hono
+apps/mcp-worker  → @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @workspace/logger, @modelcontextprotocol/server, @cloudflare/workers-oauth-provider, hono
 @workspace/mcp-server → @workspace/agent-runtime, @workspace/core, @workspace/gateway-contracts, @modelcontextprotocol/server
 @workspace/agent-runtime → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
-apps/gateway     → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-contracts
+apps/gateway     → @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-contracts, @workspace/logger
+@workspace/logger → no workspace package dependencies
 ```
 
-Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, MCP transports, the Gateway runtime, and the web/database workspaces. `@workspace/agent-runtime` stays runtime-agnostic (zero Node.js APIs or MCP SDK imports) and shares execution configuration, host bounds, validation, and provider assembly across CLI, stdio MCP, and remote Streamable HTTP MCP. `ProviderExecutor` (`createDirectProviderExecutor` / `createExecutorBackedProvider`) separates direct and Gateway execution cleanly without duplicating provider adapters. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts discover and validate adapters without hardcoded branching. See [Gateway Architecture](gateway/architecture.md) and [External Agent Integrations](agents/README.md).
+Core stays independent of specific provider IDs, HTTP transports, credentials, model vendors, the CLI, MCP transports, the Gateway runtime, and the web/database workspaces. `@workspace/agent-runtime` stays runtime-agnostic (zero Node.js APIs or MCP SDK imports) and shares execution configuration, host bounds, validation, provider assembly, response projection, and response-size fitting across CLI, stdio MCP, and remote Streamable HTTP MCP. The CLI uses those assembly and execution primitives without hosted MCP clamping. `ProviderExecutor` (`createDirectProviderExecutor` / `createExecutorBackedProvider`) separates direct and Gateway execution cleanly without duplicating provider adapters. `builtInProviders` in `@workspace/providers` supplies declarative provider metadata and factories so hosts discover and validate adapters without hardcoded branching. `@workspace/logger` is imported by Gateway and MCP Worker observability modules only. See [Gateway Architecture](gateway/architecture.md) and [External Agent Integrations](agents/README.md).
 
 ### Core internal modules (`packages/core/src/`, `v0.5.0+`)
 

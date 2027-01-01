@@ -16,18 +16,20 @@ The Poros Trusted Provider Gateway (`apps/gateway`) isolates upstream job-search
 ## Package Dependency Boundaries
 
 ```text
-apps/cli         ──▶ @workspace/agent-runtime ──▶ @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
-apps/mcp-local   ──▶ @workspace/mcp-server, @workspace/agent-runtime, @modelcontextprotocol/server
-apps/mcp-worker  ──▶ @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @modelcontextprotocol/server
-@workspace/mcp-server ──▶ @workspace/agent-runtime, @modelcontextprotocol/server
+apps/cli         ──▶ @workspace/agent-runtime, @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
+apps/mcp-local   ──▶ @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-contracts, @modelcontextprotocol/server
+apps/mcp-worker  ──▶ @workspace/mcp-server, @workspace/agent-runtime, @workspace/gateway-client, @workspace/gateway-contracts, @workspace/logger, @modelcontextprotocol/server
+@workspace/mcp-server ──▶ @workspace/agent-runtime, @workspace/core, @workspace/gateway-contracts, @modelcontextprotocol/server
+@workspace/agent-runtime ──▶ @workspace/core, @workspace/providers, @workspace/llm, @workspace/gateway-client, @workspace/gateway-contracts
 
 apps/gateway    ──▶ @workspace/core
                 ──▶ @workspace/providers
                 ──▶ @workspace/llm
                 ──▶ @workspace/gateway-contracts
+                ──▶ @workspace/logger
 ```
 
-`apps/gateway` remains strictly separate from `apps/mcp-worker` and has zero dependencies on `apps/cli`, `apps/mcp-local`, `apps/web`, or `packages/db`. In Cloudflare production deployments (`v0.3.2+`), `apps/mcp-worker` connects to `apps/gateway` via a Cloudflare HTTP Service Binding (`env.GATEWAY -> poros-gateway-production`) while keeping portable HTTPS transport supported and preserving full Bearer token authentication, principal authorization, rate limits, and DO quotas on every call.
+`apps/gateway` remains strictly separate from `apps/mcp-worker` and has zero dependencies on `apps/cli`, `apps/mcp-local`, `apps/web`, or `packages/db`. Search orchestration stays in the invoking host: CLI, local MCP, or the MCP Worker. The Gateway executes one authorized Provider operation per request. In Cloudflare production deployments (`v0.3.2+`), `apps/mcp-worker` connects to `apps/gateway` via a Cloudflare HTTP Service Binding (`env.GATEWAY -> poros-gateway-production`) while keeping portable HTTPS transport supported and preserving full Bearer token authentication, principal authorization, rate limits, and DO quotas on every call.
 
 ## Request Execution Lifecycle
 
@@ -43,7 +45,7 @@ Every `POST /v1/providers/:providerId/execute` request traverses 13 deterministi
 8. **Strict provider input validation**: Validate provider-specific option schemas, hosted ceilings (`greenhouse.boards <= 10`, `jobo`/`jobspipe` `sources <= 20`, `theirstack.countryCodes <= 50`, `maxResultsPerQuery <= 50`), pagination cursors, execution unit scopes, and LLM `allowedModels` BEFORE resolving secrets or reserving quota.
 9. **Credential resolution**: Resolve secrets on demand solely for the authorized `providerId` via `GatewayCredentialResolver` (Cloudflare Secrets Store `.get()` in production; zero cross-request caching so secret rotation takes effect immediately). Fail safely with `503 PROVIDER_UNAVAILABLE` if missing.
 10. **Atomic quota reservation**: Reserve conservative daily quota units (accounting for cost-amplifying options such as Exa `searchType: "deep"` and Firecrawl `contentMode: "markdown"`) in the SQLite-backed `QuotaCoordinator` Durable Object inside `transactionSync()` before upstream dispatch. Fail closed (`503`) if the DO is unavailable or (`500`) on reservation parameter conflict.
-11. **Bounded provider dispatch**: Execute `adapter.searchPage(...)` (or bounded `expand`) with server-enforced timeout (`GATEWAY_MAX_TIMEOUT_MS`, max 10s) composed with caller cancellation via `AbortSignal.any(...)`, abort-raced bounded response body streaming, `redirect: "manual"`, `credentials: "omit"`, and zero automatic retries inside the Gateway.
+11. **Bounded provider dispatch**: Execute `adapter.searchPage(...)` (or bounded `expand`) with a server-enforced timeout. `GATEWAY_MAX_TIMEOUT_MS` is the default Provider timeout ceiling (checked-in default `10000` ms). `GATEWAY_PROVIDER_TIMEOUTS_JSON` supplies Provider-specific overrides that may be lower or higher than that generic ceiling, within schema bounds up to `25000` ms. The checked-in template sets `serpapi` to `20000` ms. Caller-requested `timeoutMs` is read for the `search` operation. The effective timeout is `Math.max(100, Math.min(ceiling, requested ?? ceiling))`. Caller cancellation and the timeout signal are composed with `AbortSignal.any(...)`. On the OAuth path, remaining delegation lifetime is an additional cancellation boundary. Dispatch also uses abort-raced bounded response body streaming, `redirect: "manual"`, `credentials: "omit"`, and zero automatic retries inside the Gateway.
 12. **Response validation & secret redaction**: Validate both `search` and `expand` outgoing envelopes against shared Zod schemas, scan all fields, bounded `searchableContents`, and `nextCursor` against resolved upstream secrets and the caller's Gateway token, and enforce the 2 MiB response ceiling.
 13. **Safe structured observability & normalized response**: Emit one structured JSON log entry containing only non-sensitive metadata and return either a schema-validated `200` envelope or a semantically faithful `GatewayErrorEnvelope` preserving upstream error semantics and exact/conservative usage metadata.
 
@@ -83,4 +85,4 @@ Bearer clients and the public Gateway HTTPS API remain supported. OAuth does not
 
 ## Observability vs. Durable Audit
 
-Workers Logs and Traces (`observability.enabled = true`, `traces.enabled = true`) provide operational diagnostics and may be sampled (`head_sampling_rate`). They are distinct from durable financial or compliance audit records; sampled logs must not be treated as a complete billing ledger.
+Gateway and MCP Worker application logs go through `@workspace/logger` in each Worker's observability module (`apps/gateway/src/observability/logger.ts`, `apps/mcp-worker/src/observability/`). Workers Logs and Traces (`observability.enabled = true`, `traces.enabled = true`) provide operational diagnostics. Checked-in Wrangler config keeps log `head_sampling_rate` at `1` and trace `head_sampling_rate` at `0.1`. These logs are distinct from durable financial or compliance audit records and must not be treated as a complete billing ledger.
