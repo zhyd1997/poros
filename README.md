@@ -80,11 +80,13 @@ Poros is a pnpm workspace managed by Turborepo.
 | [`packages/gateway-contracts`](packages/gateway-contracts) | Shared Gateway protocol schemas |
 | [`packages/llm`](packages/llm) | Optional query expansion |
 | [`packages/logger`](packages/logger) | Structured logging primitives used by the Gateway and remote MCP Worker |
-| [`packages/db`](packages/db), [`packages/ui`](packages/ui), [`packages/typescript-config`](packages/typescript-config) | Supporting website, UI, and compiler workspaces |
+| [`packages/db`](packages/db) | Database infrastructure supporting the web workspace |
+| [`packages/ui`](packages/ui) | Shared UI components |
+| [`packages/typescript-config`](packages/typescript-config) | Shared compiler configuration across the monorepo |
 | [`skills/poros`](skills/poros) | Portable Agent Skill |
 | [`docs`](docs) | Technical documentation |
 
-The website and database packages are not required for CLI or standalone MCP searches. `@workspace/logger` is cross-cutting Worker infrastructure, not a sequential search stage. Operational logs are not an authoritative billing ledger.
+The website and database packages are not required for CLI or standalone MCP searches. `@workspace/typescript-config` is a build-time compiler dependency used across the monorepo, not a runtime search service. `@workspace/logger` is cross-cutting Worker infrastructure, not a sequential search stage. Operational logs are not an authoritative billing ledger.
 
 ### Execution modes
 

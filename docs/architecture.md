@@ -25,17 +25,21 @@ flowchart TD
     MCP --> RUNTIME
     RUNTIME --> CORE["Core Search Engine"]
     CORE -->|"Direct"| LOCAL_ADAPTERS["Host-registered local adapters"]
-    CORE -->|"Gateway"| CLIENT["Gateway Client"]
+    CORE -->|"Gateway"| EXEC_PROVIDER["Executor-backed SearchProvider"]
     CORE -->|"Fixture"| MOCK["Mock Provider"]
+    EXEC_PROVIDER --> GW_EXECUTOR["Gateway Provider Executor"]
+    GW_EXECUTOR --> CLIENT["Gateway Client"]
     CLIENT --> GW["Trusted Provider Gateway"]
     GW --> HOSTED_ADAPTERS["Gateway-registered adapters"]
     LOCAL_ADAPTERS --> API["Upstream Provider APIs"]
     HOSTED_ADAPTERS --> API
 ```
 
+These arrows are runtime invocation inside the host. They are not static package-dependency edges. Core depends on the `SearchProvider` and `ProviderExecutor` contracts in `@workspace/core`. It does not import `@workspace/gateway-client` or `@workspace/providers`.
+
 The CLI uses `assembleSearchRuntime` and `executeAssembledSearch` from `@workspace/agent-runtime`. It does not instantiate the `AgentRuntime` class and does not inherit hosted MCP response-byte fitting. Local stdio MCP and the remote MCP Worker construct `AgentRuntime`, then register tools through `@workspace/mcp-server`.
 
-Core receives a `ProviderRegistry` of `SearchProvider` implementations. It does not import `@workspace/providers`. Direct mode registers local adapters. Gateway mode registers executor-backed Providers from `@workspace/gateway-client`. Fixture mode registers only the Mock Provider. Local and hosted adapters are separate process instances of the same reusable package.
+Core receives a `ProviderRegistry` of `SearchProvider` implementations. Direct mode registers local adapters. Gateway mode registers executor-backed Providers from `@workspace/gateway-client`; each of those Providers calls a Gateway Provider Executor, which uses Gateway Client to reach the Trusted Provider Gateway. Fixture mode registers only the Mock Provider. Local and hosted adapters are separate process instances of the same reusable package.
 
 Remote MCP constructs its runtime in Gateway mode only. The CLI disables fixture mode. Gateway mode never falls back to local Provider credentials.
 
@@ -58,7 +62,7 @@ flowchart TD
     GW --> SECRETS
 ```
 
-Direct and fixture searches stay inside the local CLI or stdio process. The Gateway authenticates every call, including Service Binding traffic. The MCP Worker holds no upstream Provider API keys and does not load `GATEWAY_PRINCIPALS_JSON`. OAuth access tokens stay on the MCP Worker; Gateway calls then use short-lived signed delegation.
+Direct and fixture searches stay inside the local CLI or stdio process. The Gateway authenticates protected API requests, including those sent through Cloudflare Service Bindings. `/health` remains publicly accessible. Service Bindings do not bypass authentication, authorization, rate limiting, or applicable execution quotas. The MCP Worker holds no upstream Provider API keys and does not load `GATEWAY_PRINCIPALS_JSON`. OAuth access tokens stay on the MCP Worker; Gateway calls then use short-lived signed delegation.
 
 | Piece | Role in the current tree |
 | --- | --- |
@@ -78,13 +82,16 @@ Direct and fixture searches stay inside the local CLI or stdio process. The Gate
 | Secrets | Upstream keys in Direct env or Gateway Secrets Store. Principal JSON and the private signing JWK are Worker secrets |
 | Cloudflare | Gateway and MCP Workers, Secrets Store, Service Bindings, rate-limit bindings, and Gateway `QuotaCoordinator`. MCP `OAUTH_KV` and `OAuthState` are required only for `oauth` or `hybrid` |
 | Website (`apps/web`) | Poros website and landing page. Not on the job-search execution path |
+| Database (`packages/db`) | Database infrastructure supporting the web workspace |
+| UI (`packages/ui`) | Shared UI components for the website |
+| TypeScript config (`packages/typescript-config`) | Shared compiler configuration used across the monorepo at build time |
 
 ### Request lifecycle
 
 1. A remote client calls `POST /mcp`. Browser clients may send `Origin`. Missing `Origin` is allowed.
 2. The MCP Worker authenticates the caller. Bearer mode forwards the principal token. OAuth mode checks the access token, then signs a delegation.
 3. The Gateway loads `GATEWAY_PRINCIPALS_JSON`, checks the digest or the delegation, and returns capabilities.
-4. Tool calls stay inside hosted bounds. Search orchestration runs in Core inside the MCP Worker. Each Gateway-backed Provider call is executed by the Gateway, which resolves one provider secret per upstream call.
+4. Tool calls stay inside hosted bounds. Search orchestration runs in Core inside the MCP Worker. Each Gateway-backed Provider call is executed by the Gateway. The Gateway resolves the required Provider credentials, if any, before dispatching each authorized execution request. Providers may need no credentials, one API key, or a multi-secret mapping; unsupported authentication mechanisms fail closed.
 5. Optional Exa discovery or enrichment runs only when those provider options are enabled. Follow-ups consume remaining request budget.
 6. Core deduplicates, filters, and ranks. `@workspace/agent-runtime` projects the result and fits it to the hosted response budget. `@workspace/mcp-server` packages the MCP tool result. The MCP Worker returns one JSON-RPC body.
 
@@ -103,7 +110,7 @@ Profiles `quick`, `standard`, and `deep` are implemented. `allowedProfiles` is p
 
 ### Not implemented
 
-Client ID Metadata Documents, OIDC, a separate authorization Worker, public plugin distribution, automated production deploy, upstream-provider OAuth refresh, a search history database, and a product search dashboard. `apps/web` is the Poros website and landing page. `packages/db`, `packages/ui`, and `packages/typescript-config` support that website workspace. None of these packages are required for CLI or standalone MCP searches.
+Client ID Metadata Documents, OIDC, a separate authorization Worker, public plugin distribution, automated production deploy, upstream-provider OAuth refresh, a search history database, and a product search dashboard. `apps/web` is the Poros website and landing page. `packages/db` supports that website. `packages/ui` provides shared UI components. The website and database are not required for standalone search execution. `packages/typescript-config` is shared compiler configuration used by CLI, MCP, Gateway, Core, Agent Runtime, and other workspaces during development and compilation. It is a build-time dependency, not a runtime service.
 
 [OAuth flows](oauth.md) · [Gateway architecture](gateway/architecture.md) · [Configuration](configuration.md) · [Security](security.md)
 

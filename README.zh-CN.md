@@ -80,11 +80,13 @@ Poros 是由 Turborepo 管理的 pnpm workspace。
 | [`packages/gateway-contracts`](packages/gateway-contracts) | 共享 Gateway 协议 Schema |
 | [`packages/llm`](packages/llm) | 可选查询扩展 |
 | [`packages/logger`](packages/logger) | Gateway 与远程 MCP Worker 使用的结构化日志原语 |
-| [`packages/db`](packages/db)、[`packages/ui`](packages/ui)、[`packages/typescript-config`](packages/typescript-config) | 网站、UI 与编译器等支撑 workspace |
+| [`packages/db`](packages/db) | 支撑网站 workspace 的数据库基础设施 |
+| [`packages/ui`](packages/ui) | 共享 UI 组件 |
+| [`packages/typescript-config`](packages/typescript-config) | 整个 monorepo 共用的编译器配置 |
 | [`skills/poros`](skills/poros) | 可移植 Agent Skill |
 | [`docs`](docs) | 技术文档 |
 
-网站与数据库包不是 CLI 或独立 MCP 搜索的必需依赖。`@workspace/logger` 是横切的 Worker 基础设施，并非搜索流水线中的顺序阶段。运维日志不是权威计费账本。
+网站与数据库包不是 CLI 或独立 MCP 搜索的必需依赖。`@workspace/typescript-config` 是整个 monorepo 在构建期使用的编译器配置，并非运行时搜索服务。`@workspace/logger` 是横切的 Worker 基础设施，并非搜索流水线中的顺序阶段。运维日志不是权威计费账本。
 
 ### 执行模式
 
